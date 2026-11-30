@@ -14,7 +14,7 @@ import signal
 from datetime import datetime, timezone
 from pathlib import Path
 
-from telegram import BotCommandScopeChat, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommandScopeChat, CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
 from telegram.error import BadRequest, Conflict, NetworkError, TimedOut
 from telegram.ext import (
@@ -259,6 +259,7 @@ async def post_init(application: Application) -> None:
 
     base_commands = [
         ("start",       "Register with Kurtex Alert Bot"),
+        ("weblogin",    "Get a Kurtex dashboard sign-in code"),
         ("shifts",      "Current shift roster"),
         ("mycases",     "Your active cases"),
         ("unassigned",  "Untouched unassigned cases"),
@@ -324,20 +325,46 @@ async def post_shutdown(application: Application) -> None:
 
 # ── Commands ──────────────────────────────────────────────────────────────────
 
+def _web_code_data_dir():
+    return Path(os.getenv("DATA_DIR", "/app/data"))
+
+async def cleanup_web_code_messages(ctx):
+    from backend.web_account_codes import due_messages, forget_message
+    path = _web_code_data_dir()
+    for chat_id, message_id in await asyncio.to_thread(due_messages, path):
+        try:
+            await ctx.bot.delete_message(chat_id=chat_id, message_id=message_id)
+        except BadRequest as exc:
+            if "message to delete not found" not in str(exc).lower() and "message can't be deleted" not in str(exc).lower():
+                logger.warning("Could not delete expired web sign-in message")
+                continue
+        except Exception:
+            logger.warning("Temporary web sign-in message cleanup failure")
+            continue
+        await asyncio.to_thread(forget_message, path, chat_id, message_id)
+
 async def cmd_weblogin(update: Update, ctx):
     user = update.effective_user
     if not user or not await asyncio.to_thread(get_user, user.id):
         await update.message.reply_text("This account is not authorized for Kurtex.")
         return
-    from backend.web_account_codes import issue_code
-    code = await asyncio.to_thread(issue_code, Path(os.getenv("DATA_DIR", "/app/data")), user.id)
-    await update.message.reply_text(
-        "Kurtex web sign-in code (valid for 5 minutes, one use):\n\n"
-        + code + "\n\nEnter this only on the Kurtex sign-in page you opened yourself. Never share it with anyone."
+    from backend.web_account_codes import issue_code, track_message
+    path = _web_code_data_dir()
+    code = await asyncio.to_thread(issue_code, path, user.id)
+    msg = await update.message.reply_text(
+        "🔐 <b>Kurtex sign-in</b>\n\n"
+        f"<code>{code}</code>\n\n"
+        "Valid for 5 minutes · Single use\n"
+        "This message will be deleted automatically. Never share your code.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Copy code", copy_text=CopyTextButton(code))]])
     )
+    await asyncio.to_thread(track_message, path, msg.chat_id, msg.message_id)
 
 @with_typing
 async def cmd_start(update: Update, ctx):
+    if getattr(ctx, 'args', None) == ['weblogin']:
+        return await cmd_weblogin(update, ctx)
     user = update.effective_user
     stored = await asyncio.to_thread(get_user, user.id)
     if not stored:
@@ -675,6 +702,8 @@ def main():
     app.add_handler(CallbackQueryHandler(cb_hist_delete_chat,        pattern=r"^hist_delete_chat$"))
 
     register_jobs(app)
+    if app.job_queue is not None:
+        app.job_queue.run_repeating(cleanup_web_code_messages, interval=15, first=5, name='web_code_cleanup')
 
     start_api_thread()
     logger.info("Starting %s...", BOT_NAME)

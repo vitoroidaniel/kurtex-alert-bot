@@ -4,19 +4,11 @@
 <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/kurtex-logo.png') }}">
 <link rel="apple-touch-icon" href="{{ url_for('static', filename='images/kurtex-logo.png') }}">
 <meta name="theme-color" content="#f4f6fb"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Kurtex">
-<link rel="stylesheet" href="{{ url_for('static',filename='css/auth/login.css', v='staging-login-3') }}">
+<link rel="stylesheet" href="{{ url_for('static',filename='css/auth/login.css', v='staging-login-4') }}">
 <link rel="preconnect" href="https://telegram.org" crossorigin>
 
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/regular/style.css">
-<style>
-.account-code-form{display:grid;gap:10px;margin:16px 0;font-size:14px}
-.account-code-form select,.account-code-form input[type=password]{box-sizing:border-box;width:100%;padding:12px;border:1px solid #aab0b9;border-radius:10px;background:#fff;color:#191b20;font:inherit}
-.account-code-form .intro{margin:0;font-size:13px;line-height:1.5}
-.remember-option{display:flex;align-items:center;gap:8px;cursor:pointer}
-.account-submit{padding:12px;border:0;border-radius:10px;background:#763b49;color:#fff;font:inherit;font-weight:600;cursor:pointer}
-.forget-accounts{background:none;border:0;text-decoration:underline;color:inherit;cursor:pointer;font:inherit;font-size:12px;margin-bottom:10px}
-.login-card-wrap{overflow-y:auto;max-height:100vh}
-</style></head><body>
+</head><body>
 <main class="login-shell">
   <div class="scene-slider" aria-hidden="true">
     <div class="scene-slide active" style="--bg:url('/static/images/login-fleet-service.webp')"></div>  </div><div class="scene-overlay" aria-hidden="true"></div><div class="scene-light" aria-hidden="true"></div>
@@ -39,35 +31,43 @@
     <div class="login-card">
       <div class="card-kicker">YOUR OPERATIONS WORKSPACE</div>
       <h2>Welcome back.</h2>
-      <p class="intro">Choose a remembered account or sign in with another authorized Telegram account.</p>
+      <p class="intro">Sign in with your authorized Telegram account.</p>
       {% if error %}<div class="error" role="alert"><i class="ph ph-warning-circle"></i><span>We couldn't verify your account. Please try again or contact your administrator.</span></div>{% endif %}
       {% if bot_username %}
-      <form method="post" action="/auth/account-code" class="account-code-form">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <label for="account-select">Choose account</label>
-        <select id="account-select" name="account">
-          <option value="">Use another Telegram account</option>
-          {% for account in accounts %}<option value="{{ account.id }}">{{ account.name }}{% if account.username %} (@{{ account.username }}){% endif %}</option>{% endfor %}
-        </select>
-        <p class="intro">Switch to the desired account in Telegram, open <a href="https://t.me/{{ bot_username }}" target="_blank" rel="noopener noreferrer">@{{ bot_username }}</a> and send <b>/weblogin</b>. Paste the one-time Kurtex code below.</p>
-        <label for="account-code">Kurtex sign-in code</label>
-        <input id="account-code" name="code" type="password" maxlength="32" autocomplete="one-time-code" required>
-        <label class="remember-option"><input id="remember-me" name="remember" value="1" type="checkbox"> Remember me on this device</label>
-        <button type="submit" class="account-submit">Sign in to selected account</button>
-      </form>
-      {% if accounts %}<form method="post" action="/auth/forget-accounts"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="forget-accounts">Forget saved accounts</button></form>{% endif %}
-      {% if not switching %}
-      <form id="widget-auth-form" method="post" action="/auth/telegram" hidden><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="payload" id="widget-payload"><input type="hidden" name="remember" id="widget-remember" value="0"></form>
-      <script>function kurtexTelegramAuth(user) { document.getElementById('widget-payload').value=JSON.stringify(user); document.getElementById('widget-remember').value=document.getElementById('remember-me').checked?'1':'0'; document.getElementById('widget-auth-form').submit(); }</script>
-      <div class="telegram-login" id="telegramLogin">
-        <span class="telegram-loading" role="status">Loading secure Telegram sign-in…</span>
-        <div class="telegram-native" id="telegramNative">
-          <script async src="https://telegram.org/js/telegram-widget.js?22" data-telegram-login="{{ bot_username }}" data-size="large" data-radius="12" data-userpic="false" data-onauth="kurtexTelegramAuth(user)" data-request-access="write"></script>
+      <div class="auth-controls">
+        <label class="remember-option"><input id="remember-me" type="checkbox" {% if remember_me %}checked{% endif %}> <span>Remember me on this device</span></label>
+        <form id="widget-auth-form" method="post" action="/auth/telegram" hidden>
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="payload" id="widget-payload"><input type="hidden" name="remember" id="widget-remember" value="0">
+        </form>
+        <script>function kurtexTelegramAuth(user) { document.getElementById('widget-payload').value=JSON.stringify(user); document.getElementById('widget-remember').value=document.getElementById('remember-me').checked?'1':'0'; document.getElementById('widget-auth-form').submit(); }</script>
+        <div class="telegram-login" id="telegramLogin">
+          <span class="telegram-loading" role="status">Loading Telegram sign-in…</span>
+          <div class="telegram-native" id="telegramNative">
+            <script async src="https://telegram.org/js/telegram-widget.js?22" data-telegram-login="{{ bot_username }}" data-size="large" data-radius="12" data-userpic="false" data-onauth="kurtexTelegramAuth(user)" data-request-access="write"></script>
+          </div>
         </div>
+        <button class="telegram-retry" id="telegramRetry" type="button"><i class="ph ph-arrow-clockwise"></i> Telegram sign-in unavailable · Retry</button>
+        <details class="account-alternative" {% if switching or error %}open{% endif %}>
+          <summary><i class="ph ph-users"></i><span>Use another account</span><i class="ph ph-caret-down"></i></summary>
+          <form method="post" action="/auth/account-code" class="account-code-form" id="account-code-form">
+            <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="remember" id="code-remember" value="0">
+            {% if accounts %}<label for="account-select">Saved accounts</label>
+            <select id="account-select" name="account">
+              <option value="">Different Telegram account</option>
+              {% for account in accounts %}<option value="{{ account.id }}">{{ account.name }}{% if account.username %} (@{{ account.username }}){% endif %}</option>{% endfor %}
+            </select>{% endif %}
+            <p class="account-hint">Switch to the desired Telegram account, then get a one-time code.</p>
+            <a class="get-code" href="https://t.me/{{ bot_username }}?start=weblogin" target="_blank" rel="noopener noreferrer"><i class="ph ph-telegram-logo"></i> Get sign-in code <i class="ph ph-arrow-up-right"></i></a>
+            <label for="account-code" class="code-label">Sign-in code</label>
+            <div class="code-entry">
+              <input id="account-code" name="code" type="text" maxlength="32" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="Enter code" required>
+              <button type="submit" class="account-submit">Sign in <i class="ph ph-arrow-right"></i></button>
+            </div>
+          </form>
+          {% if accounts %}<form method="post" action="/auth/forget-accounts"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="forget-accounts">Forget saved accounts</button></form>{% endif %}
+        </details>
+        <div class="secure-access"><i class="ph ph-lock-key"></i><span>Authorized accounts only</span></div>
       </div>
-      <div class="secure-access"><i class="ph ph-lock-key"></i><span>Secure access</span><b>·</b><span>Authorized accounts only</span></div>
-      <button class="telegram-retry" id="telegramRetry" type="button"><i class="ph ph-arrow-clockwise"></i> Telegram sign-in unavailable · Retry</button>
-      {% endif %}
       {% else %}<div class="error" role="alert"><i class="ph ph-warning-circle"></i><span>Telegram sign-in isn't configured. Ask your administrator to set BOT_USERNAME.</span></div>{% endif %}
       
       <div class="divider"></div>
@@ -80,6 +80,8 @@
 </main>
 <script>
 (() => {
+  const codeForm = document.getElementById('account-code-form');
+  if (codeForm) codeForm.addEventListener('submit', () => { document.getElementById('code-remember').value = document.getElementById('remember-me').checked ? '1' : '0'; });
   const login = document.getElementById('telegramLogin');
   const native = document.getElementById('telegramNative');
   const retry = document.getElementById('telegramRetry');
