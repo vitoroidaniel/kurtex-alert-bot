@@ -1,22 +1,37 @@
-<!doctype html>
-<html lang="en"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sign in · Kurtex</title>
-<meta name="theme-color" content="#f7f6f4">
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Sign in · Kurtex Operations</title>
 <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/kurtex-logo.png') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/auth/account-picker.css', v='1') }}">
+<link rel="apple-touch-icon" href="{{ url_for('static', filename='images/kurtex-logo.png') }}">
+<meta name="theme-color" content="#f4f6fb"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Kurtex">
+<link rel="stylesheet" href="{{ url_for('static',filename='css/auth/login.css', v='production-account-v1') }}">
+<link rel="stylesheet" href="{{ url_for('static',filename='css/auth/account-picker.css', v='production-account-v2') }}">
+{% if method == 'telegram' %}<link rel="preconnect" href="https://telegram.org" crossorigin>{% endif %}
+
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/regular/style.css">
-{% if view == 'new' and method == 'telegram' %}<link rel="preconnect" href="https://telegram.org" crossorigin>{% endif %}
 </head><body>
-<main class="auth-layout">
-  <aside class="auth-scene">
-    <a class="scene-brand" href="/login?switch=1"><img src="{{ url_for('static', filename='images/kurtex-logo.png') }}" alt=""><span>KURTEX<small>FLEET OPERATIONS</small></span></a>
-    <div class="scene-copy"><span>FLEET MAINTENANCE WORKSPACE</span><h1>Keep your fleet<br>moving forward.</h1><p>One workspace for your team, cases and fleet.</p></div>
-    <div class="scene-footer">KURTEX OPERATIONS</div>
-  </aside>
-  <section class="auth-main">
-    <div class="auth-card">
-      <div class="auth-brand"><img src="{{ url_for('static', filename='images/kurtex-logo.png') }}" alt=""><span>Kurtex <small>Workspace</small></span></div>
+<main class="login-shell">
+  <div class="scene-slider" aria-hidden="true">
+    <div class="scene-slide active" style="--bg:url('/static/images/login-fleet-service.webp')"></div>  </div><div class="scene-overlay" aria-hidden="true"></div><div class="scene-light" aria-hidden="true"></div>
+  <header class="topbar">
+    <a class="brand" href="/"><img src="{{ url_for('static',filename='images/kurtex-logo.png') }}" alt="Kurtex"><span>KURTEX<small>FLEET OPERATIONS</small></span></a>
+  </header>
+
+  <section class="hero-copy">
+    <span class="eyebrow">MAINTENANCE, IN VIEW</span>
+    <h1>Keep your fleet<br><em>moving</em> forward.</h1>
+    <p>One workspace for case activity, maintenance history, parts intelligence, and the people keeping every unit on the road.</p>
+    <div class="hero-features">
+      <div><i class="ph ph-clipboard-text"></i><span><b>Follow every case</b><small>From report to resolution</small></span></div>
+      <div><i class="ph ph-truck"></i><span><b>Know your fleet</b><small>History, repairs and recurring issues</small></span></div>
+      <div><i class="ph ph-chart-bar"></i><span><b>See team performance</b><small>Keep operations moving</small></span></div>
+    </div>
+  </section>
+
+  <section class="login-card-wrap">
+    <div class="login-card">
+      <div class="card-kicker">YOUR OPERATIONS WORKSPACE</div>
+      <div class="kurtex-account-flow" data-view="{{ view }}">
       {% if view != 'choose' %}<a class="back-link" href="/login?switch=1"><i class="ph ph-arrow-left"></i> All accounts</a>{% endif %}
       {% if view == 'choose' %}
         <header class="auth-heading"><h2>Choose an account</h2><p>Select a profile to continue to Kurtex.</p></header>
@@ -41,7 +56,7 @@
             <a class="account-add" href="{{ url_for('login', account='new', method='code') }}"><span class="avatar add-avatar"><i class="ph ph-plus"></i></span><span class="account-info"><strong>Use another account</strong><small>Verify a different Telegram profile</small></span><i class="ph ph-caret-right account-arrow"></i></a>
           </div>
         </div>
-        <a class="text-button" style="margin-top:12px" href="{{ url_for('login', account='new') }}"><i class="ph ph-telegram-logo"></i> Continue with Telegram</a>
+        <a class="text-button telegram-continue" href="{{ url_for('login', account='new') }}"><i class="ph ph-telegram-logo"></i> Continue with Telegram</a>
         {% if accounts %}<form action="/auth/forget-accounts" method="post" class="forget-all"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit"><i class="ph ph-trash"></i> Forget all accounts</button></form>{% endif %}
       {% else %}
         <header class="auth-heading"><h2>{% if selected %}Welcome back{% else %}Sign in{% endif %}</h2><p>{% if selected %}Verify your account to continue.{% else %}Connect your authorized Telegram account.{% endif %}</p></header>
@@ -71,10 +86,12 @@
           {% endif %}
         {% else %}<div class="auth-error" role="alert">Telegram sign-in is not configured. Contact your administrator.</div>{% endif %}
       {% endif %}
-      <footer class="auth-footer"><i class="ph ph-lock-key"></i><span>Secure access · Authorized accounts only</span></footer>
+      </div>
+      <div class="secure-access kurtex-secure"><i class="ph ph-lock-key"></i><span>Secure access</span><b>·</b><span>Authorized accounts only</span></div>
+      <div class="system-row"><span><i></i> Operations connected</span><span>Secure workspace</span></div>
     </div>
-    <div class="main-footer">Kurtex Fleet Operations</div>
   </section>
+  <footer class="page-footer"><span>Kurtex Maintenance</span><span>TRUCKS&nbsp;&nbsp;·&nbsp;&nbsp;TRAILERS&nbsp;&nbsp;·&nbsp;&nbsp;REEFERS&nbsp;&nbsp;·&nbsp;&nbsp;PEOPLE&nbsp;&nbsp;·&nbsp;&nbsp;PERFORMANCE</span></footer>
 </main>
 <script>
 (() => {
