@@ -25,6 +25,8 @@ class AccountPickerTests(unittest.TestCase):
         self.assertIn("/auth/forget-account", html)
         self.assertNotIn('id="account-code"', html)
         self.assertNotIn('id="remember-me"', html)
+        self.assertNotIn("Continue with Telegram", html)
+        self.assertIn('id="manageAccounts"', html)
 
     def test_selected_profile_requires_code_and_remember_below_input(self):
         html = self.render("verify", self.accounts[0], "code")

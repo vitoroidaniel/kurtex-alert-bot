@@ -5712,14 +5712,15 @@ def login():
     csrf = session.get("web_login_csrf") or secrets.token_urlsafe(32)
     session["web_login_csrf"] = csrf
     requested = request.args.get("account", "")
-    switching = request.args.get("switch") == "1"
     selected = next((account for account in accounts if str(account["id"]) == requested), None)
     if selected:
         view = "verify"
         method = "code"
-    elif requested == "new" or (not accounts and not switching):
+    elif requested == "new" or not accounts:
         view = "new"
-        method = "code" if request.args.get("method") == "code" else "telegram"
+        # The Telegram widget can reuse its own browser account. Once there are
+        # saved accounts, all new profiles must use explicit account verification.
+        method = "code" if accounts or request.args.get("method") == "code" else "telegram"
     else:
         view = "choose"
         method = ""
