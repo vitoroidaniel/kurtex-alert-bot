@@ -45,4 +45,6 @@ class AccountPickerTests(unittest.TestCase):
         self.assertIn("No saved accounts", self.render("choose", accounts=[]))
         html = self.render("new", method="telegram", accounts=[])
         self.assertIn("telegram-widget.js", html)
+        self.assertIn('class="telegram-frame"', html)
+        self.assertIn("js/auth/account-picker.js", html)
         self.assertLess(html.index("Sign in with a code instead"), html.index('id="remember-me"'))
