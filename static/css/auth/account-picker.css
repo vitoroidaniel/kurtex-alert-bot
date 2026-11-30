@@ -124,3 +124,11 @@
  .login-card{width:100%!important;margin:0 auto!important;padding:24px!important}
 }
 @media(max-width:360px){.login-shell .login-card{padding:18px!important}.kurtex-auth-footer{font-size:9px;gap:5px}}
+
+/* v4: stable login shell during partial navigation and remembered sign-in. */
+.kurtex-account-flow .account-login-form{flex:1;min-width:0;margin:0}
+.kurtex-account-flow button.account-link{width:100%;border:0;background:transparent;text-align:left;color:inherit}
+.kurtex-account-flow button.account-link:disabled{cursor:default;opacity:1}
+.kurtex-account-flow .auth-heading h2:focus{outline:none}
+.login-card[aria-busy=true]{cursor:progress}
+.login-card[aria-busy=true] .kurtex-account-flow{pointer-events:none}

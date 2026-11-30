@@ -5,7 +5,7 @@
 <link rel="apple-touch-icon" href="{{ url_for('static', filename='images/kurtex-logo.png') }}">
 <meta name="theme-color" content="#f4f6fb"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Kurtex">
 <link rel="stylesheet" href="{{ url_for('static',filename='css/auth/login.css', v='production-account-v1') }}">
-<link rel="stylesheet" href="{{ url_for('static',filename='css/auth/account-picker.css', v='production-account-v3') }}">
+<link rel="stylesheet" href="{{ url_for('static',filename='css/auth/account-picker.css', v='production-account-v4') }}">
 {% if method == 'telegram' %}<link rel="preconnect" href="https://telegram.org" crossorigin>{% endif %}
 
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/regular/style.css">
@@ -42,11 +42,17 @@
           <div class="account-list">
             {% for account in accounts %}
             <div class="account-row">
+              {% if account.trusted %}
+              <form method="post" action="/auth/remembered" class="account-login-form">
+                <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="account" value="{{ account.id }}">
+                <button type="submit" class="account-link">
+              {% else %}
               <a class="account-link" href="{{ url_for('login', account=account.id) }}">
+              {% endif %}
                 <span class="avatar" aria-hidden="true">{{ account.name[:1]|upper }}</span>
                 <span class="account-info"><strong>{{ account.name }}</strong><small>{% if account.username %}@{{ account.username.lstrip('@') }}{% else %}Telegram account{% endif %}</small></span>
                 <i class="ph ph-caret-right account-arrow" aria-hidden="true"></i>
-              </a>
+              {% if account.trusted %}</button></form>{% else %}</a>{% endif %}
               <form action="/auth/forget-account" method="post" class="remove-form">
                 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="account" value="{{ account.id }}">
                 <button class="remove-account" type="submit" title="Forget {{ account.name }}" aria-label="Forget {{ account.name }}"><i class="ph ph-x"></i></button>
@@ -60,7 +66,7 @@
       {% else %}
         <header class="auth-heading"><h2>{% if selected %}Welcome back{% else %}Sign in{% endif %}</h2><p>{% if selected %}Verify your account to continue.{% else %}Connect your authorized Telegram account.{% endif %}</p></header>
         {% if selected %}<div class="selected-account"><span class="avatar">{{ selected.name[:1]|upper }}</span><span class="account-info"><strong>{{ selected.name }}</strong><small>{% if selected.username %}@{{ selected.username.lstrip('@') }}{% else %}Telegram account{% endif %}</small></span><i class="ph ph-check-circle"></i></div>{% endif %}
-        {% if error %}<div class="auth-error" role="alert"><i class="ph ph-warning-circle"></i><span>{% if error == 'code' %}Code invalid, expired or issued for another account. Try again.{% else %}We couldn't verify your account. Please try again.{% endif %}</span></div>{% endif %}
+        {% if error %}<div class="auth-error" role="alert"><i class="ph ph-warning-circle"></i><span>{% if error == 'remember_expired' %}Your saved sign-in expired. Verify once to remember this account again.{% elif error == 'code' %}Code invalid, expired or issued for another account. Try again.{% else %}We couldn't verify your account. Please try again.{% endif %}</span></div>{% endif %}
         {% if bot_username %}
           {% if method == 'telegram' %}
           <div class="auth-method">
@@ -93,23 +99,75 @@
 </main>
 <script>
 (() => {
-  const manage=document.getElementById('manageAccounts');
-  const flow=document.querySelector('.kurtex-account-flow');
-  if(manage&&flow){
-    flow.classList.add('manage-ready');
-    manage.addEventListener('click',()=>{
-      const active=flow.classList.toggle('is-managing');
-      manage.setAttribute('aria-pressed',String(active));
-      manage.querySelector('span').textContent=active?'Done':'Manage';
-      manage.querySelector('i').className=active?'ph ph-check':'ph ph-pencil-simple';
-    });
+  let busy = false, observer, timer;
+  window.kurtexTelegramAuth = function(user) {
+    const form = document.getElementById('widget-auth-form');
+    if (!form) return;
+    document.getElementById('widget-payload').value = JSON.stringify(user);
+    document.getElementById('widget-remember').value = document.getElementById('remember-me').checked ? '1' : '0';
+    form.submit();
+  };
+  function setup() {
+    if (observer) observer.disconnect();
+    clearTimeout(timer);
+    const flow=document.querySelector('.kurtex-account-flow');
+    const manage=document.getElementById('manageAccounts');
+    if(manage&&flow){
+      flow.classList.add('manage-ready');
+      manage.addEventListener('click',()=>{
+        const active=flow.classList.toggle('is-managing');
+        manage.setAttribute('aria-pressed',String(active));
+        manage.querySelector('span').textContent=active?'Done':'Manage';
+        manage.querySelector('i').className=active?'ph ph-check':'ph ph-pencil-simple';
+        flow.querySelectorAll('.account-link').forEach(el=>{if(el.tagName==='BUTTON')el.disabled=active;else if(active)el.setAttribute('tabindex','-1');else el.removeAttribute('tabindex')});
+      });
+    }
+    const native=document.getElementById('telegramNative'), status=document.getElementById('telegramStatus'), retry=document.getElementById('telegramRetry');
+    if(!native||!status||!retry)return;
+    const ready=()=>{if(!native.querySelector('iframe'))return false;status.hidden=true;retry.hidden=true;return true};
+    observer=new MutationObserver(ready);observer.observe(native,{childList:true,subtree:true});
+    if(!ready())timer=setTimeout(()=>{if(!ready()){status.textContent='Telegram sign-in unavailable';retry.hidden=false}},7000);
+    retry.addEventListener('click',()=>navigate(location.href));
   }
-  const native=document.getElementById('telegramNative'), status=document.getElementById('telegramStatus'), retry=document.getElementById('telegramRetry');
-  if(!native||!status||!retry)return;
-  const ready=()=>{if(!native.querySelector('iframe'))return false;status.hidden=true;retry.hidden=true;return true};
-  new MutationObserver(ready).observe(native,{childList:true,subtree:true});
-  if(!ready())setTimeout(()=>{if(!ready()){status.textContent='Telegram sign-in unavailable';retry.hidden=false}},7000);
-  retry.addEventListener('click',()=>location.reload());
+  async function navigate(url, options={}, push=true) {
+    if(busy)return;
+    busy=true;
+    const card=document.querySelector('.login-card');
+    card.setAttribute('aria-busy','true');
+    try{
+      const res=await fetch(url,{...options,credentials:'same-origin',cache:'no-store'});
+      if(!res.ok||new URL(res.url).origin!==location.origin)throw Error('navigation failed');
+      const doc=new DOMParser().parseFromString(await res.text(),'text/html');
+      const incoming=doc.querySelector('.kurtex-account-flow');
+      if(!incoming)throw Error('missing account flow');
+      document.querySelector('.kurtex-account-flow').replaceWith(incoming);
+      if(push&&location.href!==res.url)history.pushState(null,'',res.url);
+      setup();
+      // Parsed scripts are inert. Recreate only the known Telegram widget script.
+      const widget=incoming.querySelector('#telegramNative script');
+      if(widget){
+        const fresh=document.createElement('script');
+        for(const attr of widget.attributes)fresh.setAttribute(attr.name,attr.value);
+        widget.replaceWith(fresh);
+      }
+      const heading=incoming.querySelector('h2');if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}
+    }catch(e){if(!options.method)location.assign(url);else{const existing=card.querySelector('.auth-nav-error');if(existing)existing.remove();const msg=document.createElement('p');msg.className='auth-error auth-nav-error';msg.textContent='Unable to update accounts. Please try again.';card.append(msg);}}
+    finally{busy=false;card.removeAttribute('aria-busy');}
+  }
+  document.addEventListener('click',e=>{
+    const link=e.target.closest('.kurtex-account-flow a[href]');
+    if(!link||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||link.target)return;
+    const url=new URL(link.href,location.href);
+    if(url.origin!==location.origin||url.pathname!=='/login')return;
+    e.preventDefault();if(!link.closest('.is-managing')||!link.classList.contains('account-link'))navigate(url.href);
+  });
+  document.addEventListener('submit',e=>{
+    const form=e.target;
+    if(!form.matches('.remove-form,.forget-all'))return;
+    e.preventDefault();navigate(form.action,{method:'POST',body:new FormData(form)});
+  });
+  window.addEventListener('popstate',()=>navigate(location.href,{},false));
+  setup();
 })();
 </script>
 </body></html>

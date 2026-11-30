@@ -28,6 +28,13 @@ class AccountPickerTests(unittest.TestCase):
         self.assertNotIn("Continue with Telegram", html)
         self.assertIn('id="manageAccounts"', html)
 
+    def test_trusted_profile_uses_post_not_code(self):
+        account = dict(self.accounts[0], trusted=True)
+        html = self.render("choose", accounts=[account])
+        self.assertIn('action="/auth/remembered"', html)
+        self.assertIn('name="account" value="123"', html)
+        self.assertNotIn("account=123", html)
+
     def test_selected_profile_requires_code_and_remember_below_input(self):
         html = self.render("verify", self.accounts[0], "code")
         self.assertIn('name="account" value="123"', html)

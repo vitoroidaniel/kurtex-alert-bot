@@ -2462,6 +2462,41 @@ def _remembered_web_accounts():
         return []
 
 
+def _web_remember_grants():
+    signer = URLSafeTimedSerializer(app.secret_key, salt="kurtex-web-remember-v1")
+    try:
+        values = signer.loads(request.cookies.get("kurtex_remember", ""), max_age=2592000)
+        if not isinstance(values, dict):
+            return {}
+        return {key: value for key, value in list(values.items())[:5]
+                if isinstance(key, str) and key.isdecimal() and len(key) <= 20
+                and isinstance(value, str) and len(value) == 43}
+    except (BadSignature, ValueError, TypeError):
+        return {}
+
+
+def _write_web_remember_grants(response, values):
+    if values:
+        signer = URLSafeTimedSerializer(app.secret_key, salt="kurtex-web-remember-v1")
+        response.set_cookie("kurtex_remember", signer.dumps(values), max_age=2592000,
+                            secure=True, httponly=True, samesite="Lax", path="/")
+    else:
+        response.delete_cookie("kurtex_remember", path="/", secure=True, httponly=True, samesite="Lax")
+
+
+def _update_web_remember_grants(response, ids, current_uid=None, remember=False):
+    from backend import web_remember_grants
+    values = _web_remember_grants()
+    allowed = {str(uid) for uid in ids}
+    current = str(current_uid) if current_uid is not None else None
+    for key in list(values):
+        if key not in allowed or key == current:
+            web_remember_grants.revoke(DATA_DIR, int(key), values.pop(key))
+    if remember and current in allowed:
+        values[current] = web_remember_grants.issue(DATA_DIR, current_uid)
+    _write_web_remember_grants(response, values)
+
+
 def _finish_web_login(user_id, stored, data, remember):
     # Preserve only an in-progress PKCE bridge; regenerate identity and CSRF.
     pending = session.get("web_sso_pending")
@@ -2482,8 +2517,10 @@ def _finish_web_login(user_id, stored, data, remember):
     ids = [uid for uid in previous_ids if uid != user_id]
     if remember:
         ids.insert(0, user_id)
+    ids = ids[:5]
     if remember or ids != previous_ids:
         _write_remembered_web_accounts(response, ids)
+    _update_web_remember_grants(response, ids, user_id, remember)
     return response
 
 def _write_remembered_web_accounts(response, ids):
@@ -2514,9 +2551,9 @@ def telegram_auth():
             return redirect("/login?account=new&error=invalid")
         remember = request.form.get("remember") == "1"
     else:
-        # Compatibility with older Telegram clients.
+        # Older clients did not explicitly opt in to remembered credentials.
         data = dict(request.args)
-        remember = True
+        remember = False
     if not data.get("hash") or not verify_telegram_login(data):
         return redirect("/login?account=new&error=invalid")
     user_id = int(data.get("id", 0))
@@ -2543,12 +2580,30 @@ def account_code_login():
     return _finish_web_login(uid, stored, {}, request.form.get("remember") == "1")
 
 
+@app.post("/auth/remembered")
+def remembered_account_login():
+    if not _web_login_csrf_valid():
+        return redirect("/login?error=invalid&switch=1")
+    selected = request.form.get("account", "")
+    if not selected.isdecimal() or len(selected) > 20 or int(selected) not in _remembered_web_accounts():
+        return redirect("/login?error=invalid&switch=1")
+    from backend import web_remember_grants
+    from backend.storage.user_store import get_user
+    uid = int(selected)
+    stored = get_user(uid)
+    token = _web_remember_grants().get(selected)
+    if not stored or not web_remember_grants.consume(DATA_DIR, uid, token):
+        return redirect("/login?" + urllib.parse.urlencode({"account": selected, "method": "code", "error": "remember_expired"}))
+    return _finish_web_login(uid, stored, {}, True)
+
+
 @app.post("/auth/forget-accounts")
 def forget_accounts():
     if not _web_login_csrf_valid():
         return redirect("/login?error=invalid&switch=1")
     response = redirect("/login?switch=1")
     _write_remembered_web_accounts(response, [])
+    _update_web_remember_grants(response, [])
     return response
 
 
@@ -2560,7 +2615,9 @@ def forget_account():
     if not selected.isdecimal() or len(selected) > 20:
         return redirect("/login?error=invalid&switch=1")
     response = redirect("/login?switch=1")
-    _write_remembered_web_accounts(response, [uid for uid in _remembered_web_accounts() if uid != int(selected)])
+    ids = [uid for uid in _remembered_web_accounts() if uid != int(selected)]
+    _write_remembered_web_accounts(response, ids)
+    _update_web_remember_grants(response, ids)
     return response
 
 
@@ -5704,11 +5761,14 @@ def telegram_report_submit():
 @app.route("/login")
 def login():
     from backend.storage.user_store import get_user
+    from backend import web_remember_grants
+    grants = _web_remember_grants()
     accounts = []
     for uid in _remembered_web_accounts():
         stored = get_user(uid)
         if stored:
-            accounts.append({"id": uid, "name": stored.get("name") or stored.get("username") or "Telegram account", "username": stored.get("username") or ""})
+            accounts.append({"id": uid, "name": stored.get("name") or stored.get("username") or "Telegram account", "username": stored.get("username") or "",
+                             "trusted": web_remember_grants.active(DATA_DIR, uid, grants.get(str(uid)))})
     csrf = session.get("web_login_csrf") or secrets.token_urlsafe(32)
     session["web_login_csrf"] = csrf
     requested = request.args.get("account", "")
