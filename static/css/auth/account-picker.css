@@ -1,0 +1,146 @@
+/* Scoped account controls. Shell, fleet image and brand typography are from production login.css.
+   Palette and control radii follow kurtex-desktop main crm-redesign.css / design-system.css. */
+.login-shell .login-card{--account-surface:#fafaf8;--account-soft:#e8e8e4;--account-line:#d4d5cf;--account-ink:#30332f;--account-muted:#6b7068;--account-accent:#8f4353;--account-hover:#783746;--account-accent-soft:#f1e6e9;--account-radius:10px}
+.login-card .kurtex-account-flow{position:relative;z-index:2;color:var(--account-ink);font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
+.kurtex-account-flow *{box-sizing:border-box}
+.kurtex-account-flow a{color:inherit;text-decoration:none}
+.kurtex-account-flow button,.kurtex-account-flow input{font:inherit}
+.kurtex-account-flow button{cursor:pointer}
+.kurtex-account-flow [hidden]{display:none!important}
+.kurtex-account-flow .auth-heading{margin:13px 0 20px}
+.kurtex-account-flow .auth-heading h2{font-size:clamp(27px,2.6vw,37px);line-height:1.1;letter-spacing:-1.3px;margin:0 0 8px;color:var(--account-ink);font-weight:750}
+.kurtex-account-flow .auth-heading p{color:var(--account-muted);font-size:13px;line-height:1.5;margin:0}
+.kurtex-account-flow .section-label{display:flex;align-items:center;justify-content:space-between;color:var(--account-muted);font-size:11px;font-weight:650;margin-bottom:9px}
+.kurtex-account-flow .section-label span:last-child{font-variant-numeric:tabular-nums;border-radius:6px;padding:2px 6px;background:var(--account-soft)}
+.kurtex-account-flow .account-list{display:grid;gap:7px;max-height:278px;overflow-y:auto;padding:2px;scrollbar-width:thin}
+.kurtex-account-flow .account-row,.kurtex-account-flow .account-add,.kurtex-account-flow .selected-account{display:flex;align-items:center;min-width:0;border:1px solid var(--account-line);border-radius:var(--account-radius);background:var(--account-surface);transition:background-color .14s,border-color .14s}
+.kurtex-account-flow .account-row:hover,.kurtex-account-flow .account-add:hover{background:var(--account-accent-soft);border-color:var(--account-accent)}
+.kurtex-account-flow .account-link,.kurtex-account-flow .account-add,.kurtex-account-flow .selected-account{display:flex;align-items:center;gap:10px;padding:10px;min-width:0}
+.kurtex-account-flow .account-link{flex:1}
+.kurtex-account-flow .account-info{flex:1;min-width:0;display:grid;gap:3px}
+.kurtex-account-flow .account-info strong,.kurtex-account-flow .account-info small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kurtex-account-flow .account-info strong{font-size:13px;font-weight:650;color:var(--account-ink)}
+.kurtex-account-flow .account-info small{font-size:11px;color:var(--account-muted)}
+.kurtex-account-flow .avatar{width:38px;height:38px;flex:0 0 38px;border-radius:10px;background:var(--account-accent-soft);color:var(--account-accent);font-size:16px;font-weight:650;display:grid;place-items:center}
+.kurtex-account-flow .add-avatar{background:var(--account-soft);color:var(--account-muted);font-size:19px}
+.kurtex-account-flow .account-arrow{color:var(--account-muted);font-size:14px}
+.kurtex-account-flow .remove-form{padding-right:8px;margin:0}
+.kurtex-account-flow .remove-account{display:grid;place-items:center;border:0;background:transparent;color:var(--account-muted);width:32px;height:34px;border-radius:8px;font-size:15px}
+.kurtex-account-flow .remove-account:hover{background:var(--account-accent-soft);color:var(--account-accent)}
+.kurtex-account-flow .empty-accounts{display:flex;gap:11px;align-items:center;color:var(--account-muted);padding:8px 2px 14px}
+.kurtex-account-flow .empty-accounts>i{font-size:25px}
+.kurtex-account-flow .empty-accounts strong{font-size:12px;color:var(--account-ink)}
+.kurtex-account-flow .empty-accounts p{font-size:11px;line-height:1.5;margin:4px 0 0}
+.kurtex-account-flow .forget-all{margin:9px 0 0}
+.kurtex-account-flow .forget-all button,.kurtex-account-flow .text-button,.kurtex-account-flow .back-link{display:inline-flex;gap:6px;align-items:center;border:0;background:transparent;color:var(--account-muted);font-size:12px;padding:5px 0;font-weight:550}
+.kurtex-account-flow .forget-all button:hover,.kurtex-account-flow .text-button:hover,.kurtex-account-flow .back-link:hover{color:var(--account-accent)}
+.kurtex-account-flow .telegram-continue{margin-top:10px;color:var(--account-accent)}
+.kurtex-account-flow .back-link{margin:11px 0 0}
+.kurtex-account-flow .selected-account{background:var(--account-surface);margin-bottom:16px}
+.kurtex-account-flow .selected-account>.ph-check-circle{font-size:19px;color:var(--account-accent)}
+.kurtex-account-flow .auth-method,.kurtex-account-flow .code-form{display:grid;gap:10px;margin:0}
+.kurtex-account-flow .telegram-widget{min-height:44px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 0 4px;max-width:100%}
+.kurtex-account-flow #telegramNative{max-width:100%;line-height:0}
+.kurtex-account-flow .telegram-widget iframe{max-width:100%;display:block;border:0}
+.kurtex-account-flow .telegram-widget span{font-size:12px;color:var(--account-muted)}
+.kurtex-account-flow .secondary-action,.kurtex-account-flow .primary-action{display:flex;align-items:center;justify-content:center;gap:9px;min-height:42px;padding:10px 12px;border-radius:var(--account-radius);font-size:13px;font-weight:650}
+.kurtex-account-flow .secondary-action{border:1px solid var(--account-line);background:var(--account-surface)}
+.kurtex-account-flow .secondary-action>span{flex:1}
+.kurtex-account-flow .secondary-action:hover{background:var(--account-accent-soft);border-color:var(--account-accent)}
+.kurtex-account-flow .secondary-action>i:first-child{font-size:17px;color:var(--account-accent)}
+.kurtex-account-flow .secondary-action>i:last-child{font-size:13px;color:var(--account-muted)}
+.kurtex-account-flow .primary-action{border:0;background:var(--account-accent);color:#fafaf8}
+.kurtex-account-flow .primary-action:hover{background:var(--account-hover)}
+.kurtex-account-flow .field-label{font-size:12px;font-weight:650;margin-top:3px}
+.kurtex-account-flow .field-hint{margin:0;font-size:12px;line-height:1.5;color:var(--account-muted)}
+.kurtex-account-flow .code-input{border:1px solid var(--account-line);background:var(--account-surface);border-radius:var(--account-radius);padding:11px 12px;min-height:44px;width:100%;font-family:ui-monospace,monospace;font-size:15px;letter-spacing:.09em;color:var(--account-ink)}
+.kurtex-account-flow .code-input::placeholder{font-family:Inter,system-ui,sans-serif;font-size:12px;letter-spacing:0;color:var(--account-muted)}
+.kurtex-account-flow .remember-option{display:flex;align-items:flex-start;gap:8px;margin:4px 0;color:var(--account-ink);font-size:12px;line-height:1.4;cursor:pointer}
+.kurtex-account-flow .remember-option input{width:16px;height:16px;margin:1px 0 0;accent-color:var(--account-accent);flex:none}
+.kurtex-account-flow .remember-option small{display:block;color:var(--account-muted);font-size:10px;margin-top:2px}
+.kurtex-account-flow .code-form+.text-button{margin-top:9px}
+.kurtex-account-flow .auth-error{display:flex;gap:8px;align-items:flex-start;color:#983e44;background:#fdf2f1;border:1px solid #f0d6d5;border-radius:9px;padding:10px;font-size:12px;line-height:1.45;margin-bottom:12px}
+.kurtex-account-flow .auth-error i{font-size:17px}
+.kurtex-account-flow :is(a,button,input):focus-visible{outline:2px solid var(--account-accent);outline-offset:2px}
+.login-card .kurtex-secure{margin-top:18px;justify-content:center}
+.login-card .system-row{margin-top:14px;padding-top:13px}
+@media(min-width:901px){.login-card-wrap{max-height:calc(100dvh - 88px);overflow-y:auto;scrollbar-width:thin}.login-card{max-height:none}}
+@media(max-width:900px){.login-card .kurtex-secure,.login-card .kurtex-secure i{color:var(--account-muted)!important}.login-card-wrap{max-height:calc(100dvh - 24px);overflow-y:auto;scrollbar-width:thin}}
+@media(max-width:760px){.login-shell{display:flex!important;flex-direction:column!important;min-height:100dvh!important;overflow:visible!important}.hero-copy{padding:34px 20px 22px!important}.login-card-wrap{position:relative!important;inset:auto!important;transform:none!important;margin-top:auto!important;max-height:none!important;overflow:visible!important;padding:0 16px calc(20px + env(safe-area-inset-bottom))!important}.login-card{background:rgba(250,250,248,.98)!important;color:var(--account-ink)!important;padding:22px!important;border-radius:20px!important;max-width:480px!important}.login-card .card-kicker{color:var(--account-accent)!important}.login-card .system-row{border-color:var(--account-line)!important;color:var(--account-muted)!important}.login-card .system-row span:first-child{color:var(--account-muted)!important}.kurtex-account-flow .auth-heading h2{font-size:28px!important;color:var(--account-ink)!important}}
+@media(prefers-reduced-motion:reduce){.kurtex-account-flow *{transition:none!important}}
+
+/* v3: consistent production geometry and one clear action per account. */
+.login-shell .login-card{background:#fafaf8!important;border:1px solid rgba(212,213,207,.9)!important;border-radius:22px!important;padding:30px!important;box-shadow:0 20px 64px rgba(0,0,0,.26)!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;animation:none!important;overflow:visible!important;max-width:440px}
+.login-shell .login-card:after{display:none!important}
+.login-shell .login-card .card-kicker{font-size:10px!important;letter-spacing:1.4px;color:var(--account-accent)!important}
+.kurtex-account-flow .auth-heading{margin:13px 0 20px}
+.kurtex-account-flow .auth-heading h2{font-size:30px!important;letter-spacing:-1.05px!important;line-height:1.14!important;margin:0 0 7px!important}
+.kurtex-account-flow .auth-heading p{font-size:13px;line-height:1.5}
+.kurtex-account-flow .section-label{min-height:28px;margin:0 0 8px;font-size:12px}
+.kurtex-account-flow .section-label>span{display:flex;align-items:center;gap:7px}
+.kurtex-account-flow .section-label .account-count{font-size:10px;font-weight:650;padding:2px 6px;background:var(--account-soft);border-radius:6px}
+.kurtex-account-flow .manage-accounts{display:inline-flex;align-items:center;gap:5px;color:var(--account-muted);background:transparent;border:0;border-radius:7px;padding:5px 6px;font-size:11px;font-weight:600}
+.kurtex-account-flow .manage-accounts:hover,.kurtex-account-flow .manage-accounts[aria-pressed=true]{color:var(--account-accent);background:var(--account-accent-soft)}
+.kurtex-account-flow .account-list{padding:0;max-height:none;overflow:visible;gap:8px}
+.kurtex-account-flow .account-row,.kurtex-account-flow .account-add,.kurtex-account-flow .selected-account{border-radius:12px;background:#fff;min-height:60px}
+.kurtex-account-flow .account-link,.kurtex-account-flow .account-add,.kurtex-account-flow .selected-account{padding:11px 12px;gap:11px}
+.kurtex-account-flow .avatar{width:36px;height:36px;flex-basis:36px;border-radius:50%;font-size:15px}
+.kurtex-account-flow .add-avatar{font-size:20px}
+.kurtex-account-flow .account-info strong{font-size:13px;line-height:1.25}
+.kurtex-account-flow .account-info small{font-size:11px;line-height:1.25}
+.kurtex-account-flow .account-arrow{display:grid;place-items:center;width:24px;height:24px;flex:0 0 24px}
+.kurtex-account-flow.manage-ready:not(.is-managing) .remove-form,.kurtex-account-flow.manage-ready:not(.is-managing) .forget-all{display:none}
+.kurtex-account-flow.is-managing .account-link{pointer-events:none}
+.kurtex-account-flow.is-managing .account-link .account-arrow{display:none}
+.kurtex-account-flow.is-managing .account-add{display:none}
+.kurtex-account-flow .remove-account{color:#a13c49}
+.kurtex-account-flow .forget-all button{color:#a13c49}
+.kurtex-account-flow .back-link{margin:9px 0 0;padding:5px 0;font-size:12px}
+.kurtex-account-flow .remember-option{display:flex;align-items:center;gap:10px;margin:2px 0 4px;padding:9px 0;min-height:44px;cursor:pointer}
+.kurtex-account-flow .remember-option input{appearance:none;-webkit-appearance:none;display:grid;place-content:center;width:19px;height:19px;flex:0 0 19px;margin:0;border:1.5px solid #a8aaa2;background:#fff;border-radius:6px;cursor:pointer;transition:background-color .14s,border-color .14s}
+.kurtex-account-flow .remember-option input:checked{background:var(--account-accent);border-color:var(--account-accent)}
+.kurtex-account-flow .remember-option input:checked:after{content:"";width:9px;height:5px;border-left:2px solid #fff;border-bottom:2px solid #fff;transform:translateY(-1px) rotate(-45deg)}
+.kurtex-account-flow .remember-copy{display:grid;gap:3px;line-height:1.25}
+.kurtex-account-flow .remember-copy strong{font-size:12px;font-weight:600}
+.kurtex-account-flow .remember-copy small{font-size:11px;margin:0}
+.kurtex-account-flow .telegram-widget{min-height:48px;padding:5px 0}
+.kurtex-account-flow .telegram-widget iframe{background:transparent!important;max-width:100%;margin:0 auto}
+.kurtex-account-flow .secondary-action,.kurtex-account-flow .primary-action,.kurtex-account-flow .code-input{min-height:44px;border-radius:10px}
+.kurtex-account-flow .code-input{background:#fff}
+.kurtex-auth-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:22px;padding-top:14px;border-top:1px solid var(--account-line);color:var(--account-muted);font-size:10px;line-height:1.3}
+.kurtex-auth-footer>span{display:flex;align-items:center;gap:5px;white-space:nowrap}
+.kurtex-auth-footer .ph-lock-key{font-size:13px}
+.connection-label>i{width:6px;height:6px;border-radius:50%;background:#338a63}
+@media(min-width:901px){
+ .login-shell{display:grid!important;grid-template-columns:minmax(0,1fr) minmax(340px,440px);align-items:center;gap:24px;padding:88px 6vw 72px;min-height:100dvh;overflow:hidden}
+ .login-card-wrap{grid-column:2;position:relative!important;inset:auto!important;transform:none!important;width:100%!important;max-height:none!important;overflow:visible!important;margin:0!important;padding:0!important}
+ .login-card{width:100%;margin:0!important}
+}
+@media(max-width:900px){
+ .login-shell{display:flex!important;flex-direction:column!important;min-height:100dvh!important;overflow:visible!important}
+ .topbar{position:relative!important;inset:auto!important}
+ .hero-copy{position:relative!important;inset:auto!important;transform:none!important;width:auto!important;padding:22px 20px 24px!important;min-height:0!important}
+ .login-card-wrap{position:relative!important;inset:auto!important;transform:none!important;width:100%!important;max-height:none!important;overflow:visible!important;margin:auto 0 0!important;padding:0 16px 24px!important}
+ .login-card{width:100%!important;margin:0 auto!important;padding:24px!important}
+}
+@media(max-width:360px){.login-shell .login-card{padding:18px!important}.kurtex-auth-footer{font-size:9px;gap:5px}}
+
+/* v4: stable login shell during partial navigation and remembered sign-in. */
+.kurtex-account-flow .account-login-form{flex:1;min-width:0;margin:0}
+.kurtex-account-flow button.account-link{width:100%;border:0;background:transparent;text-align:left;color:inherit}
+.kurtex-account-flow button.account-link:disabled{cursor:default;opacity:1}
+.kurtex-account-flow .auth-heading h2:focus{outline:none}
+.login-card[aria-busy=true]{cursor:progress}
+.login-card[aria-busy=true] .kurtex-account-flow{pointer-events:none}
+
+/* v5: round the actual cross-origin iframe, not just its background. */
+.kurtex-account-flow .telegram-widget{position:relative;display:grid;place-items:center;min-height:48px;height:48px;padding:0;overflow:visible}
+.kurtex-account-flow .telegram-widget #telegramStatus{position:absolute;inset:0;display:grid;place-items:center;font-size:12px}
+.kurtex-account-flow .telegram-widget #telegramStatus[hidden]{display:none!important}
+.kurtex-account-flow .telegram-frame{display:inline-flex;align-items:center;justify-content:center;max-width:100%;width:max-content;border-radius:10px;overflow:hidden;line-height:0;isolation:isolate;background:transparent;clip-path:inset(0 round 10px)}
+.kurtex-account-flow .telegram-frame iframe{display:block!important;position:static!important;max-width:100%!important;min-width:0!important;flex:none;height:40px!important;border:0!important;border-radius:10px!important;overflow:hidden!important;clip-path:inset(0 round 10px);background:transparent!important;box-shadow:none!important;transform:none!important;animation:none!important;transition:none!important}
+.kurtex-account-flow .telegram-widget:not(.widget-ready) .telegram-frame{visibility:hidden}
+.login-shell .scene-slider,.login-shell .scene-slide,.login-shell .scene-overlay,.login-shell .scene-light,.login-shell .login-card{animation:none!important;transition:none!important}
+.login-card[aria-busy=true] .kurtex-account-flow{opacity:1;filter:none}
+.kurtex-account-flow .auth-nav-error{margin-bottom:10px}
+@media(min-width:901px){.login-shell .login-card-wrap{align-self:center;min-width:0}.login-shell .login-card{min-height:360px}}
