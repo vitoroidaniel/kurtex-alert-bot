@@ -2569,6 +2569,7 @@ def telegram_auth():
     from backend.storage.user_store import get_user
     stored = get_user(user_id)
     if not stored:
+        logger.warning("[AUTH] Rejected Telegram web sign-in user_id=%s", user_id)
         return redirect("/login?account=new&error=unauthorized")
     return _finish_web_login(user_id, stored, data, remember)
 
@@ -2633,7 +2634,7 @@ def forget_account():
 @app.route("/logout")
 def logout():
     session.clear()
-    return redirect("/login?switch=1")
+    return redirect("/login")
 
 
 # в”Ђв”Ђ Persistent UI preferences в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
@@ -5780,19 +5781,11 @@ def login():
                              "trusted": web_remember_grants.active(DATA_DIR, uid, grants.get(str(uid)))})
     csrf = session.get("web_login_csrf") or secrets.token_urlsafe(32)
     session["web_login_csrf"] = csrf
-    requested = request.args.get("account", "")
-    selected = next((account for account in accounts if str(account["id"]) == requested), None)
-    if selected:
-        view = "verify"
-        method = "code"
-    elif requested == "new" or not accounts:
-        view = "new"
-        # The Telegram widget can reuse its own browser account. Once there are
-        # saved accounts, all new profiles must use explicit account verification.
-        method = "code" if accounts or request.args.get("method") == "code" else "telegram"
-    else:
-        view = "choose"
-        method = ""
+    from backend.web_login_flow import select_login_view
+    view, method, selected = select_login_view(
+        accounts, request.args.get("account", ""), request.args.get("method", ""),
+        switch=request.args.get("switch") == "1",
+    )
     return render_template("telegram_login.html", bot_username=get_bot_username(), error=request.args.get("error"),
                            accounts=accounts, csrf=csrf, view=view, selected=selected, method=method)
 
