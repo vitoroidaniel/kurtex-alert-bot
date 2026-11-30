@@ -2599,12 +2599,22 @@ def _finish_web_login(user_id, stored, data, remember):
     response = web_login_complete(user_id)
     if response is None:
         response = redirect("/")
+    previous_ids = _remembered_web_accounts()
+    ids = [uid for uid in previous_ids if uid != user_id]
     if remember:
-        ids = [user_id] + [uid for uid in _remembered_web_accounts() if uid != user_id]
+        ids.insert(0, user_id)
+    if remember or ids != previous_ids:
+        _write_remembered_web_accounts(response, ids)
+    return response
+
+def _write_remembered_web_accounts(response, ids):
+    if ids:
         signer = URLSafeTimedSerializer(app.secret_key, salt="kurtex-account-picker-v1")
         response.set_cookie("kurtex_accounts", signer.dumps(ids[:5]), max_age=2592000,
                             secure=True, httponly=True, samesite="Lax", path="/")
-    return response
+    else:
+        response.delete_cookie("kurtex_accounts", path="/", secure=True, httponly=True, samesite="Lax")
+
 
 
 def _web_login_csrf_valid():
@@ -2650,7 +2660,7 @@ def account_code_login():
     uid = consume_code(DATA_DIR, request.form.get("code", "").strip(), int(selected) if selected else None)
     stored = get_user(uid) if uid else None
     if not stored:
-        return redirect("/login?error=invalid&switch=1")
+        return redirect("/login?" + urllib.parse.urlencode({"error": "code", "account": selected or "new", "method": "code"}))
     return _finish_web_login(uid, stored, {}, request.form.get("remember") == "1")
 
 
@@ -2659,7 +2669,19 @@ def forget_accounts():
     if not _web_login_csrf_valid():
         return redirect("/login?error=invalid&switch=1")
     response = redirect("/login?switch=1")
-    response.delete_cookie("kurtex_accounts", path="/", secure=True, httponly=True, samesite="Lax")
+    _write_remembered_web_accounts(response, [])
+    return response
+
+
+@app.post("/auth/forget-account")
+def forget_account():
+    if not _web_login_csrf_valid():
+        return redirect("/login?error=invalid&switch=1")
+    selected = request.form.get("account", "")
+    if not selected.isdecimal() or len(selected) > 20:
+        return redirect("/login?error=invalid&switch=1")
+    response = redirect("/login?switch=1")
+    _write_remembered_web_accounts(response, [uid for uid in _remembered_web_accounts() if uid != int(selected)])
     return response
 
 
@@ -5833,8 +5855,20 @@ def login():
             accounts.append({"id": uid, "name": stored.get("name") or stored.get("username") or "Telegram account", "username": stored.get("username") or ""})
     csrf = session.get("web_login_csrf") or secrets.token_urlsafe(32)
     session["web_login_csrf"] = csrf
+    requested = request.args.get("account", "")
+    switching = request.args.get("switch") == "1"
+    selected = next((account for account in accounts if str(account["id"]) == requested), None)
+    if selected:
+        view = "verify"
+        method = "code"
+    elif requested == "new" or (not accounts and not switching):
+        view = "new"
+        method = "code" if request.args.get("method") == "code" else "telegram"
+    else:
+        view = "choose"
+        method = ""
     return render_template("telegram_login.html", bot_username=get_bot_username(), error=request.args.get("error"),
-                           accounts=accounts, csrf=csrf, switching=request.args.get("switch") == "1")
+                           accounts=accounts, csrf=csrf, view=view, selected=selected, method=method)
 
 @app.route("/")
 def index():
