@@ -50,8 +50,11 @@ def register_web_sso(app, data_dir, allowed_pages):
         if not client_url(client): return 'Web frontend not configured', 503
         if not re.fullmatch(r'[A-Za-z0-9_-]{24,128}', state) or not re.fullmatch(r'[A-Za-z0-9_-]{43}', challenge):
             return 'Invalid sign-in request', 400
+        force = request.args.get('prompt') == 'login'
+        if force:
+            session.clear()
         session['web_sso_pending'] = {'client': client, 'state': state, 'challenge': challenge, 'created': time.time()}
-        return redirect('/login')
+        return redirect('/login?switch=1' if force else '/login')
 
     def complete(user_id):
         pending = session.pop('web_sso_pending', None)
@@ -61,7 +64,7 @@ def register_web_sso(app, data_dir, allowed_pages):
             return redirect('/login?error=expired')
         jti = secrets.token_urlsafe(24)
         payload = {'uid': int(user_id), 'client': pending['client'], 'state': pending['state'],
-                   'challenge': pending['challenge'], 'jti': jti}
+                   'challenge': pending['challenge'], 'jti': jti, 'remember_me': bool(session.permanent)}
         code = signer.dumps(payload)
         digest = hashlib.sha256(jti.encode()).hexdigest()
         from contextlib import closing
@@ -103,10 +106,10 @@ def register_web_sso(app, data_dir, allowed_pages):
         # The existing backend remains the authority for sessions and permissions.
         # SSO-created cookies must be permanent just like direct Telegram login.
         # Flask checks the signature age against PERMANENT_SESSION_LIFETIME.
-        values={'_permanent':True,'user':user,'workspace_csrf':secrets.token_urlsafe(32)}
+        values={'_permanent':bool(payload.get('remember_me', True)),'user':user,'workspace_csrf':secrets.token_urlsafe(32)}
         serializer=app.session_interface.get_signing_serializer(app)
         if not serializer: return jsonify(error='Backend session signing unavailable'),503
-        return jsonify({'session_cookie':serializer.dumps(values)})
+        return jsonify({'session_cookie':serializer.dumps(values), 'remember_me':values['_permanent']})
 
     @app.route('/api/frontend/bootstrap')
     def frontend_bootstrap():

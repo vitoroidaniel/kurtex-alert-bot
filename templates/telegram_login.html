@@ -4,8 +4,9 @@
 <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/kurtex-logo.png') }}">
 <link rel="apple-touch-icon" href="{{ url_for('static', filename='images/kurtex-logo.png') }}">
 <meta name="theme-color" content="#f4f6fb"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Kurtex">
-<link rel="stylesheet" href="{{ url_for('static',filename='css/auth/login.css') }}">
-<link rel="preconnect" href="https://telegram.org" crossorigin>
+<link rel="stylesheet" href="{{ url_for('static',filename='css/auth/login.css', v='production-account-v1') }}">
+<link rel="stylesheet" href="{{ url_for('static',filename='css/auth/account-picker.css', v='production-account-v2') }}">
+{% if method == 'telegram' %}<link rel="preconnect" href="https://telegram.org" crossorigin>{% endif %}
 
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/regular/style.css">
 </head><body>
@@ -30,56 +31,76 @@
   <section class="login-card-wrap">
     <div class="login-card">
       <div class="card-kicker">YOUR OPERATIONS WORKSPACE</div>
-      <h2>Welcome back.</h2>
-      <p class="intro">Continue securely with your registered Telegram account. Your session stays signed in across browser restarts.</p>
-      {% if error %}<div class="error" role="alert"><i class="ph ph-warning-circle"></i><span>We couldn't verify your account. Please try again or contact your administrator.</span></div>{% endif %}
-      {% if bot_username %}
-      <div class="telegram-login" id="telegramLogin">
-        <div class="telegram-visual" aria-hidden="true">
-          <span class="telegram-icon"><i class="ph ph-telegram-logo"></i></span>
-          <span class="telegram-label">Continue with Telegram</span>
-          <i class="ph ph-arrow-right telegram-arrow"></i>
+      <div class="kurtex-account-flow" data-view="{{ view }}">
+      {% if view != 'choose' %}<a class="back-link" href="/login?switch=1"><i class="ph ph-arrow-left"></i> All accounts</a>{% endif %}
+      {% if view == 'choose' %}
+        <header class="auth-heading"><h2>Choose an account</h2><p>Select a profile to continue to Kurtex.</p></header>
+        {% if error %}<div class="auth-error" role="alert"><i class="ph ph-warning-circle"></i><span>We couldn't complete sign-in. Please choose an account and try again.</span></div>{% endif %}
+        <div class="account-section">
+          <div class="section-label"><span>Saved on this browser</span><span>{{ accounts|length }}</span></div>
+          {% if not accounts %}<div class="empty-accounts"><i class="ph ph-user-circle"></i><div><strong>No saved accounts</strong><p>Sign in and enable Remember me to add one.</p></div></div>{% endif %}
+          <div class="account-list">
+            {% for account in accounts %}
+            <div class="account-row">
+              <a class="account-link" href="{{ url_for('login', account=account.id) }}">
+                <span class="avatar" aria-hidden="true">{{ account.name[:1]|upper }}</span>
+                <span class="account-info"><strong>{{ account.name }}</strong><small>{% if account.username %}@{{ account.username.lstrip('@') }}{% else %}Telegram account{% endif %}</small></span>
+                <i class="ph ph-caret-right account-arrow" aria-hidden="true"></i>
+              </a>
+              <form action="/auth/forget-account" method="post" class="remove-form">
+                <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="account" value="{{ account.id }}">
+                <button class="remove-account" type="submit" title="Forget {{ account.name }}" aria-label="Forget {{ account.name }}"><i class="ph ph-x"></i></button>
+              </form>
+            </div>
+            {% endfor %}
+            <a class="account-add" href="{{ url_for('login', account='new', method='code') }}"><span class="avatar add-avatar"><i class="ph ph-plus"></i></span><span class="account-info"><strong>Use another account</strong><small>Verify a different Telegram profile</small></span><i class="ph ph-caret-right account-arrow"></i></a>
+          </div>
         </div>
-        <div class="telegram-native" id="telegramNative">
-          <script async src="https://telegram.org/js/telegram-widget.js?22" data-telegram-login="{{ bot_username }}" data-size="large" data-radius="12" data-auth-url="/auth/telegram" data-request-access="write"></script>
-        </div>
+        <a class="text-button telegram-continue" href="{{ url_for('login', account='new') }}"><i class="ph ph-telegram-logo"></i> Continue with Telegram</a>
+        {% if accounts %}<form action="/auth/forget-accounts" method="post" class="forget-all"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit"><i class="ph ph-trash"></i> Forget all accounts</button></form>{% endif %}
+      {% else %}
+        <header class="auth-heading"><h2>{% if selected %}Welcome back{% else %}Sign in{% endif %}</h2><p>{% if selected %}Verify your account to continue.{% else %}Connect your authorized Telegram account.{% endif %}</p></header>
+        {% if selected %}<div class="selected-account"><span class="avatar">{{ selected.name[:1]|upper }}</span><span class="account-info"><strong>{{ selected.name }}</strong><small>{% if selected.username %}@{{ selected.username.lstrip('@') }}{% else %}Telegram account{% endif %}</small></span><i class="ph ph-check-circle"></i></div>{% endif %}
+        {% if error %}<div class="auth-error" role="alert"><i class="ph ph-warning-circle"></i><span>{% if error == 'code' %}Code invalid, expired or issued for another account. Try again.{% else %}We couldn't verify your account. Please try again.{% endif %}</span></div>{% endif %}
+        {% if bot_username %}
+          {% if method == 'telegram' %}
+          <div class="auth-method">
+            <form id="widget-auth-form" method="post" action="/auth/telegram" hidden><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="payload" id="widget-payload"><input type="hidden" name="remember" id="widget-remember" value="0"></form>
+            <script>function kurtexTelegramAuth(user){const remember=document.getElementById('remember-me');document.getElementById('widget-payload').value=JSON.stringify(user);document.getElementById('widget-remember').value=remember&&remember.checked?'1':'0';document.getElementById('widget-auth-form').submit();}</script>
+            <div class="telegram-widget" id="telegramLogin"><span id="telegramStatus" role="status">Loading Telegram sign-in…</span><div id="telegramNative"><script async src="https://telegram.org/js/telegram-widget.js?22" data-telegram-login="{{ bot_username }}" data-size="large" data-radius="10" data-userpic="true" data-lang="en" data-onauth="kurtexTelegramAuth(user)" data-request-access="write"></script></div></div>
+            <button type="button" id="telegramRetry" class="text-button" hidden><i class="ph ph-arrow-clockwise"></i> Retry Telegram sign-in</button>
+            <a class="secondary-action" href="{{ url_for('login', account='new', method='code') }}"><i class="ph ph-key"></i><span>Sign in with a code instead</span><i class="ph ph-caret-right"></i></a>
+            <label class="remember-option"><input id="remember-me" type="checkbox"><span>Remember me on this device<small>Only on a trusted device.</small></span></label>
+          </div>
+          {% else %}
+          <form method="post" action="/auth/account-code" class="code-form">
+            <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="account" value="{{ selected.id if selected else '' }}">
+            <a class="secondary-action" href="https://t.me/{{ bot_username }}?start=weblogin" target="_blank" rel="noopener noreferrer"><i class="ph ph-telegram-logo"></i><span>Get sign-in code</span><i class="ph ph-arrow-up-right"></i></a>
+            <p class="field-hint">{% if selected %}Open Telegram using this profile.{% else %}Switch to the Telegram account you want to use first.{% endif %} Copy the code sent by Kurtex.</p>
+            <label class="field-label" for="account-code">One-time code</label>
+            <input id="account-code" class="code-input" name="code" type="text" maxlength="32" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="Enter 10-character code" required>
+            <label class="remember-option"><input id="remember-me" name="remember" value="1" type="checkbox" {% if selected %}checked{% endif %}><span>Remember me on this device<small>Only on a trusted device.</small></span></label>
+            <button class="primary-action" type="submit">Continue <i class="ph ph-arrow-right"></i></button>
+          </form>
+          {% if not selected %}<a class="text-button" href="{{ url_for('login', account='new') }}">Use Telegram sign-in instead</a>{% endif %}
+          {% endif %}
+        {% else %}<div class="auth-error" role="alert">Telegram sign-in is not configured. Contact your administrator.</div>{% endif %}
+      {% endif %}
       </div>
-      <div class="secure-access"><i class="ph ph-lock-key"></i><span>Secure access</span><b>·</b><span>Authorized accounts only</span></div>
-      <button class="telegram-retry" id="telegramRetry" type="button"><i class="ph ph-arrow-clockwise"></i> Telegram sign-in unavailable · Retry</button>
-      {% else %}<div class="error" role="alert"><i class="ph ph-warning-circle"></i><span>Telegram sign-in isn't configured. Ask your administrator to set BOT_USERNAME.</span></div>{% endif %}
-      
-      <div class="divider"></div>
-      <div class="trust"><i class="ph ph-shield-check"></i><div><b>Same bot. Clearer picture.</b><span>Case assignment, alerts and report submission stay in Telegram. Review fleet activity and maintenance intelligence here.</span></div></div>
+      <div class="secure-access kurtex-secure"><i class="ph ph-lock-key"></i><span>Secure access</span><b>·</b><span>Authorized accounts only</span></div>
       <div class="system-row"><span><i></i> Operations connected</span><span>Secure workspace</span></div>
     </div>
   </section>
-
   <footer class="page-footer"><span>Kurtex Maintenance</span><span>TRUCKS&nbsp;&nbsp;·&nbsp;&nbsp;TRAILERS&nbsp;&nbsp;·&nbsp;&nbsp;REEFERS&nbsp;&nbsp;·&nbsp;&nbsp;PEOPLE&nbsp;&nbsp;·&nbsp;&nbsp;PERFORMANCE</span></footer>
 </main>
 <script>
 (() => {
-  const login = document.getElementById('telegramLogin');
-  const native = document.getElementById('telegramNative');
-  const retry = document.getElementById('telegramRetry');
-  if (login && native && retry) {
-    const updateTelegramState = () => {
-      const frame = native.querySelector('iframe');
-      if (frame) {
-        login.classList.add('is-ready');
-        login.classList.remove('is-loading');
-        retry.classList.remove('is-visible');
-        return true;
-      }
-      return false;
-    };
-    login.classList.add('is-loading');
-    const observer = new MutationObserver(updateTelegramState);
-    observer.observe(native, {childList:true, subtree:true});
-    setTimeout(() => { if (!updateTelegramState()) { login.classList.remove('is-loading'); retry.classList.add('is-visible'); } }, 7000);
-    retry.addEventListener('click', () => window.location.reload());
-  }
-
-  // Local background only: no third-party image carousel during login.
+  const native=document.getElementById('telegramNative'), status=document.getElementById('telegramStatus'), retry=document.getElementById('telegramRetry');
+  if(!native||!status||!retry)return;
+  const ready=()=>{if(!native.querySelector('iframe'))return false;status.hidden=true;retry.hidden=true;return true};
+  new MutationObserver(ready).observe(native,{childList:true,subtree:true});
+  if(!ready())setTimeout(()=>{if(!ready()){status.textContent='Telegram sign-in unavailable';retry.hidden=false}},7000);
+  retry.addEventListener('click',()=>location.reload());
 })();
 </script>
 </body></html>

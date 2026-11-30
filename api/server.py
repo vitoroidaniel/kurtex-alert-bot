@@ -2453,34 +2453,121 @@ def api_ai_test():
 
 # в”Ђв”Ђ Auth в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
-@app.route("/auth/telegram")
+def _remembered_web_accounts():
+    signer = URLSafeTimedSerializer(app.secret_key, salt="kurtex-account-picker-v1")
+    try:
+        ids = signer.loads(request.cookies.get("kurtex_accounts", ""), max_age=2592000)
+        return [int(uid) for uid in ids[:5]] if isinstance(ids, list) else []
+    except (BadSignature, ValueError, TypeError):
+        return []
+
+
+def _finish_web_login(user_id, stored, data, remember):
+    # Preserve only an in-progress PKCE bridge; regenerate identity and CSRF.
+    pending = session.get("web_sso_pending")
+    session.clear()
+    if pending:
+        session["web_sso_pending"] = pending
+    session.permanent = remember
+    session["user"] = {
+        "id": user_id, "first_name": data.get("first_name") or stored.get("name") or "",
+        "username": data.get("username") or stored.get("username") or "",
+        "photo_url": data.get("photo_url", ""), "role": stored.get("role", "agent"),
+    }
+    session["workspace_csrf"] = secrets.token_urlsafe(32)
+    response = web_login_complete(user_id)
+    if response is None:
+        response = redirect("/")
+    previous_ids = _remembered_web_accounts()
+    ids = [uid for uid in previous_ids if uid != user_id]
+    if remember:
+        ids.insert(0, user_id)
+    if remember or ids != previous_ids:
+        _write_remembered_web_accounts(response, ids)
+    return response
+
+def _write_remembered_web_accounts(response, ids):
+    if ids:
+        signer = URLSafeTimedSerializer(app.secret_key, salt="kurtex-account-picker-v1")
+        response.set_cookie("kurtex_accounts", signer.dumps(ids[:5]), max_age=2592000,
+                            secure=True, httponly=True, samesite="Lax", path="/")
+    else:
+        response.delete_cookie("kurtex_accounts", path="/", secure=True, httponly=True, samesite="Lax")
+
+
+
+def _web_login_csrf_valid():
+    token = session.get("web_login_csrf")
+    return bool(token and secrets.compare_digest(token, request.form.get("csrf", "")))
+
+
+@app.route("/auth/telegram", methods=["GET", "POST"])
 def telegram_auth():
-    data = dict(request.args)
-    if not data.get("hash"): return redirect("/login?error=missing")
-    if verify_telegram_login(data):
-        user_id = int(data.get("id", 0))
-        from backend.storage.user_store import get_user
-        u = get_user(user_id)
-        if not u:
-            return redirect("/login?error=unauthorized")
-        role = u.get("role", "agent")
-        session.permanent = True
-        session["user"] = {
-            "id": user_id, "first_name": data.get("first_name",""),
-            "username": data.get("username",""), "photo_url": data.get("photo_url",""),
-            "role": role,
-        }
-        web_redirect = web_login_complete(user_id)
-        if web_redirect is not None:
-            return web_redirect
-        return redirect("/")
-    return redirect("/login?error=invalid")
+    if request.method == "POST":
+        if not _web_login_csrf_valid():
+            return redirect("/login?account=new&error=invalid")
+        try:
+            data = json.loads(request.form.get("payload", "{}"))
+        except ValueError:
+            return redirect("/login?account=new&error=invalid")
+        if not isinstance(data, dict):
+            return redirect("/login?account=new&error=invalid")
+        remember = request.form.get("remember") == "1"
+    else:
+        # Compatibility with older Telegram clients.
+        data = dict(request.args)
+        remember = True
+    if not data.get("hash") or not verify_telegram_login(data):
+        return redirect("/login?account=new&error=invalid")
+    user_id = int(data.get("id", 0))
+    from backend.storage.user_store import get_user
+    stored = get_user(user_id)
+    if not stored:
+        return redirect("/login?account=new&error=unauthorized")
+    return _finish_web_login(user_id, stored, data, remember)
+
+
+@app.post("/auth/account-code")
+def account_code_login():
+    if not _web_login_csrf_valid():
+        return redirect("/login?error=invalid&switch=1")
+    from backend.web_account_codes import consume_code
+    from backend.storage.user_store import get_user
+    selected = request.form.get("account", "")
+    if selected and (not selected.isdecimal() or len(selected) > 20 or int(selected) not in _remembered_web_accounts()):
+        return redirect("/login?error=invalid&switch=1")
+    uid = consume_code(DATA_DIR, request.form.get("code", "").strip(), int(selected) if selected else None)
+    stored = get_user(uid) if uid else None
+    if not stored:
+        return redirect("/login?" + urllib.parse.urlencode({"error": "code", "account": selected or "new", "method": "code"}))
+    return _finish_web_login(uid, stored, {}, request.form.get("remember") == "1")
+
+
+@app.post("/auth/forget-accounts")
+def forget_accounts():
+    if not _web_login_csrf_valid():
+        return redirect("/login?error=invalid&switch=1")
+    response = redirect("/login?switch=1")
+    _write_remembered_web_accounts(response, [])
+    return response
+
+
+@app.post("/auth/forget-account")
+def forget_account():
+    if not _web_login_csrf_valid():
+        return redirect("/login?error=invalid&switch=1")
+    selected = request.form.get("account", "")
+    if not selected.isdecimal() or len(selected) > 20:
+        return redirect("/login?error=invalid&switch=1")
+    response = redirect("/login?switch=1")
+    _write_remembered_web_accounts(response, [uid for uid in _remembered_web_accounts() if uid != int(selected)])
+    return response
 
 
 @app.route("/logout")
 def logout():
     session.clear()
-    return redirect("/login")
+    return redirect("/login?switch=1")
 
 
 # в”Ђв”Ђ Persistent UI preferences в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
@@ -5616,7 +5703,28 @@ def telegram_report_submit():
 
 @app.route("/login")
 def login():
-    return render_template("telegram_login.html", bot_username=get_bot_username(), error=request.args.get("error"))
+    from backend.storage.user_store import get_user
+    accounts = []
+    for uid in _remembered_web_accounts():
+        stored = get_user(uid)
+        if stored:
+            accounts.append({"id": uid, "name": stored.get("name") or stored.get("username") or "Telegram account", "username": stored.get("username") or ""})
+    csrf = session.get("web_login_csrf") or secrets.token_urlsafe(32)
+    session["web_login_csrf"] = csrf
+    requested = request.args.get("account", "")
+    switching = request.args.get("switch") == "1"
+    selected = next((account for account in accounts if str(account["id"]) == requested), None)
+    if selected:
+        view = "verify"
+        method = "code"
+    elif requested == "new" or (not accounts and not switching):
+        view = "new"
+        method = "code" if request.args.get("method") == "code" else "telegram"
+    else:
+        view = "choose"
+        method = ""
+    return render_template("telegram_login.html", bot_username=get_bot_username(), error=request.args.get("error"),
+                           accounts=accounts, csrf=csrf, view=view, selected=selected, method=method)
 
 @app.route("/")
 def index():
