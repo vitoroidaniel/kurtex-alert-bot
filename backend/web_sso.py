@@ -54,7 +54,7 @@ def register_web_sso(app, data_dir, allowed_pages):
         if force:
             session.clear()
         session['web_sso_pending'] = {'client': client, 'state': state, 'challenge': challenge, 'created': time.time()}
-        return redirect('/login?switch=1' if force else '/login')
+        return redirect('/login')
 
     def complete(user_id):
         pending = session.pop('web_sso_pending', None)

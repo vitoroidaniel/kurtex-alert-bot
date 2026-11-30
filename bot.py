@@ -233,7 +233,10 @@ async def auth_middleware(update: Update, ctx) -> None:
         elif update.message:
             await safe_reply_text(
                 update.message,
-                "⛔ You are not authorized to use this bot.\nContact an administrator for access.",
+                f"⛔ This Telegram account is not authorized to use Kurtex.\n"
+                f"Your Telegram ID: {user.id}\n"
+                "If you already have access, switch to your registered Telegram account and send /start again. "
+                "Otherwise contact an administrator.",
                 parse_mode=None,
             )
         logger.warning("[AUTH] Rejected Telegram interaction user_id=%s chat_type=%s", user.id, getattr(chat, "type", None))

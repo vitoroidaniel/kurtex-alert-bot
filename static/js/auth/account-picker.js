@@ -115,12 +115,15 @@
     if(!link||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||link.target)return;
     const url=new URL(link.href,location.href);
     if(url.origin!==location.origin||url.pathname!=='/login')return;
+    // Re-enter the official Telegram widget on a fresh document, not injected markup.
+    if(url.searchParams.get('method')==='telegram'||(!url.searchParams.has('account')&&!url.searchParams.has('switch')&&!url.searchParams.has('method')))return;
     e.preventDefault();
     if(!link.closest('.is-managing')||!link.classList.contains('account-link'))navigate(url.href);
   });
   document.addEventListener('submit',e=>{
     const form=e.target;
-    if(!form.matches('.remove-form,.forget-all,.account-login-form,.code-form,#widget-auth-form'))return;
+    // Native Telegram login uses an ordinary browser POST/redirect, independent of the account picker.
+    if(!form.matches('.remove-form,.forget-all,.account-login-form,.code-form'))return;
     e.preventDefault();
     if(busy)return;
     navigate(form.action,{method:'POST',body:new FormData(form)});

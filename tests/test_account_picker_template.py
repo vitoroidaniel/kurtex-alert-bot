@@ -47,4 +47,22 @@ class AccountPickerTests(unittest.TestCase):
         self.assertIn("telegram-widget.js", html)
         self.assertIn('class="telegram-frame"', html)
         self.assertIn("js/auth/account-picker.js", html)
-        self.assertLess(html.index("Sign in with a code instead"), html.index('id="remember-me"'))
+        self.assertLess(html.index('id="remember-me"'), html.index("Sign in with a code instead"))
+
+    def test_primary_telegram_remains_available_with_saved_accounts(self):
+        html = self.render("new", method="telegram")
+        self.assertIn("telegram-widget.js", html)
+        self.assertIn('action="/auth/telegram"', html)
+        self.assertIn("Use another account", html)
+        self.assertIn("2 saved", html)
+        self.assertNotIn('id="account-code"', html)
+
+    def test_login_view_routing(self):
+        from backend.web_login_flow import select_login_view
+        self.assertEqual(select_login_view(self.accounts), ("new", "telegram", None))
+        self.assertEqual(select_login_view(self.accounts, "new"), ("new", "telegram", None))
+        self.assertEqual(select_login_view(self.accounts, "new", "code"), ("new", "code", None))
+        self.assertEqual(select_login_view(self.accounts, switch=True), ("choose", "", None))
+        self.assertEqual(select_login_view(self.accounts, "123"), ("verify", "code", self.accounts[0]))
+        self.assertEqual(select_login_view([], switch=True), ("choose", "", None))
+        self.assertEqual(select_login_view([], "new"), ("new", "telegram", None))
