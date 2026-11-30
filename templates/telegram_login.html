@@ -5,7 +5,7 @@
 <link rel="apple-touch-icon" href="{{ url_for('static', filename='images/kurtex-logo.png') }}">
 <meta name="theme-color" content="#f4f6fb"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Kurtex">
 <link rel="stylesheet" href="{{ url_for('static',filename='css/auth/login.css', v='production-account-v1') }}">
-<link rel="stylesheet" href="{{ url_for('static',filename='css/auth/account-picker.css', v='production-account-v4') }}">
+<link rel="stylesheet" href="{{ url_for('static',filename='css/auth/account-picker.css', v='production-account-v5') }}">
 {% if method == 'telegram' %}<link rel="preconnect" href="https://telegram.org" crossorigin>{% endif %}
 
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/regular/style.css">
@@ -14,7 +14,7 @@
   <div class="scene-slider" aria-hidden="true">
     <div class="scene-slide active" style="--bg:url('/static/images/login-fleet-service.webp')"></div>  </div><div class="scene-overlay" aria-hidden="true"></div><div class="scene-light" aria-hidden="true"></div>
   <header class="topbar">
-    <a class="brand" href="/"><img src="{{ url_for('static',filename='images/kurtex-logo.png') }}" alt="Kurtex"><span>KURTEX<small>FLEET OPERATIONS</small></span></a>
+    <a class="brand" href="/login?switch=1"><img src="{{ url_for('static',filename='images/kurtex-logo.png') }}" alt="Kurtex"><span>KURTEX<small>FLEET OPERATIONS</small></span></a>
   </header>
 
   <section class="hero-copy">
@@ -71,8 +71,8 @@
           {% if method == 'telegram' %}
           <div class="auth-method">
             <form id="widget-auth-form" method="post" action="/auth/telegram" hidden><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="payload" id="widget-payload"><input type="hidden" name="remember" id="widget-remember" value="0"></form>
-            <script>function kurtexTelegramAuth(user){const remember=document.getElementById('remember-me');document.getElementById('widget-payload').value=JSON.stringify(user);document.getElementById('widget-remember').value=remember&&remember.checked?'1':'0';document.getElementById('widget-auth-form').submit();}</script>
-            <div class="telegram-widget" id="telegramLogin"><span id="telegramStatus" role="status">Loading Telegram sign-in…</span><div id="telegramNative"><script async src="https://telegram.org/js/telegram-widget.js?22" data-telegram-login="{{ bot_username }}" data-size="large" data-radius="10" data-userpic="false" data-lang="en" data-onauth="kurtexTelegramAuth(user)" data-request-access="write"></script></div></div>
+            <script>window.kurtexTelegramAuth=function(user){const form=document.getElementById('widget-auth-form');if(!form)return;document.getElementById('widget-payload').value=JSON.stringify(user);document.getElementById('widget-remember').value=document.getElementById('remember-me').checked?'1':'0';form.requestSubmit();};</script>
+            <div class="telegram-widget" id="telegramLogin"><span id="telegramStatus" role="status">Loading Telegram sign-in…</span><div id="telegramNative" class="telegram-frame"><script async src="https://telegram.org/js/telegram-widget.js?22" data-telegram-login="{{ bot_username }}" data-size="large" data-radius="10" data-userpic="false" data-lang="en" data-onauth="kurtexTelegramAuth(user)" data-request-access="write"></script></div></div>
             <button type="button" id="telegramRetry" class="text-button" hidden><i class="ph ph-arrow-clockwise"></i> Retry Telegram sign-in</button>
             <a class="secondary-action" href="{{ url_for('login', account='new', method='code') }}"><i class="ph ph-key"></i><span>Sign in with a code instead</span><i class="ph ph-caret-right"></i></a>
             <label class="remember-option"><input id="remember-me" type="checkbox"><span class="remember-copy"><strong>Remember me</strong><small>Keep this account on this browser.</small></span></label>
@@ -97,77 +97,5 @@
   </section>
   <footer class="page-footer"><span>Kurtex Maintenance</span><span>TRUCKS&nbsp;&nbsp;·&nbsp;&nbsp;TRAILERS&nbsp;&nbsp;·&nbsp;&nbsp;REEFERS&nbsp;&nbsp;·&nbsp;&nbsp;PEOPLE&nbsp;&nbsp;·&nbsp;&nbsp;PERFORMANCE</span></footer>
 </main>
-<script>
-(() => {
-  let busy = false, observer, timer;
-  window.kurtexTelegramAuth = function(user) {
-    const form = document.getElementById('widget-auth-form');
-    if (!form) return;
-    document.getElementById('widget-payload').value = JSON.stringify(user);
-    document.getElementById('widget-remember').value = document.getElementById('remember-me').checked ? '1' : '0';
-    form.submit();
-  };
-  function setup() {
-    if (observer) observer.disconnect();
-    clearTimeout(timer);
-    const flow=document.querySelector('.kurtex-account-flow');
-    const manage=document.getElementById('manageAccounts');
-    if(manage&&flow){
-      flow.classList.add('manage-ready');
-      manage.addEventListener('click',()=>{
-        const active=flow.classList.toggle('is-managing');
-        manage.setAttribute('aria-pressed',String(active));
-        manage.querySelector('span').textContent=active?'Done':'Manage';
-        manage.querySelector('i').className=active?'ph ph-check':'ph ph-pencil-simple';
-        flow.querySelectorAll('.account-link').forEach(el=>{if(el.tagName==='BUTTON')el.disabled=active;else if(active)el.setAttribute('tabindex','-1');else el.removeAttribute('tabindex')});
-      });
-    }
-    const native=document.getElementById('telegramNative'), status=document.getElementById('telegramStatus'), retry=document.getElementById('telegramRetry');
-    if(!native||!status||!retry)return;
-    const ready=()=>{if(!native.querySelector('iframe'))return false;status.hidden=true;retry.hidden=true;return true};
-    observer=new MutationObserver(ready);observer.observe(native,{childList:true,subtree:true});
-    if(!ready())timer=setTimeout(()=>{if(!ready()){status.textContent='Telegram sign-in unavailable';retry.hidden=false}},7000);
-    retry.addEventListener('click',()=>navigate(location.href));
-  }
-  async function navigate(url, options={}, push=true) {
-    if(busy)return;
-    busy=true;
-    const card=document.querySelector('.login-card');
-    card.setAttribute('aria-busy','true');
-    try{
-      const res=await fetch(url,{...options,credentials:'same-origin',cache:'no-store'});
-      if(!res.ok||new URL(res.url).origin!==location.origin)throw Error('navigation failed');
-      const doc=new DOMParser().parseFromString(await res.text(),'text/html');
-      const incoming=doc.querySelector('.kurtex-account-flow');
-      if(!incoming)throw Error('missing account flow');
-      document.querySelector('.kurtex-account-flow').replaceWith(incoming);
-      if(push&&location.href!==res.url)history.pushState(null,'',res.url);
-      setup();
-      // Parsed scripts are inert. Recreate only the known Telegram widget script.
-      const widget=incoming.querySelector('#telegramNative script');
-      if(widget){
-        const fresh=document.createElement('script');
-        for(const attr of widget.attributes)fresh.setAttribute(attr.name,attr.value);
-        widget.replaceWith(fresh);
-      }
-      const heading=incoming.querySelector('h2');if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}
-    }catch(e){if(!options.method)location.assign(url);else{const existing=card.querySelector('.auth-nav-error');if(existing)existing.remove();const msg=document.createElement('p');msg.className='auth-error auth-nav-error';msg.textContent='Unable to update accounts. Please try again.';card.append(msg);}}
-    finally{busy=false;card.removeAttribute('aria-busy');}
-  }
-  document.addEventListener('click',e=>{
-    const link=e.target.closest('.kurtex-account-flow a[href]');
-    if(!link||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||link.target)return;
-    const url=new URL(link.href,location.href);
-    if(url.origin!==location.origin||url.pathname!=='/login')return;
-    e.preventDefault();if(!link.closest('.is-managing')||!link.classList.contains('account-link'))navigate(url.href);
-  });
-  document.addEventListener('submit',e=>{
-    const form=e.target;
-    if(!form.matches('.remove-form,.forget-all'))return;
-    e.preventDefault();navigate(form.action,{method:'POST',body:new FormData(form)});
-  });
-  window.addEventListener('popstate',()=>navigate(location.href,{},false));
-  setup();
-})();
-</script>
+<script src="{{ url_for('static', filename='js/auth/account-picker.js', v='5') }}"></script>
 </body></html>

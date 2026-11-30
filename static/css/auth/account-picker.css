@@ -132,3 +132,15 @@
 .kurtex-account-flow .auth-heading h2:focus{outline:none}
 .login-card[aria-busy=true]{cursor:progress}
 .login-card[aria-busy=true] .kurtex-account-flow{pointer-events:none}
+
+/* v5: round the actual cross-origin iframe, not just its background. */
+.kurtex-account-flow .telegram-widget{position:relative;display:grid;place-items:center;min-height:48px;height:48px;padding:0;overflow:visible}
+.kurtex-account-flow .telegram-widget #telegramStatus{position:absolute;inset:0;display:grid;place-items:center;font-size:12px}
+.kurtex-account-flow .telegram-widget #telegramStatus[hidden]{display:none!important}
+.kurtex-account-flow .telegram-frame{display:inline-flex;align-items:center;justify-content:center;max-width:100%;width:max-content;border-radius:10px;overflow:hidden;line-height:0;isolation:isolate;background:transparent;clip-path:inset(0 round 10px)}
+.kurtex-account-flow .telegram-frame iframe{display:block!important;position:static!important;max-width:100%!important;min-width:0!important;flex:none;height:40px!important;border:0!important;border-radius:10px!important;overflow:hidden!important;clip-path:inset(0 round 10px);background:transparent!important;box-shadow:none!important;transform:none!important;animation:none!important;transition:none!important}
+.kurtex-account-flow .telegram-widget:not(.widget-ready) .telegram-frame{visibility:hidden}
+.login-shell .scene-slider,.login-shell .scene-slide,.login-shell .scene-overlay,.login-shell .scene-light,.login-shell .login-card{animation:none!important;transition:none!important}
+.login-card[aria-busy=true] .kurtex-account-flow{opacity:1;filter:none}
+.kurtex-account-flow .auth-nav-error{margin-bottom:10px}
+@media(min-width:901px){.login-shell .login-card-wrap{align-self:center;min-width:0}.login-shell .login-card{min-height:360px}}

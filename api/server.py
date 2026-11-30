@@ -2642,6 +2642,15 @@ def _finish_web_login(user_id, stored, data, remember):
     if remember or ids != previous_ids:
         _write_remembered_web_accounts(response, ids)
     _update_web_remember_grants(response, ids, user_id, remember)
+    # AJAX sign-in must not follow the cross-origin SSO redirect in fetch.
+    # Keep cookies on the same response, then let the browser navigate once.
+    if request.method == "POST" and request.headers.get("X-Kurtex-Login") == "partial":
+        destination = response.headers.get("Location")
+        if destination:
+            response.set_data(json.dumps({"next_url": destination}))
+            response.status_code = 200
+            response.mimetype = "application/json"
+            response.headers.pop("Location", None)
     return response
 
 def _write_remembered_web_accounts(response, ids):
