@@ -324,6 +324,18 @@ async def post_shutdown(application: Application) -> None:
 
 # ── Commands ──────────────────────────────────────────────────────────────────
 
+async def cmd_weblogin(update: Update, ctx):
+    user = update.effective_user
+    if not user or not await asyncio.to_thread(get_user, user.id):
+        await update.message.reply_text("This account is not authorized for Kurtex.")
+        return
+    from backend.web_account_codes import issue_code
+    code = await asyncio.to_thread(issue_code, Path(os.getenv("DATA_DIR", "/app/data")), user.id)
+    await update.message.reply_text(
+        "Kurtex web sign-in code (valid for 5 minutes, one use):\n\n"
+        + code + "\n\nEnter this only on the Kurtex sign-in page you opened yourself. Never share it with anyone."
+    )
+
 @with_typing
 async def cmd_start(update: Update, ctx):
     user = update.effective_user
@@ -588,6 +600,7 @@ def main():
 
     # ── Core commands ──
     app.add_handler(CommandHandler("start",       cmd_start,       filters=private))
+    app.add_handler(CommandHandler("weblogin", cmd_weblogin, filters=private))
     app.add_handler(CommandHandler("shifts",      cmd_shifts,      filters=private))
     app.add_handler(CommandHandler("help",        cmd_help,        filters=private))
     app.add_handler(CommandHandler("done",        cmd_done,        filters=private))
