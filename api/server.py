@@ -2626,25 +2626,25 @@ def _web_login_csrf_valid():
 def telegram_auth():
     if request.method == "POST":
         if not _web_login_csrf_valid():
-            return redirect("/login?error=invalid")
+            return redirect("/login?account=new&error=invalid")
         try:
             data = json.loads(request.form.get("payload", "{}"))
         except ValueError:
-            return redirect("/login?error=invalid")
+            return redirect("/login?account=new&error=invalid")
         if not isinstance(data, dict):
-            return redirect("/login?error=invalid")
+            return redirect("/login?account=new&error=invalid")
         remember = request.form.get("remember") == "1"
     else:
         # Compatibility with older Telegram clients.
         data = dict(request.args)
         remember = True
     if not data.get("hash") or not verify_telegram_login(data):
-        return redirect("/login?error=invalid")
+        return redirect("/login?account=new&error=invalid")
     user_id = int(data.get("id", 0))
     from backend.storage.user_store import get_user
     stored = get_user(user_id)
     if not stored:
-        return redirect("/login?error=unauthorized")
+        return redirect("/login?account=new&error=unauthorized")
     return _finish_web_login(user_id, stored, data, remember)
 
 

@@ -20,6 +20,7 @@
       {% if view != 'choose' %}<a class="back-link" href="/login?switch=1"><i class="ph ph-arrow-left"></i> All accounts</a>{% endif %}
       {% if view == 'choose' %}
         <header class="auth-heading"><h2>Choose an account</h2><p>Select a profile to continue to Kurtex.</p></header>
+        {% if error %}<div class="auth-error" role="alert"><i class="ph ph-warning-circle"></i><span>We couldn't complete sign-in. Please choose an account and try again.</span></div>{% endif %}
         <div class="account-section">
           <div class="section-label"><span>Saved on this browser</span><span>{{ accounts|length }}</span></div>
           {% if not accounts %}<div class="empty-accounts"><i class="ph ph-user-circle"></i><div><strong>No saved accounts</strong><p>Sign in and enable Remember me to add one.</p></div></div>{% endif %}
@@ -37,9 +38,10 @@
               </form>
             </div>
             {% endfor %}
-            <a class="account-add" href="{{ url_for('login', account='new') }}"><span class="avatar add-avatar"><i class="ph ph-plus"></i></span><span class="account-info"><strong>Use another account</strong><small>Sign in with Telegram</small></span><i class="ph ph-caret-right account-arrow"></i></a>
+            <a class="account-add" href="{{ url_for('login', account='new', method='code') }}"><span class="avatar add-avatar"><i class="ph ph-plus"></i></span><span class="account-info"><strong>Use another account</strong><small>Verify a different Telegram profile</small></span><i class="ph ph-caret-right account-arrow"></i></a>
           </div>
         </div>
+        <a class="text-button" style="margin-top:12px" href="{{ url_for('login', account='new') }}"><i class="ph ph-telegram-logo"></i> Continue with Telegram</a>
         {% if accounts %}<form action="/auth/forget-accounts" method="post" class="forget-all"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit"><i class="ph ph-trash"></i> Forget all accounts</button></form>{% endif %}
       {% else %}
         <header class="auth-heading"><h2>{% if selected %}Welcome back{% else %}Sign in{% endif %}</h2><p>{% if selected %}Verify your account to continue.{% else %}Connect your authorized Telegram account.{% endif %}</p></header>
