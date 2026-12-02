@@ -1754,6 +1754,38 @@ def _read_ai_knowledge(strict=False):
             raise
     return []
 
+def _knowledge_original_path(item_id):
+    if not re.fullmatch(r"[0-9a-f]{32}", str(item_id)):
+        raise ValueError("Invalid knowledge ID")
+    return AI_KNOWLEDGE_FILE.parent / "ai_knowledge_originals" / str(item_id)
+
+def _save_knowledge_original(item, raw, ext, filename):
+    path=_knowledge_original_path(item["id"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp=path.with_suffix(".tmp")
+    tmp.write_bytes(raw)
+    tmp.replace(path)
+    item.update({"has_original":True,"file_ext":ext,"original_name":Path(filename).name[:240],
+                 "file_sha256":hashlib.sha256(raw).hexdigest(),"file_size":len(raw)})
+
+@app.route("/api/ai/knowledge/<item_id>/original")
+def api_ai_knowledge_original(item_id):
+    if not session.get("user"):return jsonify(error="unauthorized"),401
+    if not _ai_is_trainer():return jsonify(error="forbidden"),403
+    item=next((x for x in _read_ai_knowledge() if str(x.get("id"))==item_id),None)
+    if not item or not item.get("has_original"):return jsonify(error="Original unavailable; re-upload the source document."),404
+    try:path=_knowledge_original_path(item_id)
+    except ValueError:return jsonify(error="Not found"),404
+    if not path.is_file():return jsonify(error="Original file unavailable."),404
+    ext=item.get("file_ext")
+    inline=ext==".pdf" and request.args.get("download")!="1"
+    result=send_file(path, mimetype="application/pdf" if inline else "application/octet-stream",
+                     as_attachment=not inline, download_name=item.get("original_name") or "reference",
+                     conditional=True, max_age=0)
+    result.headers["Cache-Control"]="private, no-store"
+    result.headers["X-Content-Type-Options"]="nosniff"
+    return result
+
 def _write_ai_knowledge(items):
     AI_KNOWLEDGE_FILE.parent.mkdir(parents=True,exist_ok=True)
     tmp=AI_KNOWLEDGE_FILE.with_suffix(".tmp")
@@ -1842,6 +1874,9 @@ def api_ai_knowledge_upload():
         return jsonify(error="Knowledge library is unavailable; no changes were saved."),503
     existing=next((x for x in items if x.get("source")=="file" and x.get("file_sha256")==digest),None)
     if existing:
+        if not existing.get("has_original") or not _knowledge_original_path(existing["id"]).is_file():
+            _save_knowledge_original(existing,raw,ext,f.filename)
+            _write_ai_knowledge(items)
         return jsonify({**existing,"duplicate":True}),200
     truncated=False
     try:
@@ -1890,6 +1925,15 @@ def api_ai_knowledge_upload():
     item={"id":uuid.uuid4().hex,"title":Path(f.filename).name[:120],"content":content[:150000],
           "file_sha256":digest,"file_size":len(raw),"truncated":truncated,
           "tags":["uploaded",ext.lstrip(".")],"source":"file","created_at":now,"updated_at":now,"created_by":_ai_user_key()}
+    legacy=next((x for x in items if x.get("source")=="file" and not x.get("has_original")
+                 and x.get("title")==item["title"] and x.get("content")==item["content"]
+                 and re.fullmatch(r"[0-9a-f]{32}",str(x.get("id","")))),None)
+    if legacy:
+        _save_knowledge_original(legacy,raw,ext,f.filename)
+        legacy["truncated"]=truncated
+        _write_ai_knowledge(items)
+        return jsonify({**legacy,"duplicate":True}),200
+    _save_knowledge_original(item,raw,ext,f.filename)
     items.append(item); _write_ai_knowledge(items); return jsonify(item),201
 
 @app.route("/api/ai/knowledge/<item_id>",methods=["PUT","DELETE"])
@@ -1914,7 +1958,11 @@ def api_ai_knowledge_delete(item_id):
         item["updated_at"]=_now_iso()
         _write_ai_knowledge(items);return jsonify(item)
     new=[x for x in items if str(x.get("id"))!=item_id]
-    _write_ai_knowledge(new); return jsonify({"ok":True})
+    _write_ai_knowledge(new)
+    if item.get("has_original"):
+        try:_knowledge_original_path(item_id).unlink(missing_ok=True)
+        except (OSError,ValueError):logger.warning("Could not remove original knowledge file %s",item_id)
+    return jsonify({"ok":True})
 
 def _extract_ai_chat_file(f):
     name=Path(f.filename or "attachment").name

@@ -44,3 +44,26 @@ class KnowledgeUploadTests(unittest.TestCase):
         server.AI_KNOWLEDGE_FILE.write_text("broken", encoding="utf-8")
         self.assertEqual(self.upload(b"new reference").status_code, 503)
         self.assertEqual(server.AI_KNOWLEDGE_FILE.read_text(), "broken")
+
+    def test_original_download_and_delete(self):
+        res=self.upload(b"Reference original")
+        self.assertEqual(res.status_code,201)
+        item=res.get_json()
+        self.assertTrue(item["has_original"])
+        url="/api/ai/knowledge/"+item["id"]+"/original"
+        original=self.client.get(url)
+        self.assertEqual(original.status_code,200)
+        self.assertEqual(original.data,b"Reference original")
+        original.close()
+        self.assertEqual(self.client.delete("/api/ai/knowledge/"+item["id"]).status_code,200)
+        self.assertEqual(self.client.get(url).status_code,404)
+
+    def test_legacy_exact_reupload_restores_original(self):
+        import uuid
+        item={"id":uuid.uuid4().hex,"title":"manual.txt","source":"file","content":"Old reference"}
+        server._write_ai_knowledge([item])
+        res=self.upload(b"Old reference")
+        self.assertEqual(res.status_code,200)
+        self.assertEqual(res.get_json()["id"],item["id"])
+        self.assertTrue(res.get_json()["has_original"])
+        self.assertEqual(len(server._read_ai_knowledge()),1)
