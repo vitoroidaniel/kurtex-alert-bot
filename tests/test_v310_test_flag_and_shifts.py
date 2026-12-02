@@ -92,6 +92,39 @@ class LiveBoardV310Tests(unittest.TestCase):
             sess["user"] = {"id": user["id"], "name": user["name"], "role": user["role"]}
             sess["workspace_csrf"] = "test-csrf"
 
+    def test_agent_can_edit_teammate_case_without_changing_owner_or_management_permissions(self):
+        client = server.app.test_client()
+        headers = {"X-Workspace-CSRF": "test-csrf"}
+        self._auth_session(client, self.sam)
+        with patch.object(workspace_board, "get_user", return_value=self.sam):
+            detail = client.get("/api/case?id=CASE-V310-1").get_json()
+            self.assertTrue(detail["can_edit"])
+            self.assertFalse(detail["can_manage"])
+            self.assertFalse(detail["can_pin"])
+            board = client.get("/api/workspace/board").get_json()["cases"]
+            row = next(c for c in board if c["full_id"] == "CASE-V310-1")
+            self.assertTrue(row["can_edit"])
+            self.assertFalse(row["can_manage"])
+            res = client.patch(
+                "/api/workspace/cases/CASE-V310-1",
+                headers=headers,
+                json={"action": "edit", "revision": detail["revision"],
+                      "fields": {"priority": "low"}},
+            )
+            self.assertEqual(res.status_code, 200, res.get_json())
+            updated = case_store.get_case("CASE-V310-1")
+            self.assertEqual(updated["priority"], "low")
+            self.assertEqual(str(updated["agent_id"]), str(self.alex["id"]))
+            self.assertEqual(updated["workspace_history"][-1]["author_id"], str(self.sam["id"]))
+            denied = client.patch(
+                "/api/workspace/cases/CASE-V310-1",
+                headers=headers,
+                json={"action": "close", "revision": res.get_json()["revision"]},
+            )
+            self.assertEqual(denied.status_code, 403)
+            closed = client.get("/api/case?id=CASE-V310-2").get_json()
+            self.assertFalse(closed["can_edit"])
+
     def test_only_developer_can_toggle_test_and_locks_non_devs_and_excludes_from_search_and_ai(self):
         client = server.app.test_client()
         headers = {"X-Workspace-CSRF": "test-csrf"}
@@ -139,6 +172,7 @@ class LiveBoardV310Tests(unittest.TestCase):
                 detail = client.get("/api/case?id=CASE-V310-1").get_json()
                 self.assertTrue(detail["is_test"])
                 self.assertFalse(detail["can_manage"])
+                self.assertFalse(detail["can_edit"])
                 self.assertFalse(detail["can_reassign"])
                 self.assertFalse(detail["can_comment"])
                 self.assertFalse(detail["can_pin"])
@@ -148,6 +182,7 @@ class LiveBoardV310Tests(unittest.TestCase):
                 row = next(c for c in board if c["full_id"] == "CASE-V310-1")
                 self.assertTrue(row["is_test"])
                 self.assertFalse(row["can_manage"])
+                self.assertFalse(row["can_edit"])
                 self.assertFalse(row["can_comment"])
 
                 note_res = client.post(

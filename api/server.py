@@ -4502,6 +4502,8 @@ def api_case_detail():
                 can_del_board, can_del_perm = case_delete_permissions(c, data["viewer_role"], has_cases_access=has_cases_perm)
                 data["can_delete_board"] = can_del_board
                 data["can_delete_permanent"] = can_del_perm
+                edit_actor, _ = _workspace_actor_read()
+                data["can_edit"] = bool(edit_actor and case_store.workspace_can_edit(c, edit_actor))
                 data["revision"] = workspace_revision(c)
                 return jsonify(data)
         return jsonify({"error":"not found"}), 404

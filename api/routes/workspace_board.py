@@ -51,6 +51,7 @@ from backend.storage.case_store import (
     workspace_attachment_lookup,
     workspace_attachment_write,
     workspace_revision,
+    workspace_can_edit,
     workspace_write,
 )
 from backend.storage.preference_store import (
@@ -1681,6 +1682,7 @@ def register_workspace_routes(server):
             summary["board_rank"] = float(c.get("board_rank") or 0.0)
             summary["revision"] = workspace_revision(c)
             summary["can_manage"] = _workspace_can_manage(c, actor)
+            summary["can_edit"] = workspace_can_edit(c, actor)
             summary["can_reassign"] = _workspace_can_move(c, actor)
             summary["can_comment"] = (not summary.get("is_test")) or (str(actor.get("role") or "").lower() == "developer")
             can_del_board, can_del_perm = case_delete_permissions(c, actor)

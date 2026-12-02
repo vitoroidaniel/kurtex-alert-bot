@@ -453,6 +453,19 @@ def is_maintenance_report(case: dict) -> bool:
     )
 
 
+def workspace_can_edit(case: dict, actor: dict) -> bool:
+    """Field editing is collaborative; management and test-case rules remain separate."""
+    role = str(actor.get("role") or "").strip().lower()
+    return (
+        bool(actor.get("id"))
+        and role in ("agent", "manager", "admin", "super_admin", "developer")
+        and (role == "developer" or not bool(case.get("is_test") or case.get("is_testing")))
+        and case.get("status") in ("open", "assigned", "reported")
+        and not case.get("closed_at")
+        and is_maintenance_report(case)
+    )
+
+
 def workspace_revision(case: dict) -> str:
     import hashlib
     from backend.core.case_snapshot import normalize
@@ -550,7 +563,7 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
             collaboration = action in ("note", "note_edit", "note_delete", "note_pin")
             board_movement = action in ("move", "reassign", "stage", "rank")
             is_unassigned = not case.get("agent_id") or str(case.get("agent_id")).strip().lower() in ("", "none", "unassigned", "0")
-            if action != "set_test" and not collaboration and not board_movement and actor["role"] not in ("developer", "super_admin") and str(case.get("agent_id")) != str(actor["id"]) and not is_unassigned:
+            if action not in ("set_test", "edit") and not collaboration and not board_movement and actor["role"] not in ("developer", "super_admin") and str(case.get("agent_id")) != str(actor["id"]) and not is_unassigned:
                 raise PermissionError("Only the assigned agent or a manager can update this case.")
             if payload["action"] == "close" and case.get("status") == "done":
                 return case
@@ -572,6 +585,8 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
                     raise ValueError("This report changed. Refresh its details before saving again.")
             if action not in ("reopen", "set_test") and (case.get("status") not in ("open", "assigned", "reported") or case.get("closed_at")):
                 raise ValueError("This report is already closed.")
+            if action == "edit" and not workspace_can_edit(case, actor):
+                raise PermissionError("You do not have permission to edit this case.")
             if payload["action"] == "close":
                 _close_record(case)
                 case.update({"closed_by_id": actor["id"], "closed_by_name": actor["name"]})
