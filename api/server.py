@@ -1713,17 +1713,45 @@ def api_notifications_seen_all():
     return jsonify({"ok":True})
 
 AI_KNOWLEDGE_FILE = DATA_DIR / "ai_maintenance_knowledge.json"
+_ai_knowledge_write_lock = Lock()
+
+def _knowledge_serialized(fn):
+    """Serialize knowledge mutations across threads and Railway workers."""
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        if not session.get("user") or not _ai_is_trainer() or request.method in ("GET", "HEAD"):
+            return fn(*args, **kwargs)
+        with _ai_knowledge_write_lock:
+            AI_KNOWLEDGE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with AI_KNOWLEDGE_FILE.with_suffix(".lock").open("a") as lock_file:
+                try:
+                    import fcntl
+                except ImportError:
+                    fcntl = None
+                if fcntl is not None:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    if fcntl is not None:
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    return wrapped
 
 def _ai_is_trainer():
     user=session.get("user") or {}
     return isinstance(user,dict) and user.get("role","agent") == "developer"
 
-def _read_ai_knowledge():
+def _read_ai_knowledge(strict=False):
     try:
         if AI_KNOWLEDGE_FILE.exists():
             data=json.loads(AI_KNOWLEDGE_FILE.read_text(encoding="utf-8"))
-            return data if isinstance(data,list) else []
-    except Exception as e: logger.warning("AI knowledge read failed: %s",e)
+            if not isinstance(data,list):
+                raise ValueError("Knowledge library is not a list")
+            return data
+    except Exception as e:
+        logger.warning("AI knowledge read failed: %s",e)
+        if strict:
+            raise
     return []
 
 def _write_ai_knowledge(items):
@@ -1774,10 +1802,14 @@ def _ai_knowledge_matches(query,limit=12):
     return [t[2] for t in scored[:limit]]
 
 @app.route("/api/ai/knowledge",methods=["GET","POST"])
+@_knowledge_serialized
 def api_ai_knowledge():
     if not session.get("user"):return jsonify({"error":"unauthorized"}),401
     if not _ai_is_trainer():return jsonify({"error":"forbidden"}),403
-    items=_read_ai_knowledge()
+    try:
+        items=_read_ai_knowledge(strict=True)
+    except Exception:
+        return jsonify(error="Knowledge library is unavailable; no changes were saved."),503
     if request.method=="GET":
         return jsonify({"items":sorted(items,key=lambda x:x.get("updated_at") or x.get("created_at") or "",reverse=True),
                         "case_count":len([c for c in load_cases() if not is_testing(c)])})
@@ -1791,6 +1823,7 @@ def api_ai_knowledge():
     items.append(item); _write_ai_knowledge(items); return jsonify(item),201
 
 @app.route("/api/ai/knowledge/upload",methods=["POST"])
+@_knowledge_serialized
 def api_ai_knowledge_upload():
     if not session.get("user"):return jsonify({"error":"unauthorized"}),401
     if not _ai_is_trainer():return jsonify({"error":"forbidden"}),403
@@ -1801,40 +1834,74 @@ def api_ai_knowledge_upload():
         return jsonify({"error":"Use TXT, MD, CSV, JSON, PDF, DOCX or XLSX"}),400
     raw=f.read(5_000_001)
     if len(raw)>5_000_000:return jsonify({"error":"File is too large (5 MB max)"}),400
+    if not raw:return jsonify(error="The selected file is empty."),400
+    digest=hashlib.sha256(raw).hexdigest()
+    try:
+        items=_read_ai_knowledge(strict=True)
+    except Exception:
+        return jsonify(error="Knowledge library is unavailable; no changes were saved."),503
+    existing=next((x for x in items if x.get("source")=="file" and x.get("file_sha256")==digest),None)
+    if existing:
+        return jsonify({**existing,"duplicate":True}),200
+    truncated=False
     try:
         if ext in (".txt",".md",".csv",".json"):
             try: content=raw.decode("utf-8")
             except UnicodeDecodeError: content=raw.decode("latin-1")
         elif ext==".pdf":
             from pypdf import PdfReader
-            reader=PdfReader(io.BytesIO(raw)); content="\n".join((page.extract_text() or "") for page in reader.pages[:100])
+            reader=PdfReader(io.BytesIO(raw))
+            truncated=len(reader.pages)>100
+            content="\n".join((page.extract_text() or "") for page in reader.pages[:100])
         elif ext==".docx":
             from docx import Document
-            doc=Document(io.BytesIO(raw)); content="\n".join(p.text for p in doc.paragraphs)
+            doc=Document(io.BytesIO(raw))
+            parts=[p.text for p in doc.paragraphs]
+            for table in doc.tables:
+                for row in table.rows:
+                    parts.append(" | ".join(cell.text for cell in row.cells))
+            content="\n".join(parts)
         else:
             from openpyxl import load_workbook
-            wb=load_workbook(io.BytesIO(raw),read_only=True,data_only=True); rows=[]
-            for ws in wb.worksheets[:30]:
-                rows.append("SHEET: "+ws.title)
-                for row in ws.iter_rows(values_only=True):
-                    vals=[str(v) for v in row if v is not None]
-                    if vals:rows.append(" | ".join(vals))
-                    if sum(len(x) for x in rows)>150000:break
-            content="\n".join(rows)
+            wb=load_workbook(io.BytesIO(raw),read_only=True,data_only=True); rows=[]; size=0
+            try:
+                truncated=len(wb.worksheets)>30
+                for ws in wb.worksheets[:30]:
+                    label="SHEET: "+ws.title
+                    rows.append(label); size+=len(label)+1
+                    for row in ws.iter_rows(values_only=True):
+                        vals=[str(v) for v in row if v is not None]
+                        if not vals:continue
+                        line=" | ".join(vals)
+                        rows.append(line[:150001]); size+=len(line)+1
+                        if size>150000:
+                            truncated=True
+                            break
+                    if size>150000:break
+                content="\n".join(rows)
+            finally:
+                wb.close()
     except Exception as exc:
         logger.warning("Knowledge file extraction failed: %s",exc);return jsonify({"error":"Could not extract readable content from this file"}),400
     content=content.strip()
     if not content:return jsonify({"error":"No readable text was found in this file"}),400
-    now=datetime.now().astimezone().isoformat(timespec="seconds"); items=_read_ai_knowledge()
+    now=datetime.now().astimezone().isoformat(timespec="seconds")
+    truncated=truncated or len(content)>150000
     item={"id":uuid.uuid4().hex,"title":Path(f.filename).name[:120],"content":content[:150000],
+          "file_sha256":digest,"file_size":len(raw),"truncated":truncated,
           "tags":["uploaded",ext.lstrip(".")],"source":"file","created_at":now,"updated_at":now,"created_by":_ai_user_key()}
     items.append(item); _write_ai_knowledge(items); return jsonify(item),201
 
 @app.route("/api/ai/knowledge/<item_id>",methods=["PUT","DELETE"])
+@_knowledge_serialized
 def api_ai_knowledge_delete(item_id):
     if not session.get("user"):return jsonify({"error":"unauthorized"}),401
     if not _ai_is_trainer():return jsonify({"error":"forbidden"}),403
-    items=_read_ai_knowledge(); item=next((x for x in items if str(x.get("id"))==item_id),None)
+    try:
+        items=_read_ai_knowledge(strict=True)
+    except Exception:
+        return jsonify(error="Knowledge library is unavailable; no changes were saved."),503
+    item=next((x for x in items if str(x.get("id"))==item_id),None)
     if not item:return jsonify({"error":"Not found"}),404
     if request.method=="PUT":
         data=request.get_json(silent=True) or {}
