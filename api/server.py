@@ -6983,7 +6983,8 @@ def api_bot_feedback_list():
             return jsonify({"error": str(exc)}), 400
         try:
             from backend.storage.user_store import get_all_user_dicts
-            targets = [u["id"] for u in get_all_user_dicts()
+            all_users = get_all_user_dicts()
+            targets = [u["id"] for u in all_users
                        if u.get("role") in ("developer", "super_admin")
                        and int(u.get("id") or 0) != int(actor["id"])]
             feedback_store.notify_feedback_users(
@@ -6991,6 +6992,25 @@ def api_bot_feedback_list():
                 message=f"{item['user_name']} reported an issue.",
                 feedback_id=item["id"], kind="issue_created",
             )
+            impact_hint = str(payload.get("impact") or "").strip()[:80]
+            if BOT_TOKEN:
+                from backend.ai.urgent_ticket_alerts import dispatch_urgent_ticket_alert
+                ai_callable = _cf_ai if (CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN) else None
+                ticket_snapshot = dict(item)
+                users_snapshot = [dict(u) for u in all_users]
+                Thread(
+                    target=dispatch_urgent_ticket_alert,
+                    args=(ticket_snapshot,),
+                    kwargs={
+                        "impact": impact_hint,
+                        "bot_token": BOT_TOKEN,
+                        "users": users_snapshot,
+                        "ai_fn": ai_callable,
+                        "dashboard_url": os.getenv("DESKTOP_PUBLIC_URL", "").strip(),
+                    },
+                    name=f"urgent-ticket-alert-{item['id']}",
+                    daemon=True,
+                ).start()
         except Exception:
             logger.exception("Unable to notify developers of a new report")
         return jsonify({"ok": True, "item": item}), 201
