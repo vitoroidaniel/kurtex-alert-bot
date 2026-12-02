@@ -7032,6 +7032,9 @@ def api_bot_feedback_item(feedback_id):
     if error:
         return error
     from backend.storage import feedback_store
+    from backend.storage.user_store import get_all_user_dicts
+    assignees = [{"id": str(u["id"]), "name": str(u.get("name") or u.get("first_name") or u.get("username") or u["id"])}
+                 for u in get_all_user_dicts() if u.get("role") in ("developer", "super_admin")]
 
     if request.method == "DELETE":
         try:
@@ -7040,7 +7043,7 @@ def api_bot_feedback_item(feedback_id):
             return jsonify({"error": str(exc)}), 409
         if not deleted:
             return jsonify({"error": "Report not found."}), 404
-        return jsonify({"ok": True, **feedback_store.list_feedback()})
+        return jsonify({"ok": True, **feedback_store.list_feedback(), "can_manage": True, "assignees": assignees})
 
     payload = request.get_json(silent=True) or {}
     status = payload.get("status")
@@ -7049,9 +7052,7 @@ def api_bot_feedback_item(feedback_id):
     resolution_reason = payload.get("resolution_reason")
     assigned_to = payload.get("assigned_to")
     if assigned_to is not None:
-        from backend.storage.user_store import get_all_user_dicts
-        valid = {str(u["id"]) for u in get_all_user_dicts()
-                 if u.get("role") in ("developer", "super_admin")}
+        valid = {a["id"] for a in assignees}
         if str(assigned_to) and str(assigned_to) not in valid:
             return jsonify({"error": "Choose an active developer to assign this ticket."}), 400
     actor_name = (
@@ -7090,6 +7091,8 @@ def api_bot_feedback_item(feedback_id):
         "ok": True,
         "item": updated,
         "notified": notified,
+        "can_manage": True,
+        "assignees": assignees,
         **feedback_store.list_feedback(),
     })
 
