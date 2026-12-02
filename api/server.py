@@ -5757,21 +5757,32 @@ def api_fleet_knowledge_csv():
     if len(raw)>25*1024*1024:return jsonify(error="CSV is larger than 25 MB."),413
     try:text=raw.decode("utf-8-sig")
     except UnicodeDecodeError:return jsonify(error="CSV must be UTF-8 encoded."),400
+    reader=csv.DictReader(io.StringIO(text))
+    headers={str(k or "").strip().lower() for k in (reader.fieldnames or [])}
+    if "id" not in headers or not headers.intersection({"status","description","issue_text","notes","report_data","report_text"}):
+        return jsonify(error="Not a historical case export. Use reference documents for ordinary CSV files."),400
     rows=[]
-    for row in csv.DictReader(io.StringIO(text)):
-        # Accept both Kurtex full export field names and the older friendly headers.
-        normalized={str(k or "").strip():v for k,v in row.items()}
-        aliases={"ID":"id","Reported By":"driver_name","Group":"group_name","Assigned To":"agent_name",
-          "Status":"status","Opened":"opened_at","Closed":"closed_at","Description":"description","Notes":"notes"}
-        for old,new_key in aliases.items():
-            if old in normalized and new_key not in normalized:normalized[new_key]=normalized[old]
-        for key in ("report_data","media"):
-            if isinstance(normalized.get(key),str) and normalized[key].strip().startswith(("{","[")):
-                try:normalized[key]=json.loads(normalized[key])
-                except Exception:pass
-        if normalized.get("id"):rows.append(normalized)
+    invalid=0
+    try:
+        for row in reader:
+            # Accept both Kurtex full export field names and the older friendly headers.
+            normalized={str(k or "").strip():v for k,v in row.items()}
+            aliases={"ID":"id","Reported By":"driver_name","Group":"group_name","Assigned To":"agent_name",
+              "Status":"status","Opened":"opened_at","Closed":"closed_at","Description":"description","Notes":"notes"}
+            for old,new_key in aliases.items():
+                if old in normalized and new_key not in normalized:normalized[new_key]=normalized[old]
+            for key in ("report_data","media"):
+                if isinstance(normalized.get(key),str) and normalized[key].strip().startswith(("{","[")):
+                    try:normalized[key]=json.loads(normalized[key])
+                    except Exception:pass
+            if str(normalized.get("id") or "").strip():rows.append(normalized)
+            elif any(str(v or "").strip() for v in normalized.values()):invalid+=1
+    except csv.Error:
+        return jsonify(error="Malformed CSV file."),400
+    if not rows:
+        return jsonify(error="No valid historical cases found in this CSV."),400
     result=fleet_knowledge_store.ingest_cases(rows)
-    return jsonify(ok=True,rows=len(rows),stats=fleet_knowledge_store.stats(),**result)
+    return jsonify(ok=True,rows=len(rows),invalid_rows=invalid,stats=fleet_knowledge_store.stats(),**result)
 
 
 # в”Ђв”Ђ HTML pages в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
