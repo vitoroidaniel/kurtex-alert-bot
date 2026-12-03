@@ -116,14 +116,6 @@ class Connection:
 
 @contextmanager
 def connect(*,write=False):
-    with pool().connection() as raw,raw.transaction():
-        if not write:
-            raw.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        raw.execute("SET LOCAL search_path TO kurtex_core, pg_catalog")
-        raw.execute("SET LOCAL statement_timeout = '30s'")
-        raw.execute("SET LOCAL lock_timeout = '10s'")
-        if write:
-            raw.execute("SELECT pg_advisory_xact_lock(hashtextextended('kurtex-core-writer-v1',0))")
-        if not raw.execute("SELECT 1 FROM kurtex_core.migration_receipt WHERE version=1").fetchone():
-            raise RuntimeError("Core PostgreSQL migration has not been verified")
+    from backend.database.transactions import core_transaction
+    with core_transaction(write=write) as raw:
         yield Connection(raw)
