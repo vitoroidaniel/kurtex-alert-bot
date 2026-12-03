@@ -254,6 +254,32 @@ class GlobalHistoryTests(unittest.TestCase):
         self.assertNotIn("Deleted Record (Legacy)", names)
         self.assertTrue(any(e.get("case_id") == "DEL-LEGACY-1" for e in body["events"]))
 
+    def test_sse_replays_events_after_last_event_id(self):
+        self._auth(self.manager)
+        with db.write_tx(self.data_dir) as conn:
+            first = db.append_case_event(conn, "first", "edit")
+            second = db.append_case_event(conn, "second", "move")
+        response = self.client.get("/api/workspace/stream?max_seconds=1",
+                                   headers={"Last-Event-ID": str(first)})
+        messages = response.get_data(as_text=True)
+        self.assertIn(f"id: {first}\nevent: ready", messages)
+        self.assertIn(f"id: {second}\nevent: changed", messages)
+        self.assertIn('"case_id": "second"', messages)
+        self.assertNotIn('"case_id": "first"', messages)
+
+    def test_board_replays_cursor_even_when_version_matches(self):
+        self._auth(self.manager)
+        with db.write_tx(self.data_dir) as conn:
+            first = db.append_case_event(conn, "first", "edit")
+            second = db.append_case_event(conn, "second", "delete")
+        snapshot = self.client.get("/api/workspace/board").get_json()
+        delta = self.client.get("/api/workspace/board", query_string={
+            "since": snapshot["version"], "cursor": first,
+        }).get_json()
+        self.assertTrue(delta["delta"])
+        self.assertEqual(delta["cursor"], second)
+        self.assertEqual(delta["removed_ids"], ["second"])
+
     def test_realtime_sse_stream_and_presence_cleanup(self):
         import uuid
         sid = str(uuid.uuid4())

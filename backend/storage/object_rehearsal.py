@@ -44,11 +44,15 @@ def verify_object(key, expected_size=None):
     s3,bucket=client()
     response=s3.get_object(Bucket=bucket,Key=key)
     body=response["Body"]
+    expected_hash = key.rsplit("/", 1)[-1]
     try:
+        if response.get("Metadata", {}).get("sha256") != expected_hash:
+            raise RuntimeError("Object checksum metadata mismatch")
         sha,size=fingerprint(body)
     finally:
         body.close()
-    if sha!=key.rsplit("/",1)[-1] or (expected_size is not None and size!=expected_size):
+    if (sha != expected_hash or response.get("ContentLength") != size
+            or (expected_size is not None and size != expected_size)):
         raise RuntimeError("Object integrity mismatch")
     return {"sha256":sha,"size":size}
 

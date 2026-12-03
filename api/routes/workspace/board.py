@@ -33,9 +33,14 @@ def register_board(*,
         if error:
             return error
         since = request.args.get("since", "")[:64]
-        version = _workspace_board_version(actor)
+        # Capture both checkpoints before reading rows. A subsequent mutation
+        # can then be replayed even when it commits during serialization.
         latest_cursor = kurtex_db.get_latest_event_cursor(_data_dir())
-        if since and version and hmac.compare_digest(since, version):
+        version = _workspace_board_version(actor)
+        cursor_raw = request.args.get("cursor", "").strip()
+        req_cursor = int(cursor_raw) if cursor_raw.isascii() and cursor_raw.isdecimal() and len(cursor_raw) <= 19 else None
+        if (since and version and hmac.compare_digest(since, version)
+                and (req_cursor is None or req_cursor == latest_cursor)):
             return jsonify({"unchanged": True, "version": version, "cursor": latest_cursor, "build_id": _BACKEND_BUILD_ID})
 
         def _agent_key(value):
@@ -117,9 +122,7 @@ def register_board(*,
             )
             return summary
 
-        cursor_raw = request.args.get("cursor", "").strip()
-        if cursor_raw.isdecimal():
-            req_cursor = int(cursor_raw)
+        if req_cursor is not None:
             if 0 < req_cursor <= latest_cursor and use_default_cases():
                 events = kurtex_db.get_events_since(req_cursor, limit=85, data_dir=_data_dir())
                 if 0 < len(events) <= 80:
@@ -178,13 +181,6 @@ def register_board(*,
             ]
 
         board = _read_board_cases()
-        after = _workspace_board_version(actor)
-        if after != version:
-            board = _read_board_cases()
-            version = _workspace_board_version(actor)
-            latest_cursor = kurtex_db.get_latest_event_cursor(_data_dir())
-        else:
-            version = after
         board.sort(key=lambda c: c.get("reported_at") or c.get("opened_at") or "", reverse=True)
         roster_by_id = {
             _agent_key(u.get("id")): u

@@ -3,9 +3,11 @@ Never point this test at a deployed database. Runs in its own CI process.
 """
 import os
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from threading import Barrier
 from unittest.mock import patch
 
 
@@ -62,7 +64,8 @@ class PostgresAPIIntegration(unittest.TestCase):
         from backend.storage.user_store import add_user
         from backend.database.transactions import core_transaction
         from backend.database.repositories.case_writes import persist_case
-        cls.agents = list(range(900001, 900013))
+        cls.agents = list(range(900001, 900051))
+        cls.case_count = 1000 + len(cls.agents)
         cls.developer = 900099
         for uid in cls.agents:
             if not add_user(uid, "CI Agent " + str(uid), "ci" + str(uid), "agent"):
@@ -71,9 +74,9 @@ class PostgresAPIIntegration(unittest.TestCase):
             raise RuntimeError("Cannot seed developer")
         stamp = datetime.now(timezone.utc).isoformat()
         with core_transaction(write=True) as conn:
-            for i in range(1012):
+            for i in range(cls.case_count):
                 uid = cls.agents[i % len(cls.agents)]
-                active = i < 12
+                active = i < len(cls.agents)
                 persist_case(conn, {
                     "id": f"ci-case-{i:04d}", "status": "reported" if active else "closed",
                     "source": "workspace", "agent_id": uid, "agent_name": "CI Agent " + str(uid),
@@ -105,24 +108,42 @@ class PostgresAPIIntegration(unittest.TestCase):
                 response = client.get(path)
                 self.assertEqual(response.status_code, 200, response.get_data(as_text=True)[:300])
 
-    def test_twelve_independent_authenticated_case_writes(self):
+    def test_fifty_independent_authenticated_case_writes(self):
         from backend.database.transactions import core_transaction
+        ready = Barrier(len(self.agents), timeout=15)
+        clients = [self.client(uid) for uid in self.agents]
+
+        def read_case(pair):
+            i, client = pair
+            ready.wait()
+            start = time.perf_counter()
+            response = client.get(f"/api/case?id=ci-case-{i:04d}&lite=1")
+            elapsed_ms = (time.perf_counter() - start) * 1000
+            self.assertEqual(response.status_code, 200, response.get_data(as_text=True)[:300])
+            return elapsed_ms
+
         def task(pair):
-            i, uid = pair
+            i, client = pair
             cid = f"ci-case-{i:04d}"
-            client = self.client(uid)
-            detail = client.get("/api/case?id=" + cid + "&lite=1")
-            self.assertEqual(detail.status_code, 200, detail.get_data(as_text=True)[:300])
+            ready.wait()
+            start = time.perf_counter()
             response = client.patch("/api/workspace/cases/" + cid, json={
                 "action": "rank", "board_rank": 2000 + i,
             }, headers={"X-Workspace-CSRF": "ci-csrf"})
+            elapsed_ms = (time.perf_counter() - start) * 1000
             self.assertEqual(response.status_code, 200, response.get_data(as_text=True)[:300])
             self.assertTrue(response.json["ok"])
-        with ThreadPoolExecutor(max_workers=12) as workers:
-            list(workers.map(task, enumerate(self.agents)))
+            return elapsed_ms
+
+        with ThreadPoolExecutor(max_workers=len(clients)) as workers:
+            reads = sorted(workers.map(read_case, enumerate(clients)))
+            writes = sorted(workers.map(task, enumerate(clients)))
+        p95_index = (95 * len(clients) + 99) // 100 - 1
+        print(f"Isolated Flask, {len(clients)} agents: case read p95={reads[p95_index]:.1f} ms, "
+              f"rank mutation p95={writes[p95_index]:.1f} ms")
         with core_transaction() as conn:
-            rows = conn.execute("SELECT id,board_rank FROM cases WHERE id < %s ORDER BY id", ("ci-case-0012",)).fetchall()
-            self.assertEqual(rows, [(f"ci-case-{i:04d}", float(2000+i)) for i in range(12)])
-            self.assertEqual(conn.execute("SELECT count(*) FROM case_events").fetchone()[0], 1024)
+            rows = conn.execute("SELECT id,board_rank FROM cases WHERE id < %s ORDER BY id", (f"ci-case-{len(self.agents):04d}",)).fetchall()
+            self.assertEqual(rows, [(f"ci-case-{i:04d}", float(2000+i)) for i in range(len(self.agents))])
+            self.assertEqual(conn.execute("SELECT count(*) FROM case_events").fetchone()[0], self.case_count + len(self.agents))
         client = self.client(self.agents[0])
         self.assertEqual(client.patch("/api/workspace/cases/ci-case-0000", json={"action": "rank", "board_rank": 999}).status_code, 403)

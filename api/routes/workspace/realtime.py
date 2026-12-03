@@ -85,8 +85,8 @@ def register_realtime(*,
         if not actor:
             ws.close()
             return
-        version = _workspace_board_version(actor)
         cursor = kurtex_db.get_latest_event_cursor(_data_dir())
+        version = _workspace_board_version(actor)
         ws_session_id = str(uuid.uuid4())
         ws_has_presence = False
         u_rec = get_user(user_id) or {}
@@ -106,7 +106,8 @@ def register_realtime(*,
             "presence": snapshot(user_id, _data_dir(), include_activity=_can_view_live_activity(actor)),
         }))
         last_heartbeat = last_auth_check = last_version_check = connected_at = time.monotonic()
-        backlog = False
+        # A commit between the initial cursor and version reads must still be replayed.
+        backlog = True
         from backend.core.realtime_versions import stream_version
         try:
             while True:
@@ -154,12 +155,14 @@ def register_realtime(*,
                     last_version_check = now
                     next_version = _workspace_board_version(actor, stream=True)
                     if next_version != version or backlog:
+                        version_changed = next_version != version
                         version = next_version
                         events = kurtex_db.get_events_since(cursor, limit=50, data_dir=_data_dir())
                         backlog = len(events) == 50
                         if events:
                             cursor = events[-1]["cursor"]
-                        ws.send(json.dumps({"type": "changed", "version": version, "cursor": cursor, "events": events}))
+                        if events or version_changed:
+                            ws.send(json.dumps({"type": "changed", "version": version, "cursor": cursor, "events": events}))
                 next_pres_seq = stream_version('workspace_presence_version', _data_dir())
                 if next_pres_seq != pres_seq:
                     pres_seq = next_pres_seq
@@ -203,8 +206,15 @@ def register_realtime(*,
             max_seconds = max(1.0, min(float(request.args.get("max_seconds") or 75), 110.0))
         except (TypeError, ValueError):
             max_seconds = 75.0
-        version = _workspace_board_version(actor)
         cursor = kurtex_db.get_latest_event_cursor(_data_dir())
+        version = _workspace_board_version(actor)
+        last_event_id = request.headers.get("Last-Event-ID", "")
+        resume = (
+            last_event_id.isascii() and last_event_id.isdecimal()
+            and len(last_event_id) <= 19 and int(last_event_id) <= cursor
+        )
+        if resume:
+            cursor = int(last_event_id)
         sse_session_id = str(uuid.uuid4())
         sse_has_presence = False
         try:
@@ -215,14 +225,15 @@ def register_realtime(*,
             pass
         pres_seq = kurtex_db.get_version('workspace_presence_version', _data_dir())
 
-        def _fmt_sse(ev_name, payload):
-            return f"event: {ev_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        def _fmt_sse(ev_name, payload, event_id=None):
+            prefix = "" if event_id is None else f"id: {event_id}\n"
+            return f"{prefix}event: {ev_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
         def _stream():
             nonlocal version, cursor, pres_seq
             started = time.monotonic()
-            last_ping = started
-            backlog = False
+            last_ping = last_auth_check = started
+            backlog = True
             from backend.core.realtime_versions import stream_version
             try:
                 yield "retry: 1500\n\n"
@@ -230,17 +241,25 @@ def register_realtime(*,
                     "version": version,
                     "cursor": cursor,
                     "presence": snapshot(user_id, _data_dir(), include_activity=_can_view_live_activity(actor)),
-                })
+                }, cursor)
                 while (time.monotonic() - started) < max_seconds:
                     time.sleep(0.55)
+                    now = time.monotonic()
+                    if now - last_auth_check >= 25:
+                        current_actor, error = _workspace_actor_read()
+                        if error or current_actor["role"] != actor["role"]:
+                            return
+                        last_auth_check = now
                     next_version = _workspace_board_version(actor, stream=True)
                     if next_version != version or backlog:
+                        version_changed = next_version != version
                         version = next_version
                         events = kurtex_db.get_events_since(cursor, limit=50, data_dir=_data_dir())
                         backlog = len(events) == 50
                         if events:
                             cursor = events[-1]["cursor"]
-                        yield _fmt_sse("changed", {"version": version, "cursor": cursor, "events": events})
+                        if events or version_changed:
+                            yield _fmt_sse("changed", {"version": version, "cursor": cursor, "events": events}, cursor)
                     next_pres_seq = stream_version('workspace_presence_version', _data_dir())
                     if next_pres_seq != pres_seq:
                         pres_seq = next_pres_seq
