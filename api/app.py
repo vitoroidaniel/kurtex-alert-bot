@@ -9,13 +9,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Thread, Lock
 from functools import wraps, lru_cache
-from backend.ai.ai_chat_store import ChatStore
-from backend.ai.ai_learning import LearningStore
-from backend.ai.ai_learning_routes import register_learning_routes
-from backend.ai.fleet_knowledge import FleetKnowledgeStore
-from backend.ai.ai_research import search_research
-from backend.ai.ai_video import process_video, transcribe_audio, transcribe_audio_with_metadata, MAX_VIDEO_BYTES
-from backend.ai.ai_intent import response_policy, retrieval_query as multilingual_retrieval_query, classify_task, needs_web_search, is_out_of_scope_query, out_of_scope_refusal, TASK_WORDS
+from backend.database.repositories.ai_chats import ChatStore
+from backend.database.repositories.ai_learning import LearningStore
+from api.routes.learning import register_learning_routes
+from backend.database.repositories.fleet_knowledge import FleetKnowledgeStore
+from backend.ai.research import search_research
+from backend.ai.media import process_video, transcribe_audio, transcribe_audio_with_metadata, MAX_VIDEO_BYTES
+from backend.ai.intent import response_policy, retrieval_query as multilingual_retrieval_query, classify_task, needs_web_search, is_out_of_scope_query, out_of_scope_refusal, TASK_WORDS
 from backend.ai.maintenance_ai import INSPECTION_POLICY, ranked_cases, tokens, knowledge_excerpt, COMPONENTS
 
 from backend.core.app_time import CENTRAL_TZ, chicago_date_str, chicago_now, chicago_timestamp
@@ -71,7 +71,7 @@ from backend.ai.case_analytics import register_ai_analytics
 from backend.ai.retrieval import register_ai_retrieval
 from backend.ai.fast_answers import register_ai_fast_answers
 from api.routes.knowledge import register_knowledge
-from backend.ai.chat_media import register_ai_media
+from backend.ai.media import register_ai_media
 from api.routes.ai_chats import register_ai_chats
 from api.routes.ai_assistant import register_ai_assistant
 from api.routes.developer import register_developer

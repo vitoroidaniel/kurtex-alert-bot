@@ -21,7 +21,7 @@ from flask import Response, g, jsonify, request, send_file, session, stream_with
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.utils import secure_filename
 
-from backend.ai.live_shop_search import search_live_repair_shops
+from backend.domains.shop_search import search_live_repair_shops
 from backend.core.app_time import chicago_date_str, chicago_now, chicago_timestamp, utc_now
 from backend.core.case_snapshot import normalize as normalize_case
 from backend.storage import case_store, db as kurtex_db, shift_store

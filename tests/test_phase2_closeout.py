@@ -1,7 +1,7 @@
 import json
 import unittest
 from scripts.phase2_recovery_cleanup import fixture_case,fixture_user,BASE
-from backend.ai.usage_budget import _admit
+from backend.database.repositories.ai_budget import _admit
 import sqlite3
 
 class Phase2CloseoutTests(unittest.TestCase):

@@ -481,7 +481,7 @@ def register_support_routes(app, *, website_role, current_allowed_pages, data_di
                 )
                 impact_hint = str(payload.get("impact") or "").strip()[:80]
                 if BOT_TOKEN:
-                    from backend.ai.urgent_ticket_alerts import dispatch_urgent_ticket_alert
+                    from backend.domains.support_triage import dispatch_urgent_ticket_alert
                     ai_callable = _cf_ai if ai_enabled() else None
                     ticket_snapshot = dict(item)
                     users_snapshot = [dict(u) for u in all_users]

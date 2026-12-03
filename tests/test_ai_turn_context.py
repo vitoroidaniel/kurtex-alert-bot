@@ -1,5 +1,5 @@
 import unittest
-from backend.ai.turn_context import select_attachment_ids, is_social_turn, is_weather_turn
+from backend.ai.intent import select_attachment_ids, is_social_turn, is_weather_turn
 
 class TurnContextTests(unittest.TestCase):
     def setUp(self):

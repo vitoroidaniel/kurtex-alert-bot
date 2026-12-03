@@ -11,7 +11,7 @@ os.environ.setdefault("BOT_TOKEN", "123456:TESTTOKEN")
 
 from api import server
 from api.routes import workspace_board
-from backend.ai.fleet_knowledge import FleetKnowledgeStore
+from backend.database.repositories.fleet_knowledge import FleetKnowledgeStore
 from backend.storage import board_order, case_store, db, preference_store, user_store
 
 

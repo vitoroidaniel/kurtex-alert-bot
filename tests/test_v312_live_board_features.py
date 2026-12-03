@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from api import server
 from api.routes import workspace_board
-from backend.ai import live_shop_search
+from backend.domains import shop_search as live_shop_search
 from backend.storage import case_store, db, preference_store
 
 

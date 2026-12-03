@@ -4,7 +4,7 @@ Dependencies are explicitly injected at composition. No import of api.server.
 """
 import re
 from collections import Counter
-from backend.ai.ai_intent import classify_task
+from backend.ai.intent import classify_task
 from backend.ai.maintenance_ai import tokens
 from backend.core.app_time import chicago_date_str
 from backend.storage import case_store
@@ -354,7 +354,7 @@ def register_ai_fast_answers(*,
             return "There are no current maintenance cases on the Live Board."
         if _BOARD_SUMMARY_QUERY_RE.match(message):
             return _try_fast_board_summary_answer(message, cases)[0]
-        from backend.ai.ranking import ranking_limit
+        from backend.ai.intent import ranking_limit
         limit = ranking_limit(q)
         if any(term in q for term in ("most expensive", "highest cost", "highest priced", "costliest", "most costly", "cheapest", "lowest cost", "lowest priced")) and not re.search(r"\b(?:and|versus|vs|compare|by shop|shops|yesterday|last week|last month|historical|closed)\b", q):
             priced = [(amt, c) for c in cases if (amt := _parse_case_amount_usd(_ai_case_record(c)["amount"])) is not None]

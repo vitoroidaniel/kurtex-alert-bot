@@ -4,9 +4,9 @@ import signal
 from threading import Event
 
 from api.runtime import RuntimeSettings, install_postgres_guard
-from backend.ai.ai_chat_store import ChatStore
-from backend.ai.ai_learning import LearningStore
-from backend.ai.fleet_knowledge import FleetKnowledgeStore
+from backend.database.repositories.ai_chats import ChatStore
+from backend.database.repositories.ai_learning import LearningStore
+from backend.database.repositories.fleet_knowledge import FleetKnowledgeStore
 from backend.core.case_snapshot import CaseSnapshot
 from backend.domains.case_formatting import is_testing
 from backend.storage import db

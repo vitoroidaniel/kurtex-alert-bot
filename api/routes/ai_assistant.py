@@ -8,10 +8,10 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from backend.ai.ai_intent import response_policy
-from backend.ai.ai_intent import retrieval_query as multilingual_retrieval_query
-from backend.ai.ai_intent import needs_web_search
-from backend.ai.ai_intent import is_out_of_scope_query
+from backend.ai.intent import response_policy
+from backend.ai.intent import retrieval_query as multilingual_retrieval_query
+from backend.ai.intent import needs_web_search
+from backend.ai.intent import is_out_of_scope_query
 from backend.ai.maintenance_ai import INSPECTION_POLICY
 from backend.ai.maintenance_ai import ranked_cases
 from backend.ai.maintenance_ai import knowledge_excerpt
@@ -260,7 +260,7 @@ def register_ai_assistant(*,
         allowed_pages = _current_allowed_pages()
         if "ai_assistant" not in allowed_pages or "cases" not in allowed_pages:
             return jsonify(error="The fleet assistant requires access to AI Assistant and Cases."), 403
-        from backend.ai.usage_budget import admit
+        from backend.database.repositories.ai_budget import admit
         if not admit(data_dir() / "ai_usage_budget.sqlite3", _ai_user_key(), "chat", 20, 300, 60):
             return jsonify(error="AI request limit reached. Try again in a minute."),429,{"Retry-After":"60"}
         data=request.get_json(silent=True) or {}; raw_message=str(data.get("message") or "").strip()[:4000]
@@ -290,7 +290,7 @@ def register_ai_assistant(*,
         available={str(a.get("id")):a for a in chat.get("attachments",[])}
         if any(i not in available for i in requested_attachment_ids):
             return jsonify({"error":"An attached file is no longer available. Attach it again."}),400
-        from backend.ai.turn_context import select_attachment_ids, is_social_turn, is_weather_turn, is_live_time_turn
+        from backend.ai.intent import select_attachment_ids, is_social_turn, is_weather_turn, is_live_time_turn
         active_ids=select_attachment_ids(display_message, requested_attachment_ids, history, available)
         active_media=[chat_storage().hydrate(available[i]) for i in active_ids if i in available and available[i].get("kind") in ("image","video","audio")]
         active_documents=[available[i] for i in active_ids if i in available and available[i].get("kind")=="document"]

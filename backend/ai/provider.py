@@ -6,7 +6,7 @@ import json
 import os
 import re
 import urllib.parse, urllib.request
-from backend.ai.ai_intent import TASK_WORDS
+from backend.ai.intent import TASK_WORDS
 from flask import g
 from flask import request
 

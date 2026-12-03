@@ -246,3 +246,51 @@ def out_of_scope_refusal(language='en'):
         'en': 'I am **Kurtex Maintenance AI** and I am strictly limited to **fleet maintenance, unit case history, symptom diagnostics, fault codes, parts manual lookups, and active breakdown operations**. I cannot answer questions outside fleet maintenance.\n\n- Enter a **Unit #** (e.g. `Unit 308`, `R376`) to search recorded maintenance cases.\n- Describe a **symptom** (e.g. `air leak at gladhand`, `hub cap leak`, `no crank`) to search matching repairs and checks.\n- Paste a **fault code** (`SPN / FMI` or reefer alarm) to decode and triage.',
     }
     return refusals.get(language, refusals['en'])
+
+# Turn-local context and requested result cardinality.
+
+_MEDIA_REFERENCE = re.compile(r"\b(?:image|photo|picture|video|attachment|attached|receipt|invoice|document|file|screenshot|frame|transcript|audio|poza|imaginea|factura|фото|видео|счет|чек)\b", re.I)
+_FOLLOWUP = re.compile(r"^(?:what(?:'s| is) (?:this|that|it)|this|that|read it|describe it|explain it|summarize it|what does it say|how much is it|what is the total)[\s?.!]*$", re.I)
+
+def is_social_turn(message):
+    text = str(message or "").strip().lower()
+    if re.fullmatch(r"(?:fuck off|fck off|fuck you|fck you|duten pula|du-te-n pula|du te in pula|иди нахуй|пошел нахуй)[\s!.]*", text):
+        return "I’m here if you need help with something else."
+    if re.fullmatch(r"(?:thanks|thank you|thx|mersi|mulțumesc|спасибо)[\s!.]*", text):
+        return "You’re welcome."
+    if re.fullmatch(r"(?:stop|never mind|nevermind|forget it|cancel)[\s!.]*", text):
+        return "Understood. What would you like to work on next?"
+    return None
+
+def is_weather_turn(message):
+    return bool(re.search(r"\b(?:weather|forecast|temperature outside|vremea|погода)\b", str(message or ""), re.I))
+
+def select_attachment_ids(message, requested, history, available):
+    if requested:
+        return list(dict.fromkeys(str(x) for x in requested))
+    if is_social_turn(message) or is_weather_turn(message):
+        return []
+    text = str(message or "").strip()
+    if not (_MEDIA_REFERENCE.search(text) or _FOLLOWUP.fullmatch(text)):
+        return []
+    last_user = next((m for m in reversed(history) if m.get("role") == "user"), {})
+    return [str(x) for x in last_user.get("attachment_ids", []) if str(x) in available]
+
+def is_live_time_turn(message):
+    text = str(message or "").strip().lower()
+    return bool(re.search(r"\b(?:current time|local time|what time is it|time now|time in|time zone|timezone)\b", text) or re.match(r"^(?:time|ora|время)\s+\S", text))
+
+def ranking_limit(question, default=5):
+    q = question.lower().strip()
+    explicit = re.search(r"\b(?:top|first|show|list|give me)\s+(\d{1,3})\b|\b(\d{1,3})\s+(?:most expensive|highest|costliest|cheapest|lowest)\b", q)
+    if explicit:
+        return min(50, max(1, int(explicit.group(1) or explicit.group(2))))
+    words = {"one":1,"two":2,"three":3,"four":4,"five":5,"six":6,"seven":7,"eight":8,"nine":9,"ten":10}
+    named = re.search(r"\b(?:top|first)\s+(one|two|three|four|five|six|seven|eight|nine|ten)\b",q)
+    if named:
+        return words[named.group(1)]
+    if re.search(r"\b(?:repairs|cases|trucks|units|trailers|reefers|shops|costs|amounts)\b",q):
+        return default
+    if re.search(r"\b(?:most expensive|highest|costliest|cheapest|lowest|most costly|maximum|minimum)\b",q):
+        return 1
+    return default

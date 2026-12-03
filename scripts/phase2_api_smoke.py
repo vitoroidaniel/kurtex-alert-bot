@@ -24,7 +24,7 @@ def run():
     from scripts.phase2_recovery_cleanup import guard
     guard()
     from api.server import app
-    from backend.ai.usage_budget import _admit
+    from backend.database.repositories.ai_budget import _admit
     from backend.storage.postgres_core import Connection
     # Check real PostgreSQL quota operations, with a guaranteed rollback.
     with pool().connection() as conn,conn.transaction():

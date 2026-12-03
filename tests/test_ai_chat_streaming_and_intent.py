@@ -7,8 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from api import server
-from backend.ai.ai_intent import classify_task, needs_web_search
-from backend.ai.ai_chat_store import ChatStore
+from backend.ai.intent import classify_task, needs_web_search
+from backend.database.repositories.ai_chats import ChatStore
 
 
 class AiChatStreamingAndIntentTests(unittest.TestCase):
@@ -23,7 +23,7 @@ class AiChatStreamingAndIntentTests(unittest.TestCase):
         p_learn = patch.object(server.learning_store, "matches", return_value=[])
         p_fleet = patch.object(server.fleet_knowledge_store, "matches", return_value=[])
         p_learn_cap = patch.object(server.learning_store, "capture_chat", return_value=None)
-        p_budget = patch("backend.ai.usage_budget.admit", return_value=True)
+        p_budget = patch("backend.database.repositories.ai_budget.admit", return_value=True)
         for p in (p_store, p_cases, p_learn, p_fleet, p_learn_cap, p_budget):
             p.start()
             self.addCleanup(p.stop)

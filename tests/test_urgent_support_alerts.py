@@ -9,7 +9,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from backend.ai.urgent_ticket_alerts import (
+from backend.domains.support_triage import (
     dispatch_urgent_ticket_alert,
     evaluate_urgent_ticket,
     extract_impact,
@@ -203,7 +203,7 @@ class UrgentTicketAlertsTests(unittest.TestCase):
         server = (ROOT / "api" / "app.py").read_text(encoding="utf-8")
         self.assertIn("register_support_routes(", server)
         ast.parse(source)
-        self.assertIn("from backend.ai.urgent_ticket_alerts import dispatch_urgent_ticket_alert", source)
+        self.assertIn("from backend.domains.support_triage import dispatch_urgent_ticket_alert", source)
         self.assertIn("urgent-ticket-alert-", source)
         self.assertNotIn("def _notify_feedback_reporter(", source)
 

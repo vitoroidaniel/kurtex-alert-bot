@@ -42,7 +42,7 @@ class CompositionTests(unittest.TestCase):
             "api/routes/cases.py", "api/routes/developer.py", "api/routes/fleet.py",
             "api/routes/intelligence.py", "api/routes/knowledge.py", "api/routes/part_search.py",
             "api/routes/preferences.py", "api/routes/telegram_report.py",
-            "backend/ai/case_analytics.py", "backend/ai/chat_media.py",
+            "backend/ai/case_analytics.py", "backend/ai/media.py",
             "backend/ai/fast_answers.py", "backend/ai/provider.py", "backend/ai/retrieval.py",
             "backend/domains/case_formatting.py", "backend/domains/case_serialization.py",
         )

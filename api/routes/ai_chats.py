@@ -6,8 +6,8 @@ import base64
 import re
 import uuid
 from pathlib import Path
-from backend.ai.ai_research import search_research
-from backend.ai.ai_video import transcribe_audio_with_metadata
+from backend.ai.research import search_research
+from backend.ai.media import transcribe_audio_with_metadata
 from backend.core.app_time import chicago_now
 from flask import jsonify
 from flask import request
@@ -114,7 +114,7 @@ def register_ai_chats(*,
     @ai_serialized
     def api_ai_chat_file(chat_id):
         if not session.get("user"):return jsonify({"error":"unauthorized"}),401
-        from backend.ai.usage_budget import admit
+        from backend.database.repositories.ai_budget import admit
         if not admit(data_dir() / "ai_usage_budget.sqlite3", _ai_user_key(), "upload", 8, 100, 60):
             return jsonify(error="AI upload limit reached. Try again in a minute."),429,{"Retry-After":"60"}
         chats=_user_chats(); chat=next((c for c in chats if str(c.get("id"))==chat_id),None)

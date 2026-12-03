@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from contextlib import closing
 from scripts.backup_sqlite import snapshot
-from backend.ai.ai_chat_store import ChatStore
+from backend.database.repositories.ai_chats import ChatStore
 from backend.storage import board_presence
 
 class HardeningTests(unittest.TestCase):

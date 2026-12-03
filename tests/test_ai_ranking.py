@@ -1,5 +1,5 @@
 import unittest
-from backend.ai.ranking import ranking_limit
+from backend.ai.intent import ranking_limit
 
 class RankingTests(unittest.TestCase):
     def test_singular(self):

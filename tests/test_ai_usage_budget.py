@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-from backend.ai.usage_budget import admit
-from backend.ai.turn_context import is_live_time_turn
+from backend.database.repositories.ai_budget import admit
+from backend.ai.intent import is_live_time_turn
 
 class UsageBudgetTests(unittest.TestCase):
     def test_concurrent_limit(self):
