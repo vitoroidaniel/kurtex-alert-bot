@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import shutil
 import tempfile
 import unittest
 import uuid
@@ -11,7 +12,7 @@ from psycopg import connect, sql
 from backend.storage.postgres_cases import CaseRepository
 from backend.storage.postgres_domains import DomainRepository
 from scripts.phase1_backup import create
-from scripts.phase2_import_all import migrate_all, encode_row
+from scripts.phase2_import_all import migrate_all, encode_row, SmartListsConflict
 
 
 class ArchiveEncodingTests(unittest.TestCase):
@@ -137,5 +138,18 @@ class AllStoreMigrationTests(unittest.TestCase):
         b,d=self.fixture(bad_role=True)
         with self.assertRaises(Exception):
             migrate_all(b,d,self.dsn,self.schema)
+        with connect(self.dsn) as c:
+            self.assertIsNone(c.execute("SELECT to_regnamespace(%s)",(self.schema,)).fetchone()[0])
+
+    def test_divergent_smart_list_sources_stop_import(self):
+        b,d=self.fixture()
+        shutil.copyfile(self.dashboard/"kurtex-smart-lists.sqlite3",
+                        self.backend/"kurtex-smart-lists.sqlite3")
+        with sqlite3.connect(self.backend/"kurtex-smart-lists.sqlite3") as c:
+            c.execute("UPDATE lists SET name='Different' WHERE id='l'")
+        b2=self.root/"backend-bundle-with-lists"
+        create(self.backend,b2)
+        with self.assertRaises(SmartListsConflict):
+            migrate_all(b2,d,self.dsn,self.schema)
         with connect(self.dsn) as c:
             self.assertIsNone(c.execute("SELECT to_regnamespace(%s)",(self.schema,)).fetchone()[0])
