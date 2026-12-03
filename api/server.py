@@ -4261,18 +4261,42 @@ def api_cases():
                 and not any(request.args.get(k) for k in ("agent", "source", "status", "exclude_test"))
                 and load_cases is _DEFAULT_LOAD_CASES
                 and case_store._storage_dir().resolve() == DATA_DIR.resolve()):
-            where = """status='done' AND NOT COALESCE(json_extract(data_json,'$.board_hidden'),0)
-                       AND EXISTS (SELECT 1 FROM json_each(data_json,'$.workspace_history') h
-                                   WHERE CASE WHEN h.type='object' THEN json_extract(h.value,'$.action') END='close')"""
-            # Subsequent history pages need only a look-ahead, not another full count.
-            skip_count = request.args.get("skip_total") == "1" and offset > 0
-            with kurtex_db.read_conn(DATA_DIR) as conn:
-                total = None if skip_count else conn.execute("SELECT count(*) FROM cases WHERE " + where).fetchone()[0]
-                rows = conn.execute("SELECT data_json FROM cases WHERE " + where +
-                                    " ORDER BY opened_at DESC, id DESC LIMIT ? OFFSET ?", (limit + 1, offset)).fetchall()
-            page = [serialize_case(normalize_case(json.loads(row[0]))) for row in rows[:limit]]
-            return jsonify({"cases": page, "total": total, "offset": offset, "limit": limit,
-                            "has_more": len(rows) > limit})
+            from backend.storage.history_pages import DONE_WHERE, page as history_page
+            cursor = request.args.get("page_cursor", "")
+            try:
+                result = history_page(DATA_DIR, where=DONE_WHERE, limit=limit, offset=offset,
+                                      cursor=cursor, skip_total=request.args.get("skip_total")=="1" and bool(cursor or offset))
+            except ValueError:
+                return jsonify({"error":"Invalid history cursor."}), 400
+            records = [serialize_case(normalize_case(c)) for c in result.pop("records")]
+            return jsonify({**result,"cases":records,"offset":offset,"limit":limit})
+        # Bounded literal search; retain the existing complex and smart search paths.
+        if (f == "all" and search and request.args.get("lite") == "1"
+                and request.args.get("smart") != "1" and not date_filter
+                and not any(request.args.get(k) for k in ("agent","source","status","exclude_test","include_test"))
+                and load_cases is _DEFAULT_LOAD_CASES
+                and case_store._storage_dir().resolve() == DATA_DIR.resolve()):
+            from backend.storage.history_pages import page as history_page
+            needle = search.casefold()
+            searchable = ("unit_number","issue_text","driver_name","report_driver","group_name",
+                          "agent_name","description","comments","notes")
+            def match(payload):
+                c = normalize_case(json.loads(payload))
+                if is_testing(c):
+                    return 0
+                return int(any(needle in str(c.get(k) or "").casefold() for k in searchable)
+                           or any(needle in str(n.get("text") or "").casefold()
+                                  for n in (c.get("workspace_notes") or []) if isinstance(n,dict)))
+            cursor = request.args.get("page_cursor","")
+            try:
+                result = history_page(DATA_DIR,where="1=1",limit=limit,offset=offset,cursor=cursor,
+                                      skip_total=request.args.get("skip_total")=="1" and bool(cursor or offset),match=match)
+            except ValueError:
+                return jsonify({"error":"Invalid history cursor."}), 400
+            records = [serialize_case(normalize_case(c)) for c in result.pop("records")]
+            for record in records:
+                record["ki_tags"] = []
+            return jsonify({**result,"cases":records,"offset":offset,"limit":limit})
         cases = load_cases()
         if f == "workspace":
             if "cases" not in _current_allowed_pages():

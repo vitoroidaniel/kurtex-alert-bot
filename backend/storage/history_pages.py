@@ -1,0 +1,54 @@
+"""Bounded SQLite history queries without loading a global case snapshot."""
+import base64
+import binascii
+import json
+from backend.storage import db
+
+DONE_WHERE = """status='done' AND NOT COALESCE(json_extract(data_json,'$.board_hidden'),0)
+ AND EXISTS (SELECT 1 FROM json_each(data_json,'$.workspace_history') h
+ WHERE CASE WHEN h.type='object' THEN json_extract(h.value,'$.action') END='close')"""
+
+def encode_cursor(stamp, cid):
+    return base64.urlsafe_b64encode(json.dumps([stamp,cid],separators=(",",":")).encode()).decode().rstrip("=")
+
+def decode_cursor(value):
+    if not value or len(value)>2048:
+        raise ValueError("Invalid history cursor.")
+    try:
+        row=json.loads(base64.b64decode(value+"="*(-len(value)%4),altchars=b"-_",validate=True))
+        if not isinstance(row,list) or len(row)!=2 or not all(isinstance(v,str) for v in row):
+            raise ValueError()
+        if len(row[0])>128 or not row[1] or len(row[1])>256:
+            raise ValueError()
+        return tuple(row)
+    except (ValueError,UnicodeError,TypeError,binascii.Error):
+        raise ValueError("Invalid history cursor.") from None
+
+def page(data_dir, *, where, params=(), limit=100, offset=0, cursor="", skip_total=False, match=None):
+    limit=max(1,min(int(limit),500))
+    offset=max(0,int(offset))
+    boundary=decode_cursor(cursor) if cursor else None
+    with db.read_conn(data_dir) as conn:
+        if match is not None:
+            conn.create_function("v2_case_matches",1,match,deterministic=True)
+            where="("+where+") AND v2_case_matches(data_json)=1"
+        conn.execute("BEGIN")
+        try:
+            total=None if skip_total else conn.execute("SELECT count(*) FROM cases WHERE "+where,params).fetchone()[0]
+            clause=where
+            args=list(params)
+            if boundary:
+                clause+=" AND (opened_at,id) < (?,?)"
+                args.extend(boundary)
+            rows=conn.execute("SELECT opened_at,id,data_json FROM cases WHERE "+clause+
+                              " ORDER BY opened_at DESC,id DESC LIMIT ? OFFSET ?",
+                              (*args,limit+1,0 if boundary else offset)).fetchall()
+            more=len(rows)>limit
+            rows=rows[:limit]
+            result={"records":[json.loads(r["data_json"]) for r in rows],"total":total,"has_more":more,
+                    "next_cursor":encode_cursor(rows[-1]["opened_at"],rows[-1]["id"]) if more and rows else None}
+            conn.execute("COMMIT")
+            return result
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
