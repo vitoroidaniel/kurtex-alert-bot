@@ -47,6 +47,13 @@ class LiveBoardProductionStorageTests(unittest.TestCase):
             self.assertEqual(case_store.get_cases_by_ids([]), {})
             read.assert_not_called()
 
+    def test_v2_cursor_indexes_are_present(self):
+        with db.read_conn(self.data_dir) as conn:
+            names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+            self.assertTrue({"idx_cases_history_cursor", "idx_cases_active_reported_cursor",
+                             "idx_case_notes_cursor", "idx_case_files_category_cursor"}.issubset(names))
+            self.assertEqual(conn.execute("SELECT value FROM meta WHERE key='live_board_schema_version'").fetchone()[0], "6")
+
     def test_normalized_columns_and_event_stream_sync(self):
         cursor0 = db.get_latest_event_cursor(self.data_dir)
         self.assertGreater(cursor0, 0)

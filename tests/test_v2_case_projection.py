@@ -14,10 +14,13 @@ class V2ProjectionTests(unittest.TestCase):
         summary,notes,files,history = case_projection("case-1",case)
         self.assertEqual(summary[9],"2026-11-30")
         self.assertEqual(summary[12],123456)
-        self.assertEqual(summary[-2:],(2,2))
+        self.assertEqual(summary[16:18],(2,2))
         self.assertEqual([row[2] for row in notes],[0,1])
         self.assertEqual([row[1] for row in files],["workspace_attachments","media"])
-        self.assertEqual(json.loads(history[0][-1]),{"action":"edit"})
+        self.assertEqual(json.loads(history[0][6]),{"action":"edit"})
+        self.assertEqual(history[0][7],"edit")
+        self.assertEqual(notes[0][9],"Parts ordered")
+        self.assertEqual(files[1][11],"telegram-file")
         self.assertEqual(json.dumps(case),before)
 
     def test_test_cases_and_invalid_amounts(self):
