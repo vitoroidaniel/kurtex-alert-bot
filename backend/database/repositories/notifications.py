@@ -14,7 +14,7 @@ class NotificationRepository:
 
     def all_recent(self):
         with repository_cursor(self.db, self.data_dir) as conn:
-            rows = conn.execute("SELECT data_json FROM notifications ORDER BY created_at DESC LIMIT 1000").fetchall()
+            rows = conn.execute("SELECT data_json FROM notifications ORDER BY created_at DESC, id DESC LIMIT 1000").fetchall()
         return [json.loads(r["data_json"]) for r in rows]
 
     def replace_all(self, items):
@@ -37,7 +37,7 @@ class NotificationRepository:
         key = item["user"]
         with repository_cursor(self.db, self.data_dir, write=True, scope=f"notifications:{key}") as conn:
             rows = conn.execute(
-                "SELECT data_json FROM notifications WHERE user_key=%s ORDER BY created_at DESC LIMIT 30",
+                "SELECT data_json FROM notifications WHERE user_key=%s ORDER BY created_at DESC, id DESC LIMIT 30",
                 (key,),
             ).fetchall()
             for row in rows:
@@ -50,7 +50,7 @@ class NotificationRepository:
     def inbox(self, key):
         with repository_cursor(self.db, self.data_dir) as conn:
             rows = conn.execute(
-                "SELECT data_json FROM notifications WHERE user_key=%s ORDER BY created_at DESC LIMIT 200",
+                "SELECT data_json FROM notifications WHERE user_key=%s ORDER BY created_at DESC, id DESC LIMIT 200",
                 (key,),
             ).fetchall()
         return [json.loads(r["data_json"]) for r in rows]

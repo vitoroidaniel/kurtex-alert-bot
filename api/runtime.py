@@ -109,7 +109,8 @@ def postgres_ready(settings):
             return False
         if not conn.execute("SELECT 1 FROM kurtex_runtime.migrations WHERE name='sso-v1'").fetchone():
             return False
-    return True
+        from backend.database.migrations import migrations_ready
+        return migrations_ready(conn)
 
 
 def register_runtime(app, settings, *, readiness=postgres_ready):

@@ -25,6 +25,8 @@ def main():
         from scripts.postgres_core_cutover import initialize
         result = initialize("/app/data")
         print("POSTGRES_CORE_READY " + json.dumps(result), flush=True)
+        from backend.database.migrations import apply_migrations
+        print("POSTGRES_CORE_UPGRADES " + json.dumps(apply_migrations()), flush=True)
     elif os.getenv("KURTEX_RUNTIME_DATABASE_URL"):
         from backend.storage.postgres_runtime import pool as runtime_pool
         with runtime_pool().connection() as conn:
