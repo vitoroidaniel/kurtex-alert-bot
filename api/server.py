@@ -4290,14 +4290,19 @@ def api_cases():
             where, params = "1=1", ()
             if indexed:
                 from backend.storage.case_fts import available, query_tokens
-                with kurtex_db.read_conn(DATA_DIR) as conn:
-                    if not available(conn):
-                        return jsonify({"error": "Indexed search has not been enabled."}), 503
                 try:
-                    params = (query_tokens(search),)
+                    tokens = query_tokens(search)
                 except ValueError as exc:
                     return jsonify({"error": str(exc)}), 400
-                where = "rowid IN (SELECT rowid FROM v2_case_fts WHERE v2_case_fts MATCH ?)"
+                if kurtex_db.postgres_enabled():
+                    where = "core_search_document(data_json) @@ plainto_tsquery('pg_catalog.simple', ?)"
+                    params = (search,)
+                else:
+                    with kurtex_db.read_conn(DATA_DIR) as conn:
+                        if not available(conn):
+                            return jsonify({"error": "Indexed search has not been enabled."}), 503
+                    params = (tokens,)
+                    where = "rowid IN (SELECT rowid FROM v2_case_fts WHERE v2_case_fts MATCH ?)"
             needle = "" if indexed else search.casefold()
             agent = request.args.get("agent", "").strip().casefold()[:120]
             source = request.args.get("source", "").strip().lower()
