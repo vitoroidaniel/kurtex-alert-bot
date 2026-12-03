@@ -80,7 +80,11 @@ def main():
             print("PHASE2_API_SMOKE " + json.dumps(run()), flush=True)
         except Exception as exc:
             print("PHASE2_API_SMOKE_FAILED " + type(exc).__name__, flush=True)
-    runpy.run_module("bot", run_name="__main__")
+    if os.getenv("KURTEX_CORE_STORAGE") == "postgres":
+        from scripts.runtime_supervisor import main as supervise
+        supervise()
+    else:
+        runpy.run_module("bot", run_name="__main__")
 
 if __name__ == "__main__":
     main()

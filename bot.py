@@ -1,6 +1,6 @@
 """
 Kurtex Alert Bot -- Truck Maintenance Command Center
-High-concurrency Telegram bot + SQLite-backed shared API.
+Telegram polling and maintenance workflows.
 """
 
 from __future__ import annotations
@@ -29,7 +29,18 @@ from telegram.ext import (
 )
 from telegram.request import HTTPXRequest
 
-from api.server import start_api_thread, stop_api_server
+if os.getenv("KURTEX_API_EXTERNAL") == "1":
+    from api.runtime import RuntimeSettings, install_postgres_guard
+    install_postgres_guard(RuntimeSettings.from_env())
+
+    def start_api_thread():
+        # The supervisor owns Gunicorn in the isolated staging runtime.
+        return None
+
+    def stop_api_server():
+        return None
+else:
+    from api.server import start_api_thread, stop_api_server
 from backend.core.app_time import CENTRAL_TIMEZONE_LABEL, chicago_timestamp
 from backend.core.config import config
 from backend.core.shift_manager import get_current_shift_name, get_on_shift_admins
