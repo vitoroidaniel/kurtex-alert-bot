@@ -1,4 +1,5 @@
 """Tests for Global Activity History endpoint and filtering."""
+import json
 import os
 import tempfile
 import unittest
@@ -45,6 +46,30 @@ class GlobalHistoryTests(unittest.TestCase):
         with self.client.session_transaction() as sess:
             sess["user"] = {"id": user["id"], "name": user["name"], "role": user["role"]}
             sess["workspace_csrf"] = "test-csrf"
+
+    def test_paging_preserves_timestamp_ties_and_counts(self):
+        actions = [("edit", "2026-01-01"), ("edit", "2026-01-02"),
+                   ("note", "2026-01-03"), ("edit", "2026-01-02")]
+        history = [
+            {"action": action, "created_at": stamp, "author_id": str(self.agent_a["id"]),
+             "preview": f"event {index}"}
+            for index, (action, stamp) in enumerate(actions)
+        ]
+        with db.write_tx(self.data_dir) as conn:
+            conn.execute("INSERT INTO cases(id, data_json) VALUES (?, ?)",
+                         ("audit-page", json.dumps({"workspace_history": history})))
+
+        result = case_store.get_global_workspace_history(
+            days=None, actor_filter=str(self.agent_a["id"]), action_filter="edit",
+            query="event", offset=1, limit=1,
+        )
+
+        self.assertEqual([event["preview"] for event in result["events"]], ["event 3"])
+        self.assertEqual(result["total"], 3)
+        self.assertTrue(result["has_more"])
+        self.assertEqual(result["summary"]["total"], 4)
+        self.assertEqual(result["summary"]["note_file"], 1)
+        self.assertEqual(result["actors"][0]["count"], 4)
 
     def test_permissions_and_filtering_for_global_history(self):
         c1 = case_store.workspace_write(

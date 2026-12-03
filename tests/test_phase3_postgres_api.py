@@ -99,7 +99,8 @@ class PostgresAPIIntegration(unittest.TestCase):
         self.assertEqual(self.app.test_client().get("/api/workspace/board").status_code, 401)
         client = self.client(self.developer, "developer")
         for path in ("/api/workspace/board", "/api/cases?filter=all&lite=1&limit=5",
-                     "/api/case?id=ci-case-0000&lite=1", "/api/smart-lists", "/api/parts/catalog"):
+                     "/api/case?id=ci-case-0000&lite=1", "/api/smart-lists", "/api/parts/catalog",
+                     "/api/workspace/history?limit=5"):
             with self.subTest(path=path):
                 response = client.get(path)
                 self.assertEqual(response.status_code, 200, response.get_data(as_text=True)[:300])
