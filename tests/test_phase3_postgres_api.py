@@ -126,6 +126,25 @@ class PostgresAPIIntegration(unittest.TestCase):
                 response = client.get(path)
                 self.assertEqual(response.status_code, 200, response.get_data(as_text=True)[:300])
 
+    def test_filtered_history_cursor_preserves_exact_total(self):
+        client = self.client(self.developer, "developer")
+        url = "/api/cases"
+        query = {"filter": "all", "lite": "1", "search": "CI fixture", "limit": 2}
+        response = client.get(url, query_string=query)
+        self.assertEqual(response.status_code, 200)
+        initial = response.json
+        self.assertEqual(initial["total"], self.case_count)
+        query["page_cursor"] = initial["next_cursor"]
+        exact = client.get(url, query_string=query).json
+        count_free = client.get(url, query_string={**query, "skip_total": "1"}).json
+        self.assertEqual(exact["total"], self.case_count)
+        self.assertIsNone(count_free["total"])
+        self.assertEqual(exact["cases"], count_free["cases"])
+        self.assertEqual(exact["next_cursor"], count_free["next_cursor"])
+        self.assertTrue({c["full_id"] for c in initial["cases"]}.isdisjoint(
+            c["full_id"] for c in exact["cases"]
+        ))
+
     def test_fifty_independent_authenticated_case_writes(self):
         from backend.database.transactions import core_transaction
         ready = Barrier(len(self.agents), timeout=15)

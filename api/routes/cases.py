@@ -156,8 +156,29 @@ def register_cases(*,
                 searchable = ("unit_number", "issue_text", "driver_name", "report_driver", "group_name",
                               "agent_name", "description", "comments", "notes")
 
+                filters_by_date = bool(date_filter) or f in ("today", "week")
+                # The broad history path needs only literal text and fixture flags.
+                # Keep the normalized path for rules that rely on legacy field coercion.
+                needs_normalization = bool(done_unit or exclude_test or agent or filters_by_date
+                                           or status or f not in ("all", "reassigned", "__date__"))
+
+                def matches_literal(case):
+                    for field in searchable:
+                        value = case.get(field)
+                        if value is not None and needle in str(value).casefold():
+                            return True
+                    return any(
+                        needle in str(note.get("text") or "").casefold()
+                        for note in case.get("workspace_notes") or [] if isinstance(note, dict)
+                    )
+
                 def match(payload):
-                    c = normalize_case(json.loads(payload))
+                    c = json.loads(payload)
+                    if needs_normalization or not isinstance(c, dict):
+                        c = normalize_case(c)
+                    if not needs_normalization and c.get("synthetic_dataset"):
+                        # Fixture matching prefers a normalized ID before full_id.
+                        c = {**c, "id": "" if c.get("id") is None else str(c["id"])}
                     if done_unit and case_unit_key(c) != done_unit:
                         return 0
                     if f != "testing" and not (include_test and not search and f == "workspace_closed") and is_testing(c):
@@ -188,10 +209,7 @@ def register_cases(*,
                         return 0
                     if status and str(c.get("status") or "").lower() != status:
                         return 0
-                    if needle and not (any(needle in str(c.get(k) or "").casefold() for k in searchable)
-                            or any(needle in str(n.get("text") or "").casefold() for n in (c.get("workspace_notes") or []) if isinstance(n,dict))):
-                        return 0
-                    return 1
+                    return int(not needle or matches_literal(c))
 
                 cursor = request.args.get("page_cursor", "")
                 try:

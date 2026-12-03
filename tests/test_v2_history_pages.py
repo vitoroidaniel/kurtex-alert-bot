@@ -37,7 +37,7 @@ class PostgresHistoryCursorTests(unittest.TestCase):
                 self.queries = []
 
             @contextmanager
-            def stream(self, query, params):
+            def stream(self, query, params, *, batch_size):
                 self.queries.append((query, tuple(params)))
                 records = [
                     {"opened_at": "2026", "id": "z", "data_json": '{"id":"z"}'},
@@ -45,7 +45,10 @@ class PostgresHistoryCursorTests(unittest.TestCase):
                 ]
                 # Emulate a database collation where z sorts before the boundary
                 # despite Python comparing z greater than a.
-                if "(opened_at,id)<" in query:
+                if "AS eligible" in query:
+                    records[0]["eligible"] = True
+                    records[1]["eligible"] = False
+                elif "(opened_at,id)<" in query:
                     records = records[:1]
                 yield iter(records)
 
@@ -58,7 +61,8 @@ class PostgresHistoryCursorTests(unittest.TestCase):
             self.assertEqual(result["records"], [{"id": "z"}])
             self.assertEqual(result["total"], None if skip_total else 2)
             self.assertFalse(result["has_more"])
-            self.assertIn("(opened_at,id)<", conn.queries[-1][0])
+            self.assertEqual(len(conn.queries), 1)
+            self.assertIn("(opened_at,id)<", conn.queries[0][0])
 
 
 from contextlib import contextmanager

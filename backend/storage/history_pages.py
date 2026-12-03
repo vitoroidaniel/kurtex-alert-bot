@@ -81,30 +81,31 @@ def postgres_page(data_dir, *, where, params, limit, offset, boundary, skip_tota
             total=None if skip_total else 0
             rows=[]
             skipped=0
-            scan_where=clause if skip_total else where
-            scan_args=args if skip_total else params
-            # For exact totals, continue counting after collecting the page.
-            # For count-free cursor reads, SQL already enforces the boundary.
-            # Do not compare database text ordering with Python Unicode ordering.
-            select="SELECT opened_at,id,data_json FROM cases WHERE "
-            if boundary and not skip_total:
-                # The database is the authority on cursor ordering. Count and
-                # collect separately inside the same repeatable-read snapshot.
-                with conn.stream("SELECT data_json FROM cases WHERE "+where,params) as cursor:
-                    total=sum(1 for row in cursor if match(row["data_json"]))
-                scan_where,scan_args=clause,args
-            with conn.stream(select+scan_where+" ORDER BY "+SORTS[sort],scan_args) as cursor:
+            columns = "opened_at,id,data_json"
+            scan_where = clause
+            scan_args = args
+            count_before_boundary = boundary is not None and not skip_total
+            if count_before_boundary:
+                # PostgreSQL classifies cursor membership using its own collation.
+                # Count and collect in one stream from the same snapshot.
+                columns += ", (opened_at,id)<(?,?) AS eligible"
+                scan_where = where
+                scan_args = (*boundary, *params)
+            query = "SELECT " + columns + " FROM cases WHERE " + scan_where + " ORDER BY " + SORTS[sort]
+            with conn.stream(query, scan_args, batch_size=1000) as cursor:
                 for row in cursor:
                     if not match(row["data_json"]):
                         continue
-                    if total is not None and not boundary:
-                        total+=1
-                    if not boundary and skipped<offset:
-                        skipped+=1
+                    if total is not None:
+                        total += 1
+                    if count_before_boundary and not row["eligible"]:
                         continue
-                    if len(rows)<limit+1:
+                    if not boundary and skipped < offset:
+                        skipped += 1
+                        continue
+                    if len(rows) < limit + 1:
                         rows.append(row)
-                    if len(rows)>limit and (skip_total or boundary):
+                    if skip_total and len(rows) > limit:
                         break
         more=len(rows)>limit
         rows=rows[:limit]

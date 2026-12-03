@@ -104,12 +104,12 @@ class Connection:
         cursor.executemany(query,params)
         return Result(cursor)
     @contextmanager
-    def stream(self,statement,params=()):
+    def stream(self,statement,params=(), *, batch_size=200):
         query,generated=translate(statement)
         if generated:
             raise ValueError("Streaming reads only")
         with self.raw.cursor(name="core_"+uuid.uuid4().hex,row_factory=row_factory) as cursor:
-            cursor.itersize=200
+            cursor.itersize=batch_size
             cursor.execute(query,tuple(params))
             yield cursor
 
