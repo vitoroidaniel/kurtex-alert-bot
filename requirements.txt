@@ -14,3 +14,7 @@ reportlab==4.2.5
 
 flask-sock==0.7.0
 gunicorn>=22,<24
+
+# V2 rehearsal tooling only; SQLite remains the runtime database.
+psycopg[binary]>=3.2,<4
+psycopg-pool>=3.2,<4

@@ -21,3 +21,12 @@ Bounded case summaries, cursor pagination per lane and history, server search, d
 
 ## Acceptance targets
 Typical API read p95 <150 ms; case mutation p95 <300 ms; propagation p95 <500 ms; board load <1.5 s; search p95 <300 ms. Measure against 100k cases, 1M notes, 300k attachment records, 2M events, 50 concurrent agents in a separate test environment. No simulated users or edits in ordinary staging. Zero lost or duplicate acknowledged mutations.
+
+
+## Phase 2/3 implementation (rehearsal, not cutover)
+
+- SQLite schema v6 adds cursor indexes for history, active reports, notes and attachment categories without rerunning the v5 invoice conversion.
+- Install dependencies and create a verified SQLite backup using scripts.backup_sqlite. Use the read-only backup as the source, not the live database.
+- Configure KURTEX_REHEARSAL_DATABASE_URL privately. Run python -m scripts.postgres_rehearsal /path/to/verified.sqlite3 --schema kurtex_rehearsal_<unique_run>. The target schema must not exist. Every raw application table is copied in one transaction using COPY, checked by row count and order-independent SHA-256 fingerprints; mismatch rolls back. Unknown types, malformed legacy case structures and invalid identity fail closed. Raw copies preserve values and primary keys, not every runtime constraint/default/sequence/trigger; do not use as production tables.
+- Separate typed projections rebuild summaries, notes, files (including Telegram media metadata) and workspace history from all case JSON, with integer USD cents, Central report days, test/simulation classification, foreign keys and indexes. Original raw JSON and normalized SQLite tables are retained separately. Projection checks cover counts and total parsed cents (not a verified payment total). Reconcile child content and duplicate legacy IDs before cutover.
+- File bytes, other SQLite databases, external storage and non-SQLite JSON remain outside this rehearsal; inventory, migrate and verify them separately. Existing SQLite data is authoritative. No automatic startup migration, dual-write, or active PostgreSQL query routing is enabled. Implement transactional PostgreSQL repositories and differential tests before enabling any live reads/writes.

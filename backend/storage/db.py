@@ -422,7 +422,7 @@ def _migrate_bot_feedback_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE bot_feedback_messages ADD COLUMN local_file_key TEXT NOT NULL DEFAULT ''")
 
 
-_LIVE_BOARD_SCHEMA_VERSION = "5"
+_LIVE_BOARD_SCHEMA_VERSION = "6"
 
 
 def _migrate_proofs_to_invoices(conn: sqlite3.Connection) -> None:
@@ -644,8 +644,15 @@ def _migrate_live_board_schema(conn: sqlite3.Connection) -> None:
             "ON CONFLICT(key) DO UPDATE SET value='1'"
         )
     schema = conn.execute("SELECT value FROM meta WHERE key='live_board_schema_version'").fetchone()
-    if not schema or schema["value"] != _LIVE_BOARD_SCHEMA_VERSION:
+    if not schema or schema["value"] not in ("5", "6"):
         _migrate_proofs_to_invoices(conn)
+    # Additive V2 indexes. Do not repeat the v5 content migration.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cases_history_cursor ON cases(opened_at DESC, id DESC)")
+    conn.execute("""CREATE INDEX IF NOT EXISTS idx_cases_active_reported_cursor
+                    ON cases(COALESCE(reported_at, opened_at) DESC, id DESC)
+                    WHERE status='reported' AND (closed_at IS NULL OR closed_at='')""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_case_notes_cursor ON case_notes(case_id, created_at DESC, id DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_case_files_category_cursor ON case_attachments(case_id, category, created_at DESC, id DESC)")
     conn.execute(
         "INSERT INTO meta(key,value) VALUES('live_board_schema_version',?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
