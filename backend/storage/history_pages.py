@@ -20,7 +20,7 @@ def iter_done(data_dir):
     """Yield closed board cases from one SQLite read snapshot for exports."""
     with db.read_conn(data_dir) as conn:
         rows = conn.execute(
-            "SELECT data_json FROM cases WHERE " + DONE_WHERE + " ORDER BY opened_at DESC, id DESC"
+            "SELECT data_json FROM cases WHERE " + (PG_DONE_WHERE if db.postgres_enabled() else DONE_WHERE) + " ORDER BY opened_at DESC, id DESC"
         )
         for row in rows:
             yield json.loads(row["data_json"])
@@ -50,12 +50,66 @@ SORTS = {
     "status": "status ASC,id ASC",
 }
 
+PG_DONE_WHERE = """status='done'
+ AND COALESCE(data_json::jsonb->>'board_hidden','false') NOT IN ('true','1')
+ AND EXISTS (SELECT 1 FROM jsonb_array_elements(
+ CASE WHEN jsonb_typeof(data_json::jsonb->'workspace_history')='array'
+ THEN data_json::jsonb->'workspace_history' ELSE '[]'::jsonb END) h(value)
+ WHERE h.value->>'action'='close')"""
+
+
+def postgres_page(data_dir, *, where, params, limit, offset, boundary, skip_total, match, sort):
+    if where == DONE_WHERE:
+        where = PG_DONE_WHERE
+    clause=where
+    args=list(params)
+    if boundary:
+        clause+=" AND (opened_at,id)<(?,?)"
+        args.extend(boundary)
+    with db.read_conn(data_dir) as conn:
+        if match is None:
+            total=None if skip_total else conn.execute("SELECT count(*) FROM cases WHERE "+where,params).fetchone()[0]
+            rows=conn.execute("SELECT opened_at,id,data_json FROM cases WHERE "+clause+
+                " ORDER BY "+SORTS[sort]+" LIMIT ? OFFSET ?",(*args,limit+1,0 if boundary else offset)).fetchall()
+        else:
+            # Maintain existing Python filter semantics without loading all rows.
+            # Native typed SQL filters can replace this streaming scan incrementally.
+            total=None if skip_total else 0
+            rows=[]
+            skipped=0
+            scan_where=clause if skip_total else where
+            scan_args=args if skip_total else params
+            with conn.stream("SELECT opened_at,id,data_json FROM cases WHERE "+scan_where+" ORDER BY "+SORTS[sort],scan_args) as cursor:
+                for row in cursor:
+                    if not match(row["data_json"]):
+                        continue
+                    if total is not None:
+                        total+=1
+                    if boundary and (row["opened_at"],row["id"])>=boundary:
+                        continue
+                    if not boundary and skipped<offset:
+                        skipped+=1
+                        continue
+                    if len(rows)<limit+1:
+                        rows.append(row)
+                    if len(rows)>limit and skip_total:
+                        break
+        more=len(rows)>limit
+        rows=rows[:limit]
+        return {"records":[json.loads(r["data_json"]) for r in rows],"total":total,"has_more":more,
+                "next_cursor":encode_cursor(rows[-1]["opened_at"],rows[-1]["id"]) if more and rows and sort=="newest" else None,
+                "sort":sort}
+
+
 def page(data_dir, *, where, params=(), limit=100, offset=0, cursor="", skip_total=False, match=None, sort="newest"):
     if sort not in SORTS or (cursor and sort != "newest"):
         raise ValueError("Unsupported history sort or cursor.")
     limit=max(1,min(int(limit),500))
     offset=max(0,int(offset))
     boundary=decode_cursor(cursor) if cursor else None
+    if db.postgres_enabled():
+        return postgres_page(data_dir,where=where,params=params,limit=limit,offset=offset,boundary=boundary,
+                             skip_total=skip_total,match=match,sort=sort)
     with db.read_conn(data_dir) as conn:
         if match is not None:
             conn.create_function("v2_case_matches",1,match,deterministic=True)
