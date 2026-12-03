@@ -145,7 +145,7 @@ def cleanup(conn):
     ids.discard(protected)
     cases={cid for cid,payload in conn.execute("SELECT id,data_json FROM kurtex_core.cases") if fixture_case(cid,payload)}
     # The fleet index preserves the original scalar fixture marker.
-    knowledge={cid for cid,payload in conn.execute("SELECT case_id,payload FROM kurtex_knowledge.fleet_cases") if fixture_case(cid,payload)}
+    knowledge={cid for cid,payload in conn.execute("SELECT case_id,payload FROM kurtex_knowledge.fleet_cases") if fixture_case(cid,payload) and cid not in cases}
     confirmed=cases|knowledge
     result={"cases_pending_review":len(cases),"knowledge_removed":0,"lessons_removed":0,"lists_removed":0,"list_entries_removed":0,"chats_removed":0,"accounts_removed":0,"accounts_retained":0}
     # Core case records require full board/reference reconciliation; do not
@@ -177,7 +177,7 @@ def cleanup(conn):
                 cid=str(chat.get("id") or "")
                 if cid:
                     prefix="chat:"+uid+":"+cid+":"
-                    result["lessons_removed"]+=conn.execute("DELETE FROM kurtex_learning.lessons WHERE source_type='chat' AND left(source_key,length(%s))=%s",(prefix,prefix)).rowcount
+                    result["lessons_removed"]+=conn.execute("DELETE FROM kurtex_learning.lessons WHERE source_type='chat' AND left(source_key,length(%s::text))=%s",(prefix,prefix)).rowcount
             else:keep.append(chat)
         if not keep:
             conn.execute("DELETE FROM kurtex_ai_chats.users WHERE id=%s",(uid,))
