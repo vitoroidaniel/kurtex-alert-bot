@@ -723,10 +723,12 @@ def register_workspace_routes(server):
         if extension not in _ALLOWED_UPLOAD_EXTS:
             return None, (jsonify({"error": "Unsupported file type."}), 400)
         limit = (50 if extension in (".mp4", ".mov", ".webm") else 15) * 1024 * 1024
-        content = file_obj.stream.read(limit + 1)
-        if len(content) > limit:
+        from backend.storage.upload_stream import measure_upload, UploadTooLarge
+        try:
+            size = measure_upload(file_obj.stream, limit)
+        except UploadTooLarge:
             return None, (jsonify({"error": f"File exceeds {limit // (1024 * 1024)} MB."}), 413)
-        return (name, extension, content), None
+        return (name, extension, file_obj.stream, size), None
 
     @app.route("/api/workspace/cases/<case_id>/attachments", methods=["POST"])
     def api_workspace_attachment_upload(case_id):
@@ -736,7 +738,7 @@ def register_workspace_routes(server):
         parsed, upload_err = _read_validated_upload(request.files.get("file"))
         if upload_err:
             return upload_err
-        name, extension, content = parsed
+        name, extension, stream, size = parsed
         category = str(request.form.get("category") or "attachment").strip().lower()
         if category not in ("attachment", "proof"):
             return jsonify({"error": "Invalid document category."}), 400
@@ -749,12 +751,13 @@ def register_workspace_routes(server):
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / (attachment_id + extension)
         try:
-            path.write_bytes(content)
+            from backend.storage.upload_stream import save_upload
+            save_upload(stream, path, size)
             metadata = {
                 "id": attachment_id,
                 "blob_id": attachment_id,
                 "name": name,
-                "size": len(content),
+                "size": size,
                 "extension": extension,
                 "category": category,
                 "description": description,
@@ -865,13 +868,14 @@ def register_workspace_routes(server):
         parsed, upload_err = _read_validated_upload(request.files.get("file"))
         if upload_err:
             return upload_err
-        name, extension, content = parsed
+        name, extension, stream, size = parsed
         blob_id = uuid.uuid4().hex
         folder = _data_dir() / "workspace_uploads" / case_id
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / (blob_id + extension)
         try:
-            path.write_bytes(content)
+            from backend.storage.upload_stream import save_upload
+            save_upload(stream, path, size)
             updated = workspace_attachment_write(
                 actor,
                 case_id,
@@ -879,7 +883,7 @@ def register_workspace_routes(server):
                 version_meta={
                     "blob_id": blob_id,
                     "name": name,
-                    "size": len(content),
+                    "size": size,
                     "extension": extension,
                     "created_at": server._now_iso(),
                     "uploaded_by": actor.get("name", ""),
