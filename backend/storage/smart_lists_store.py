@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 import os
 import re
 import secrets
@@ -65,6 +66,11 @@ def _db_path() -> str:
 
 @contextmanager
 def _db():
+    from backend.storage import postgres_aux
+    if postgres_aux.enabled():
+        with postgres_aux.connect("kurtex_lists") as conn:
+            yield conn
+        return
     path = _db_path()
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=15)
@@ -191,8 +197,8 @@ def upsert_entry(list_id: str, values: object, user_id: str, entry_id: str | Non
         cleaned = _validate_values(json.loads(row["fields"]), values)
         if entry_id:
             conn.execute(
-                "UPDATE entries SET values_json=?,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND list_id=?",
-                (json.dumps(cleaned), str(user_id), entry_id, list_id),
+                "UPDATE entries SET values_json=?,updated_by=?,updated_at=? WHERE id=? AND list_id=?",
+                (json.dumps(cleaned), str(user_id), datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'), entry_id, list_id),
             )
             action = "update"
         else:
