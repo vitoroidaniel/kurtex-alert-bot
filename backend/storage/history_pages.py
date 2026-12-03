@@ -56,7 +56,7 @@ def page(data_dir, *, where, params=(), limit=100, offset=0, cursor="", skip_tot
             more=len(rows)>limit
             rows=rows[:limit]
             result={"records":[json.loads(r["data_json"]) for r in rows],"total":total,"has_more":more,
-                    "next_cursor":encode_cursor(rows[-1]["opened_at"],rows[-1]["id"]) if more and rows and sort=="newest" else None}
+                    "next_cursor":encode_cursor(rows[-1]["opened_at"],rows[-1]["id"]) if more and rows and sort=="newest" else None, "sort": sort}
             conn.execute("COMMIT")
             return result
         except BaseException:

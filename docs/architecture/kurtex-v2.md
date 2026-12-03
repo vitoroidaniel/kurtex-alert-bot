@@ -57,3 +57,6 @@ Optional history sort supports newest, oldest, unit, driver and status. Non-defa
 
 ### Indexed search rehearsal
 `python -m scripts.build_fts_rehearsal /path/to/verified-copy.sqlite3` creates a transactional FTS5 index and update triggers on an offline copy. The optional `search_mode=indexed&lite=1` endpoint uses word-token AND semantics and existing authorization and filters; it rejects missing indexes. Literal substring and smart search remain unchanged. No index is installed on live SQLite yet. Benchmark index build time and mutation overhead, and verify supported SQLite builds before enabling.
+
+### Phase 09/10 gates
+Use `scripts.v2_restore_verify` on a verified offline backup to restore to a new file, check SQLite integrity and foreign keys, and reconcile every table's row counts and order-independent fingerprints. Never overwrite the live file. Production cutover requires separate verified PostgreSQL and object-store recovery, authorization/concurrency/browser tests, write fencing, final reconciliation and a tested rollback. No production data migration or automatic restore is enabled by this change.
