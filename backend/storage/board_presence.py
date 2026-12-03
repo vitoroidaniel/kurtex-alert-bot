@@ -25,6 +25,8 @@ _ENSURED_DIRS: set[str] = set()
 
 
 def _ensure_table(conn, data_dir=None):
+    if getattr(conn, 'postgres', False):
+        return  # Provisioned by the PostgreSQL migration.
     key = str(db.get_data_dir(data_dir).resolve())
     if key in _ENSURED_DIRS:
         return
