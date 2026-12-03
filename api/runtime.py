@@ -143,6 +143,13 @@ def register_runtime(app, settings, *, readiness=postgres_ready):
         if user.get("role") != stored["role"]:
             session["user"] = {**user, "role": stored["role"]}
 
+    @app.before_request
+    def validate_json_envelope():
+        if request.method not in ("POST", "PUT", "PATCH", "DELETE") or not request.path.startswith("/api/"):
+            return None
+        if request.is_json and not isinstance(request.get_json(silent=True), dict):
+            return jsonify(error="Expected a valid JSON object", request_id=g.kurtex_request_id), 400
+
     @app.errorhandler(HTTPException)
     def http_error(error):
         if not request.path.startswith("/api/"):

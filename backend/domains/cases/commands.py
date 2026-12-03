@@ -6,6 +6,7 @@ from backend.core.app_time import parse_timestamp
 from backend.core.test_case_rules import TEST_LANE_STAGE
 from backend.core.test_case_rules import should_auto_move_to_test_lane
 from backend.storage import db
+from backend.database.repositories.case_writes import select_case_payload, remove_case_alert
 
 
 def register_commands(_storage_dir, _upsert_case_row, now_iso, _is_active_live_board_case, get_case, logger):
@@ -50,7 +51,7 @@ def register_commands(_storage_dir, _upsert_case_row, now_iso, _is_active_live_b
     ) -> Optional[dict]:
         """Atomically claim an unassigned case, or explicitly reassign it."""
         with db.write_tx(_storage_dir(), case_id=case_id) as conn:
-            row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
+            row = select_case_payload(conn, case_id)
             if not row:
                 logger.warning("assign_case: %s not found", case_id)
                 return None
@@ -84,7 +85,7 @@ def register_commands(_storage_dir, _upsert_case_row, now_iso, _is_active_live_b
 
     def report_case(case_id: str, notes: Optional[str] = "case reported") -> Optional[dict]:
         with db.write_tx(_storage_dir(), case_id=case_id) as conn:
-            row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
+            row = select_case_payload(conn, case_id)
             if not row:
                 return None
             case = json.loads(row["data_json"])
@@ -101,7 +102,7 @@ def register_commands(_storage_dir, _upsert_case_row, now_iso, _is_active_live_b
         saved_snapshot = None
         storage_dir = _storage_dir()
         with db.write_tx(storage_dir, case_id=case_id) as conn:
-            row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
+            row = select_case_payload(conn, case_id)
             if not row:
                 return None
             case = json.loads(row["data_json"])
@@ -146,7 +147,7 @@ def register_commands(_storage_dir, _upsert_case_row, now_iso, _is_active_live_b
         import uuid
 
         with db.write_tx(_storage_dir(), case_id=case_id) as conn:
-            row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
+            row = select_case_payload(conn, case_id)
             if not row:
                 return None
             case = json.loads(row["data_json"])
@@ -215,7 +216,7 @@ def register_commands(_storage_dir, _upsert_case_row, now_iso, _is_active_live_b
     ) -> Optional[dict]:
         """Close from Telegram and leave reported cases open for Live Board review."""
         with db.write_tx(_storage_dir(), case_id=case_id) as conn:
-            row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
+            row = select_case_payload(conn, case_id)
             if not row:
                 return None
             case = json.loads(row["data_json"])
@@ -259,7 +260,7 @@ def register_commands(_storage_dir, _upsert_case_row, now_iso, _is_active_live_b
                 actor_id=str(actor_id or ""),
                 actor_name=actor_name,
             )
-            conn.execute("DELETE FROM active_alerts WHERE alert_id=?", (case_id,))
+            remove_case_alert(conn, case_id)
             logger.info(
                 "Case %s closed; replaced part numbers: %s",
                 case_id,

@@ -237,3 +237,17 @@ def persist_case(
         ON CONFLICT(key) DO UPDATE SET value=(meta.value::bigint+1)::text""")
 
 
+
+
+def select_case_payload(conn, case_id):
+    """Read a case inside its existing write transaction."""
+    if getattr(conn, "postgres", False):
+        row = conn.raw.execute("SELECT data_json FROM cases WHERE id=%s", (case_id,)).fetchone()
+        return {"data_json": row[0]} if row else None
+    return conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
+
+
+def remove_case_alert(conn, case_id):
+    if getattr(conn, "postgres", False):
+        return conn.raw.execute("DELETE FROM active_alerts WHERE alert_id=%s", (case_id,))
+    return conn.execute("DELETE FROM active_alerts WHERE alert_id=?", (case_id,))

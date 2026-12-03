@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from backend.storage import db
+from backend.database.transactions import repository_cursor
 
 
 def register_alerts(_storage_dir, now_iso):
@@ -19,10 +20,10 @@ def register_alerts(_storage_dir, now_iso):
         rec = _serialize_alert_record(record)
         tb = rec.get("taken_by")
         tb_id = int(tb[0]) if isinstance(tb, (list, tuple)) and tb else None
-        with db.write_tx(_storage_dir()) as conn:
+        with repository_cursor(db, _storage_dir(), write=True) as conn:
             conn.execute(
                 """INSERT INTO active_alerts(alert_id, created_at, taken_by_id, data_json, updated_at)
-                   VALUES(?,?,?,?,?)
+                   VALUES(%s,%s,%s,%s,%s)
                    ON CONFLICT(alert_id) DO UPDATE SET
                        created_at=excluded.created_at,
                        taken_by_id=excluded.taken_by_id,
@@ -39,13 +40,13 @@ def register_alerts(_storage_dir, now_iso):
 
 
     def delete_active_alert(alert_id: str) -> None:
-        with db.write_tx(_storage_dir()) as conn:
-            conn.execute("DELETE FROM active_alerts WHERE alert_id=?", (str(alert_id),))
+        with repository_cursor(db, _storage_dir(), write=True) as conn:
+            conn.execute("DELETE FROM active_alerts WHERE alert_id=%s", (str(alert_id),))
 
 
     def save_active_alerts(alerts: dict) -> None:
         now = now_iso()
-        with db.write_tx(_storage_dir()) as conn:
+        with repository_cursor(db, _storage_dir(), write=True) as conn:
             conn.execute("DELETE FROM active_alerts")
             for aid, record in alerts.items():
                 rec = _serialize_alert_record(record)
@@ -53,7 +54,7 @@ def register_alerts(_storage_dir, now_iso):
                 tb_id = int(tb[0]) if isinstance(tb, (list, tuple)) and tb else None
                 conn.execute(
                     """INSERT INTO active_alerts(alert_id, created_at, taken_by_id, data_json, updated_at)
-                       VALUES(?,?,?,?,?)""",
+                       VALUES(%s,%s,%s,%s,%s)""",
                     (
                         str(aid),
                         str(rec.get("created_at") or ""),
@@ -66,7 +67,7 @@ def register_alerts(_storage_dir, now_iso):
 
     def load_active_alerts() -> dict:
         """Load persisted open/non-done alerts in one indexed JOIN (zero O(K*N) loops)."""
-        with db.read_conn(_storage_dir()) as conn:
+        with repository_cursor(db, _storage_dir()) as conn:
             rows = conn.execute(
                 """SELECT a.alert_id, a.data_json
                    FROM active_alerts a
@@ -77,7 +78,7 @@ def register_alerts(_storage_dir, now_iso):
 
 
     def prune_done_active_alerts() -> int:
-        with db.write_tx(_storage_dir()) as conn:
+        with repository_cursor(db, _storage_dir(), write=True) as conn:
             cur = conn.execute(
                 "DELETE FROM active_alerts WHERE alert_id IN (SELECT id FROM cases WHERE status='done')"
             )

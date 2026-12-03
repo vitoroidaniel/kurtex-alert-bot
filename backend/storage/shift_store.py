@@ -1,4 +1,4 @@
-"""SQLite-backed shift configuration and per-user shift assignments."""
+"""Transactional shift configuration and per-user shift assignments."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from typing import Optional
 
 from backend.core.app_time import utc_now
 from backend.storage import db, user_store
+from backend.database.transactions import repository_cursor, increment_version
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +60,7 @@ def _invalidate() -> None:
 def list_shifts() -> list[dict]:
     sdir = db.get_data_dir()
     cache_key = str(sdir.resolve())
-    with db.read_conn(sdir) as conn:
+    with repository_cursor(db, sdir) as conn:
         ver_row = conn.execute("SELECT value FROM meta WHERE key='shifts_version'").fetchone()
         ver = int(ver_row["value"]) if ver_row else 0
         with _CACHE_LOCK:
@@ -68,7 +69,7 @@ def list_shifts() -> list[dict]:
                 return [dict(s, days=list(s["days"]), user_ids=list(s["user_ids"])) for s in cached[1]]
         shift_rows = conn.execute(
             "SELECT id, name, start_time, end_time, days_json, timezone, enabled, created_at, updated_at "
-            "FROM shifts ORDER BY start_time ASC, name COLLATE NOCASE ASC"
+            "FROM shifts ORDER BY start_time ASC, lower(name) ASC"
         ).fetchall()
         assign_rows = conn.execute("SELECT user_id, shift_id FROM user_shifts").fetchall()
         by_shift: dict[str, list[int]] = {}
@@ -139,18 +140,18 @@ def create_shift(
     shift_id = str(uuid.uuid4())[:12]
     now = utc_now().isoformat()
 
-    with db.write_tx() as conn:
+    with repository_cursor(db, None, write=True) as conn:
         conn.execute(
             """INSERT INTO shifts(id, name, start_time, end_time, days_json, timezone, enabled, created_at, updated_at)
-               VALUES(?,?,?,?,?,?,?,?,?)""",
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (shift_id, clean_name, s_time, e_time, json.dumps(clean_days), clean_tz, 1 if enabled else 0, now, now),
         )
         for uid in assigned:
             conn.execute(
-                "INSERT OR IGNORE INTO user_shifts(user_id, shift_id) VALUES(?,?)",
+                "INSERT INTO user_shifts(user_id, shift_id) VALUES(%s,%s) ON CONFLICT(user_id,shift_id) DO NOTHING",
                 (uid, shift_id),
             )
-        db.bump_version(conn, "shifts_version")
+        increment_version(conn, "shifts_version")
     _invalidate()
     return get_shift(shift_id)  # type: ignore[return-value]
 
@@ -181,31 +182,31 @@ def update_shift(
     clean_enabled = existing["enabled"] if enabled is None else bool(enabled)
     now = utc_now().isoformat()
 
-    with db.write_tx() as conn:
+    with repository_cursor(db, None, write=True) as conn:
         conn.execute(
-            """UPDATE shifts SET name=?, start_time=?, end_time=?, days_json=?, timezone=?, enabled=?, updated_at=?
-               WHERE id=?""",
+            """UPDATE shifts SET name=%s, start_time=%s, end_time=%s, days_json=%s, timezone=%s, enabled=%s, updated_at=%s
+               WHERE id=%s""",
             (clean_name, s_time, e_time, json.dumps(clean_days), clean_tz, 1 if clean_enabled else 0, now, shift_id),
         )
         if user_ids is not None:
             assigned = _filter_valid_user_ids(user_ids)
-            conn.execute("DELETE FROM user_shifts WHERE shift_id=?", (shift_id,))
+            conn.execute("DELETE FROM user_shifts WHERE shift_id=%s", (shift_id,))
             for uid in assigned:
                 conn.execute(
-                    "INSERT OR IGNORE INTO user_shifts(user_id, shift_id) VALUES(?,?)",
+                    "INSERT INTO user_shifts(user_id, shift_id) VALUES(%s,%s) ON CONFLICT(user_id,shift_id) DO NOTHING",
                     (uid, shift_id),
                 )
-        db.bump_version(conn, "shifts_version")
+        increment_version(conn, "shifts_version")
     _invalidate()
     return get_shift(shift_id)  # type: ignore[return-value]
 
 
 def delete_shift(shift_id: str) -> bool:
-    with db.write_tx() as conn:
-        cur = conn.execute("DELETE FROM shifts WHERE id=?", (shift_id,))
+    with repository_cursor(db, None, write=True) as conn:
+        cur = conn.execute("DELETE FROM shifts WHERE id=%s", (shift_id,))
         if cur.rowcount == 0:
             return False
-        db.bump_version(conn, "shifts_version")
+        increment_version(conn, "shifts_version")
     _invalidate()
     return True
 
@@ -221,14 +222,14 @@ def set_user_shifts(user_id: int, shift_ids: list[str]) -> list[str]:
             raise ValueError(f"Unknown shift: {sid_str}")
         if sid_str not in cleaned:
             cleaned.append(sid_str)
-    with db.write_tx() as conn:
-        conn.execute("DELETE FROM user_shifts WHERE user_id=?", (int(user_id),))
+    with repository_cursor(db, None, write=True) as conn:
+        conn.execute("DELETE FROM user_shifts WHERE user_id=%s", (int(user_id),))
         for sid in cleaned:
             conn.execute(
-                "INSERT OR IGNORE INTO user_shifts(user_id, shift_id) VALUES(?,?)",
+                "INSERT INTO user_shifts(user_id, shift_id) VALUES(%s,%s) ON CONFLICT(user_id,shift_id) DO NOTHING",
                 (int(user_id), sid),
             )
-        db.bump_version(conn, "shifts_version")
+        increment_version(conn, "shifts_version")
     _invalidate()
     return cleaned
 

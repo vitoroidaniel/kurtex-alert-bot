@@ -21,6 +21,7 @@ from backend.core.app_time import (
 )
 from backend.core.test_case_rules import TEST_LANE_STAGE, should_auto_move_to_test_lane
 from backend.storage import db
+from backend.database.repositories.case_writes import select_case_payload
 from backend.database.repositories.cases import CaseReadRepository
 
 logger = logging.getLogger(__name__)
@@ -202,7 +203,7 @@ def workspace_revision(case: dict) -> str:
 
 def mark_missed(case_id: str) -> None:
     with db.write_tx(_storage_dir(), case_id=case_id) as conn:
-        row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
+        row = select_case_payload(conn, case_id)
         if not row:
             return
         case = json.loads(row["data_json"])
@@ -214,7 +215,7 @@ def mark_missed(case_id: str) -> None:
 
 def set_report_msg_id(case_id: str, msg_id: int) -> None:
     with db.write_tx(_storage_dir(), case_id=case_id) as conn:
-        row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
+        row = select_case_payload(conn, case_id)
         if not row:
             return
         case = json.loads(row["data_json"])

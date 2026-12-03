@@ -6,6 +6,7 @@ from backend.core.app_time import utc_now
 from backend.core.test_case_rules import TEST_LANE_STAGE
 from backend.core.test_case_rules import should_auto_move_to_test_lane
 from backend.storage import db
+from backend.database.repositories.case_writes import select_case_payload, remove_case_alert
 
 
 def register_workspace(_storage_dir, _upsert_case_row, now_iso, _close_record, is_maintenance_report, workspace_revision, get_case):
@@ -24,7 +25,10 @@ def register_workspace(_storage_dir, _upsert_case_row, now_iso, _close_record, i
         storage_dir = _storage_dir()
         should_review = False
         written_case = None
-        with db.write_tx(storage_dir) as conn:
+        # Creation, idempotency receipts and mentions can touch several domains.
+        # Keep the stronger barrier for those; other edits lock only their case.
+        scoped_id = case_id if case_id is not None and not payload.get("operation_id") and payload.get("action") != "note" else None
+        with db.write_tx(storage_dir, case_id=scoped_id) as conn:
             now = now_iso()
             if case_id is None:
                 existing_row = conn.execute(
@@ -92,7 +96,7 @@ def register_workspace(_storage_dir, _upsert_case_row, now_iso, _close_record, i
                 else:
                     should_review = True
             else:
-                row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
+                row = select_case_payload(conn, case_id)
                 if not row:
                     raise LookupError("Case not found.")
                 case = json.loads(row["data_json"])
@@ -148,7 +152,7 @@ def register_workspace(_storage_dir, _upsert_case_row, now_iso, _close_record, i
                 if payload["action"] == "close":
                     _close_record(case)
                     case.update({"closed_by_id": actor["id"], "closed_by_name": actor["name"]})
-                    conn.execute("DELETE FROM active_alerts WHERE alert_id=?", (case_id,))
+                    remove_case_alert(conn, case_id)
                 elif action == "reopen":
                     prev_closed_by = str(case.get("closed_by_name") or "").strip()
                     case.update({

@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 from backend.storage import db
+from backend.database.repositories.case_writes import select_case_payload
 
 
 def register_attachments(_storage_dir, _upsert_case_row, now_iso, is_maintenance_report, get_case):
@@ -37,7 +38,7 @@ def register_attachments(_storage_dir, _upsert_case_row, now_iso, is_maintenance
         version_meta=None,
     ):
         with db.write_tx(_storage_dir(), case_id=case_id) as conn:
-            row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
+            row = select_case_payload(conn, case_id)
             case = json.loads(row["data_json"]) if row else None
             if not case or not is_maintenance_report(case):
                 raise LookupError("Case not found.")
@@ -190,7 +191,7 @@ def register_attachments(_storage_dir, _upsert_case_row, now_iso, is_maintenance
 
     def workspace_telegram_media_remove(actor, case_id: str, index: int):
         with db.write_tx(_storage_dir(), case_id=case_id) as conn:
-            row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
+            row = select_case_payload(conn, case_id)
             case = json.loads(row["data_json"]) if row else None
             if not case or not is_maintenance_report(case):
                 raise LookupError("Case not found.")

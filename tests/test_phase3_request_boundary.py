@@ -29,3 +29,11 @@ class RequestBoundaryTests(TestCase):
             self.assertEqual(response.status_code, 503)
             self.assertNotIn("private failure", response.get_data(as_text=True))
             self.assertTrue(response.json["request_id"])
+
+    def test_invalid_json_envelopes_are_rejected(self):
+        self.app.add_url_rule("/api/test-json", endpoint="test_json", view_func=lambda: jsonify(ok=True), methods=["POST"])
+        with patch("backend.storage.user_store.get_user", return_value={"role":"agent"}):
+            for raw in ("null", "[]", "123", '"text"', "{broken"):
+                response = self.client.post("/api/test-json", data=raw, content_type="application/json")
+                self.assertEqual(response.status_code, 400, raw)
+            self.assertEqual(self.client.post("/api/test-json", json={"ok":True}).status_code, 200)

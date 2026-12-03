@@ -39,3 +39,13 @@ def repository_cursor(db, data_dir, *, write=False, scope=None):
         return
     with (db.write_tx(data_dir) if write else db.read_conn(data_dir)) as conn:
         yield _LegacyCursor(conn)
+
+
+def increment_version(cursor, key):
+    """Atomic version increment within the caller's native SQL transaction."""
+    row = cursor.execute(
+        """INSERT INTO meta(key,value) VALUES (%s,'1')
+           ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(meta.value AS BIGINT)+1 AS TEXT)
+           RETURNING value""", (key,),
+    ).fetchone()
+    return int(row["value"])
