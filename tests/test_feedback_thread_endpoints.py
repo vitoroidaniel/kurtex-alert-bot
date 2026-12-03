@@ -42,7 +42,18 @@ class IssueCenterAPITests(unittest.TestCase):
         self.assertIn('app.add_handler(get_alert_broadcast_conversation())',bot)
         self.assertIn('app.add_handler(get_report_conversation())',bot)
         self.assertIn('def get_alert_broadcast_conversation()',handler)
-        self.assertIn('get_user(user.id)',handler)
+        # The lookup now runs off the Telegram event loop. Verify the real call,
+        # rather than requiring an obsolete synchronous source-code spelling.
+        calls = [node for node in ast.walk(ast.parse(handler)) if isinstance(node, ast.Call)]
+        self.assertTrue(any(
+            isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id == "asyncio" and call.func.attr == "to_thread"
+            and len(call.args) >= 2
+            and isinstance(call.args[0], ast.Name) and call.args[0].id == "get_user"
+            and ast.unparse(call.args[1]) == "user.id"
+            for call in calls
+        ))
 
 
 if __name__=='__main__':
