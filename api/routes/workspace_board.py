@@ -1424,9 +1424,9 @@ def register_workspace_routes(server):
         actor, error = _workspace_actor_read()
         if error:
             return error
-        # The financial dashboard is explicitly manager-only; never trust UI visibility.
-        if actor.get("role") != "super_admin":
-            return jsonify({"error": "Repair spending is restricted to managers."}), 403
+        # Use the same management role policy as global workspace history.
+        if not _can_view_live_activity(actor):
+            return jsonify({"error": "Repair spending is restricted to managers and developers."}), 403
         from backend.core.repair_spend import build_repair_spend, period_bounds
         try:
             period = request.args.get("period", "month")
