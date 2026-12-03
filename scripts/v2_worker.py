@@ -2,6 +2,7 @@
 import os
 from redis import Redis
 from rq import Queue, Worker
+from rq.serializers import JSONSerializer
 
 QUEUE="kurtex-v2-staging-files"
 
@@ -17,7 +18,7 @@ def enqueue_verification(key,size):
     validate_key(key)
     if type(size) is not int or size<0:
         raise ValueError("Invalid object size")
-    queue=Queue(QUEUE,connection=connection())
+    queue=Queue(QUEUE,connection=connection(),serializer=JSONSerializer)
     return queue.enqueue(verify_rehearsal_object,key,size,
                          job_timeout=180,ttl=3600,result_ttl=300,failure_ttl=3600).id
 
@@ -25,4 +26,4 @@ if __name__=="__main__":
     from backend.storage.object_rehearsal import configuration
     configuration()
     redis=connection()
-    Worker([Queue(QUEUE,connection=redis)],connection=redis).work()
+    Worker([Queue(QUEUE,connection=redis,serializer=JSONSerializer)],connection=redis,serializer=JSONSerializer).work()
