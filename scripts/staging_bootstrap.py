@@ -59,12 +59,27 @@ def main():
     if os.getenv("KURTEX_CORE_STORAGE") == "postgres":
         if os.getenv("KURTEX_AUX_STORAGE") != "postgres" or not os.getenv("KURTEX_RUNTIME_DATABASE_URL") or not os.getenv("KURTEX_PARTS_DATABASE_URL"):
             raise RuntimeError("PostgreSQL-only runtime requires all database stores configured")
+        if os.getenv("KURTEX_PHASE2_RECOVERY_CLEANUP") == "1":
+            try:
+                import json
+                from scripts.phase2_recovery_cleanup import run
+                print("PHASE2_RECOVERY_CLEANUP " + json.dumps(run()), flush=True)
+            except Exception as exc:
+                # Transaction rolled back; do not block normal staging service.
+                print("PHASE2_RECOVERY_CLEANUP_FAILED " + type(exc).__name__, flush=True)
         import sys
         def reject_sqlite(event, args):
             if event == "sqlite3.connect":
                 raise RuntimeError("SQLite runtime connections are disabled after PostgreSQL cutover")
         sys.addaudithook(reject_sqlite)
         print("PostgreSQL-only runtime guard enabled", flush=True)
+    if os.getenv("KURTEX_PHASE2_API_SMOKE") == "1":
+        try:
+            import json
+            from scripts.phase2_api_smoke import run
+            print("PHASE2_API_SMOKE " + json.dumps(run()), flush=True)
+        except Exception as exc:
+            print("PHASE2_API_SMOKE_FAILED " + type(exc).__name__, flush=True)
     runpy.run_module("bot", run_name="__main__")
 
 if __name__ == "__main__":
