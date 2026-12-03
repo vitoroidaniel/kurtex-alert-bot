@@ -3,6 +3,9 @@ on:
   push:
     branches: [production-hardening]
   pull_request:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -23,6 +26,11 @@ jobs:
     env:
       KURTEX_TEST_POSTGRES_URL: postgresql://kurtex_test:local_ci_only@localhost:5432/kurtex_test
     steps:
+      - name: Prepare isolated test storage
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/kurtex-pg-test-data"
+          printf 'DATA_DIR=%s\n' "$RUNNER_TEMP/kurtex-pg-test-data" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
