@@ -1,5 +1,8 @@
 """Phase 2 candidate repositories; not connected to the live application."""
 import json
+import hashlib
+import secrets
+import time
 from psycopg.types.json import Jsonb
 
 DDL = (
@@ -145,3 +148,90 @@ class DomainRepository:
         rows = rows[:limit]
         return {"items":[dict(zip(("id","values","updated_by","updated_at"),row)) for row in rows],
                 "next_cursor":[rows[-1][3],rows[-1][0]] if more else None}
+
+    @staticmethod
+    def _digest(token):
+        return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+    def issue_code(self, uid, *, now=None):
+        """Serialize code issuance per account; only the digest is persisted."""
+        now = int(time.time()) if now is None else int(now)
+        alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        with self.repo.transaction() as c:
+            c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                      ("web-code:" + str(uid),))
+            c.execute("DELETE FROM web_codes WHERE expires<%s OR uid=%s",(now,uid))
+            for _ in range(8):
+                token = "".join(secrets.choice(alphabet) for _ in range(10))
+                row = c.execute("""INSERT INTO web_codes(digest,uid,expires)
+                    VALUES (%s,%s,%s) ON CONFLICT(digest) DO NOTHING RETURNING uid""",
+                    (self._digest(token),uid,now+300)).fetchone()
+                if row:
+                    return token
+            raise RuntimeError("Code issuance failed")
+
+    def consume_code(self, code, expected_uid=None, *, now=None):
+        if not isinstance(code,str) or len(code)>64:
+            return None
+        code = code.strip()
+        if len(code)!=32:
+            code = code.replace("-","").replace(" ","").upper()
+            if len(code)!=10 or any(c not in "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" for c in code):
+                return None
+        now = int(time.time()) if now is None else int(now)
+        # The legacy 32-character path uses UTF-8, including non-ASCII.
+        return self.consume_code_digest(hashlib.sha256(code.encode()).hexdigest(),now,expected_uid)
+
+    @staticmethod
+    def _valid_grant(token):
+        return isinstance(token,str) and len(token)==43 and token.isascii() and all(
+            ch.isalnum() or ch in "-_" for ch in token)
+
+    def issue_grant(self, uid, *, now=None):
+        now = int(time.time()) if now is None else int(now)
+        token = secrets.token_urlsafe(32)
+        with self.repo.transaction() as c:
+            c.execute("DELETE FROM remember_grants WHERE expires<=%s",(now,))
+            c.execute("INSERT INTO remember_grants(digest,uid,expires) VALUES (%s,%s,%s)",
+                      (self._digest(token),uid,now+30*24*60*60))
+        return token
+
+    def active_grant(self, uid, token, *, now=None):
+        if not self._valid_grant(token):
+            return False
+        now = int(time.time()) if now is None else int(now)
+        with self.repo.transaction() as c:
+            return c.execute("SELECT 1 FROM remember_grants WHERE digest=%s AND uid=%s AND expires>%s",
+                             (self._digest(token),uid,now)).fetchone() is not None
+
+    def consume_grant(self, uid, token, *, now=None):
+        if not self._valid_grant(token):
+            return False
+        now = int(time.time()) if now is None else int(now)
+        return self.consume_grant_digest(self._digest(token),uid,now)
+
+    def revoke_grant(self, uid, token):
+        if self._valid_grant(token):
+            with self.repo.transaction() as c:
+                c.execute("DELETE FROM remember_grants WHERE digest=%s AND uid=%s",
+                          (self._digest(token),uid))
+
+    def track_code_message(self, chat_id, message_id, *, now=None):
+        now = int(time.time()) if now is None else int(now)
+        with self.repo.transaction() as c:
+            c.execute("""INSERT INTO web_code_messages(chat_id,message_id,expires)
+                VALUES (%s,%s,%s) ON CONFLICT(chat_id,message_id)
+                DO UPDATE SET expires=excluded.expires""",(chat_id,message_id,now+300))
+
+    def due_code_messages(self, *, now=None):
+        now = int(time.time()) if now is None else int(now)
+        with self.repo.transaction() as c:
+            c.execute("DELETE FROM web_codes WHERE expires<%s",(now,))
+            c.execute("DELETE FROM web_code_messages WHERE expires<%s",(now-47*3600,))
+            return c.execute("""SELECT chat_id,message_id FROM web_code_messages
+                WHERE expires<=%s ORDER BY expires,chat_id,message_id LIMIT 100""",(now,)).fetchall()
+
+    def forget_code_message(self, chat_id, message_id):
+        with self.repo.transaction() as c:
+            c.execute("DELETE FROM web_code_messages WHERE chat_id=%s AND message_id=%s",
+                      (chat_id,message_id))
