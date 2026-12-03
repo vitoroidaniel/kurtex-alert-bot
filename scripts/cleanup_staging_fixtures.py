@@ -76,9 +76,9 @@ def clean(conn):
             board["watchlist_ids"]=[cid for cid in board["watchlist_ids"] if cid not in cases]
         if before!=json.dumps(data,sort_keys=True):
             conn.execute("UPDATE preferences SET data_json=? WHERE user_id=?",(json.dumps(data),uid))
-    for key,payload in conn.execute("SELECT key,data_json FROM kv_state WHERE key IN ('workspace_card_order','workspace_deleted_records')").fetchall():
+    for key,payload in conn.execute("SELECT key,data_json FROM kv_state WHERE key IN ('workspace_card_order','workspace_manual_order_v1','workspace_deleted_records')").fetchall():
         data=json.loads(payload)
-        if key=="workspace_card_order" and isinstance(data,dict):
+        if key in ("workspace_card_order","workspace_manual_order_v1") and isinstance(data,dict):
             data={k:[cid for cid in ids if cid not in cases] if isinstance(ids,list) else ids for k,ids in data.items()}
         elif key=="workspace_deleted_records" and isinstance(data,list):
             data=[item for item in data if not isinstance(item,dict) or item.get("case_id") not in cases]
