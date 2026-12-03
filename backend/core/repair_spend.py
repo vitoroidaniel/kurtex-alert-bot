@@ -95,8 +95,9 @@ def build_repair_spend(cases, start, end, period, equipment="all"):
     for case in cases:
         if not isinstance(case, dict):
             continue
-        if (case.get("is_test") or case.get("is_testing") or
-                str(case.get("board_stage") or "").lower() == "test" or is_auto_test_report(case)):
+        if (case.get("is_test") or case.get("is_testing") or case.get("synthetic_dataset")
+                or str(case.get("id") or "").startswith(("stg-load-v1-", "stg-capacity-v2-"))
+                or str(case.get("board_stage") or "").lower() == "test" or is_auto_test_report(case)):
             continue
         status = str(case.get("status") or "").lower()
         if status in ("missed", "deleted", "cancelled", "canceled"):

@@ -50,3 +50,13 @@ class RepairSpendTests(unittest.TestCase):
         self.assertEqual(result["summary"]["total_cents"], 10000)
         self.assertEqual(result["comparison"]["total_cents"], 5000)
         self.assertEqual(result["comparison"]["end"], "2026-11-03")
+
+    def test_synthetic_cases_excluded_from_both_periods(self):
+        def row(id, day, **extra):
+            return {"id": id, "status": "reported", "unit_number": "12", "issue_text": "Air leak",
+                    "vehicle_type": "truck", "reported_at": day + "T12:00:00Z", "amount": "100", **extra}
+        rows = [row("real", "2026-12-02"), row("stg-capacity-v2-1", "2026-12-02"),
+                row("stg-load-v1-1", "2026-11-02"), row("fixture", "2026-12-02", synthetic_dataset="staging-capacity-v2")]
+        result = build_repair_spend(rows, *period_bounds("month", "2026-12-03"), "month")
+        self.assertEqual(result["summary"]["total_cents"], 10000)
+        self.assertEqual(result["comparison"]["total_cents"], 0)
