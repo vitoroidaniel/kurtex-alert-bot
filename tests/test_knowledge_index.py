@@ -26,3 +26,8 @@ class KnowledgeIndexTests(unittest.TestCase):
     def test_conflict_review(self):
         items=[{"id":"a","title":"brake chamber pressure","content":"Never adjust"},{"id":"b","title":"brake chamber pressure","content":"Adjust"}]
         self.assertEqual(possible_conflicts(items)[0]["kind"],"possible_conflict")
+    def test_semantic_without_keyword_overlap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            idx=KnowledgeIndex(Path(tmp)/"index.sqlite",embed=lambda texts:[[1.0,0.0] for _ in texts])
+            items=[{"id":"a","title":"Cooling","content":"Refrigeration compressor"}]
+            self.assertEqual(idx.search("temperature control",items)[0]["id"],"a")

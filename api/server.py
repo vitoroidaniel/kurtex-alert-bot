@@ -1638,6 +1638,8 @@ def _write_ai_knowledge(items):
     AI_KNOWLEDGE_FILE.parent.mkdir(parents=True,exist_ok=True)
     tmp=AI_KNOWLEDGE_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(items,ensure_ascii=False,indent=2),encoding="utf-8"); tmp.replace(AI_KNOWLEDGE_FILE)
+    try: knowledge_index.sync(items)
+    except Exception: logger.exception("Knowledge index sync failed; will retry on retrieval")
 
 def _ai_chat_history_matches(query,limit=6):
     """Retrieve relevant prior maintenance conversations across users as untrusted experience.
@@ -1684,7 +1686,19 @@ def api_ai_knowledge_analytics():
     if not _ai_is_trainer():return jsonify(error="forbidden"),403
     items=_read_ai_knowledge()
     knowledge_index.sync(items)
-    return jsonify(**knowledge_index.stats(),review_flags=possible_conflicts(items))
+    return jsonify(**knowledge_index.stats(),review_flags=possible_conflicts(items),vision_enabled=os.getenv("KURTEX_KNOWLEDGE_VISION","0")=="1")
+
+@app.route("/api/ai/knowledge/reindex",methods=["POST"])
+def api_ai_knowledge_reindex():
+    if not session.get("user"):return jsonify(error="unauthorized"),401
+    if not _ai_is_trainer():return jsonify(error="forbidden"),403
+    try:
+        knowledge_index.sync(_read_ai_knowledge())
+        processed=knowledge_index.enrich(32)
+        return jsonify(**knowledge_index.stats(),processed=processed)
+    except Exception:
+        logger.exception("Knowledge embedding batch failed")
+        return jsonify(error="Embedding provider unavailable"),503
 
 @app.route("/api/ai/knowledge",methods=["GET","POST"])
 def api_ai_knowledge():
@@ -1772,20 +1786,23 @@ def api_ai_knowledge_upload():
 def api_ai_knowledge_delete(item_id):
     if not session.get("user"):return jsonify({"error":"unauthorized"}),401
     if not _ai_is_trainer():return jsonify({"error":"forbidden"}),403
-    items=_read_ai_knowledge(); item=next((x for x in items if str(x.get("id"))==item_id),None)
-    if not item:return jsonify({"error":"Not found"}),404
-    if request.method=="PUT":
-        data=request.get_json(silent=True) or {}
-        content=str(data.get("content") if "content" in data else item.get("content") or "").strip()[:120000]
-        if not content:return jsonify({"error":"Knowledge content is required"}),400
-        item["title"]=str(data.get("title") if "title" in data else item.get("title") or "Maintenance knowledge").strip()[:120]
-        item["content"]=content
-        if "tags" in data:item["tags"]=[str(x).strip()[:50] for x in (data.get("tags") or []) if str(x).strip()][:12]
-        if "tag_colors" in data:item["tag_colors"]={str(k)[:50]:str(v) for k,v in (data.get("tag_colors") or {}).items() if str(v) in {"red","orange","yellow","green","blue","purple","teal","gray"}}
-        item["updated_at"]=_now_iso()
-        _write_ai_knowledge(items);return jsonify(item)
-    new=[x for x in items if str(x.get("id"))!=item_id]
-    _write_ai_knowledge(new); return jsonify({"ok":True})
+    with knowledge_write_lock:
+        items=_read_ai_knowledge(); item=next((x for x in items if str(x.get("id"))==item_id),None)
+        if not item:return jsonify({"error":"Not found"}),404
+        if request.method=="PUT":
+            data=request.get_json(silent=True) or {}
+            content=str(data.get("content") if "content" in data else item.get("content") or "").strip()[:120000]
+            if not content:return jsonify({"error":"Knowledge content is required"}),400
+            if any(str(x.get("id"))!=item_id and fingerprint(x.get("content",""))==fingerprint(content) for x in items):return jsonify(error="Duplicate knowledge content"),409
+            item["title"]=str(data.get("title") if "title" in data else item.get("title") or "Maintenance knowledge").strip()[:120]
+            item["content"]=content
+            if "tags" in data:item["tags"]=[str(x).strip()[:50] for x in (data.get("tags") or []) if str(x).strip()][:12]
+            if "tag_colors" in data:item["tag_colors"]={str(k)[:50]:str(v) for k,v in (data.get("tag_colors") or {}).items() if str(v) in {"red","orange","yellow","green","blue","purple","teal","gray"}}
+            item["updated_at"]=_now_iso()
+            _write_ai_knowledge(items);return jsonify(item)
+        new=[x for x in items if str(x.get("id"))!=item_id]
+        _write_ai_knowledge(new); return jsonify({"ok":True})
+
 
 def _extract_ai_chat_file(f):
     name=Path(f.filename or "attachment").name
@@ -2137,8 +2154,10 @@ def _format_ai_context_block(ctx_compact):
     if ctx_compact.get("reviewed_lessons"):
         lines = [f"- [L{i+1}] {x}" for i,x in enumerate(ctx_compact["reviewed_lessons"][:3])]
         sections.append("### Reviewed Lessons\n" + "\n".join(lines))
-    rendered = "\n\n".join(sections)
-    return rendered[:5400]
+    # Reserve space for knowledge citations even when the fleet context is long.
+    priority=[x for x in sections if x.startswith(("### Approved Maintenance Knowledge","### Reviewed Lessons"))]
+    rest=[x for x in sections if x not in priority]
+    return "\n\n".join(priority+rest)[:9000]
 
 
 def _build_ai_system_prompt(task, has_images, has_video, has_history, has_parts, has_web, response_contract):
@@ -2179,16 +2198,21 @@ def _ai_max_tokens_for(task):
 
 def _finalize_ai_chat(chat, history, chats, message, answer, active_ids, request_id, response_contract, retrieval_query, ctx, research, image_urls, active_media, wants_similar_cases, visual_description_only, started):
     answer_id=uuid.uuid4().hex
+    knowledge_refs=[]
+    for i,k in enumerate(((ctx.get("chat_selected_knowledge") or [])+(ctx.get("approved_maintenance_knowledge") or []))[:5],1):
+        if re.search(r"\[K"+str(i)+r"\]",answer):knowledge_refs.append({"citation":"K"+str(i),"id":k.get("id"),"title":k.get("title"),"section":k.get("chunk")})
+    for i,k in enumerate((ctx.get("reviewed_lessons") or [])[:3],1):
+        if re.search(r"\[L"+str(i)+r"\]",answer):knowledge_refs.append({"citation":"L"+str(i),"id":k.get("id"),"title":k.get("title"),"type":"reviewed_lesson"})
     similar_cases=_ai_similar_case_cards(retrieval_query,5) if wants_similar_cases else []
     part_matches=[] if visual_description_only else (ctx.get("parts_manual_matches") or [])
     history.extend([{"id":uuid.uuid4().hex,"role":"user","content":message,"at":_now_iso(),"attachment_ids":active_ids,"request_id":request_id},
-                    {"id":answer_id,"role":"assistant","content":answer,"at":_now_iso(),"sources":research["results"],"research_status":research["status"],"similar_cases":similar_cases,"parts":part_matches,"language":response_contract["language"],"task":response_contract["task"]}])
+                    {"id":answer_id,"role":"assistant","content":answer,"at":_now_iso(),"sources":research["results"],"knowledge_sources":knowledge_refs,"research_status":research["status"],"similar_cases":similar_cases,"parts":part_matches,"language":response_contract["language"],"task":response_contract["task"]}])
     chat["messages"]=history[-80:]; chat["updated_at"]=_now_iso()
     if not chat.get("title") or chat.get("title")=="New maintenance chat":chat["title"]=_chat_title(message)
     _save_user_chats(chats)
     try:learning_store.capture_chat(_ai_user_key(),chat,latest_only=True)
     except Exception:logger.exception("Learning capture failed; chat answer remains saved")
-    return {"message_id":answer_id,"answer":answer,"chat_id":chat["id"],"title":chat["title"],"elapsed_ms":round((time.monotonic()-started)*1000),"retrieval":ctx.get("retrieval",{}),"images_analyzed":len(image_urls),"sources":research["results"],"research_status":research["status"],"similar_cases":similar_cases,"parts":part_matches,"language":response_contract["language"],"task":response_contract["task"],"video_frames_reviewed":sum(len(m.get("frames") or []) for m in active_media if m.get("kind")=="video")}
+    return {"message_id":answer_id,"answer":answer,"chat_id":chat["id"],"title":chat["title"],"elapsed_ms":round((time.monotonic()-started)*1000),"retrieval":ctx.get("retrieval",{}),"images_analyzed":len(image_urls),"sources":research["results"],"knowledge_sources":knowledge_refs,"research_status":research["status"],"similar_cases":similar_cases,"parts":part_matches,"language":response_contract["language"],"task":response_contract["task"],"video_frames_reviewed":sum(len(m.get("frames") or []) for m in active_media if m.get("kind")=="video")}
 
 @app.route("/api/ai/chat",methods=["POST"])
 @ai_serialized
@@ -2210,7 +2234,7 @@ def api_ai_chat():
                 if turn.get("request_id")!=request_id:continue
                 if _strip_live_board_context(turn.get("content"))!=display_message or (chat_id and saved_chat.get("id")!=chat_id):return jsonify(error="Request ID conflicts with an earlier message"),409
                 answer=saved[index+1]
-                return jsonify(answer=answer.get("content",""),message_id=answer.get("id"),chat_id=saved_chat["id"],title=saved_chat.get("title"),sources=answer.get("sources",[]),research_status=answer.get("research_status"),similar_cases=answer.get("similar_cases",[]),parts=answer.get("parts",[]),language=answer.get("language","en"),task=answer.get("task","maintenance_question"),replayed=True)
+                return jsonify(answer=answer.get("content",""),message_id=answer.get("id"),chat_id=saved_chat["id"],title=saved_chat.get("title"),sources=answer.get("sources",[]),knowledge_sources=answer.get("knowledge_sources",[]),research_status=answer.get("research_status"),similar_cases=answer.get("similar_cases",[]),parts=answer.get("parts",[]),language=answer.get("language","en"),task=answer.get("task","maintenance_question"),replayed=True)
     chat=next((c for c in chats if str(c.get("id"))==chat_id),None)
     if chat_id and chat is None:
         return jsonify({"error":"Chat not found"}),404
