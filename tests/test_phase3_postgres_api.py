@@ -1,0 +1,127 @@
+"""Isolated, authenticated Flask integration test using native PostgreSQL.
+Never point this test at a deployed database. Runs in its own CI process.
+"""
+import os
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from unittest.mock import patch
+
+
+@unittest.skipUnless(os.environ.get("KURTEX_TEST_POSTGRES_URL"), "Dedicated PostgreSQL CI only")
+class PostgresAPIIntegration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import psycopg
+        from psycopg import sql
+        from psycopg.conninfo import conninfo_to_dict
+        url = os.environ["KURTEX_TEST_POSTGRES_URL"]
+        info = conninfo_to_dict(url)
+        if info.get("dbname") != "kurtex_test" or info.get("host") not in ("localhost", "127.0.0.1", "::1"):
+            raise RuntimeError("Integration test requires a dedicated local kurtex_test database")
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        env = patch.dict(os.environ, {
+            "DATA_DIR": tmp.name, "KURTEX_CORE_STORAGE": "postgres",
+            "KURTEX_AUX_STORAGE": "postgres", "KURTEX_RUNTIME_DATABASE_URL": url,
+            "KURTEX_PARTS_DATABASE_URL": url, "API_SESSION_SECRET": "isolated-ci-only",
+            "BOT_TOKEN": "", "CLOUDFLARE_ACCOUNT_ID": "", "CLOUDFLARE_API_TOKEN": "",
+        })
+        env.start()
+        cls.addClassCleanup(env.stop)
+        from backend.storage.postgres_core_schema import SCHEMA
+        from backend.storage.postgres_aux import SPECS
+        schemas = ("kurtex_core", *SPECS, "kurtex_runtime", "kurtex_catalog")
+        with psycopg.connect(url) as raw:
+            for schema in schemas:
+                if raw.execute("SELECT to_regnamespace(%s)", (schema,)).fetchone()[0]:
+                    raise RuntimeError("Integration test refuses existing schema: " + schema)
+            for schema, ddl in [("kurtex_core", SCHEMA), *[(k, v[2]) for k, v in SPECS.items()]]:
+                raw.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+                raw.execute(sql.SQL("SET LOCAL search_path TO {},pg_catalog").format(sql.Identifier(schema)))
+                for statement in ddl.split(";"):
+                    if statement.strip():
+                        raw.execute(statement)
+                raw.execute("""CREATE TABLE migration_receipt(
+                    version integer PRIMARY KEY, counts jsonb NOT NULL DEFAULT '{}'::jsonb,
+                    backup_key text, completed_at timestamptz NOT NULL DEFAULT now())""")
+                raw.execute("INSERT INTO migration_receipt(version) VALUES(1)")
+        def cleanup():
+            with psycopg.connect(url) as raw:
+                for schema in reversed(schemas):
+                    raw.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
+        cls.addClassCleanup(cleanup)
+        from backend.storage import postgres_auth, postgres_parts_catalog, postgres_runtime
+        postgres_auth.initialize(tmp.name)
+        postgres_parts_catalog.pool()
+        cls.addClassCleanup(postgres_parts_catalog.pool().close)
+        cls.addClassCleanup(postgres_runtime.pool().close)
+        from backend.database.migrations import apply_migrations
+        apply_migrations()
+        from backend.storage.user_store import add_user
+        from backend.database.transactions import core_transaction
+        from backend.database.repositories.case_writes import persist_case
+        cls.agents = list(range(900001, 900013))
+        cls.developer = 900099
+        for uid in cls.agents:
+            if not add_user(uid, "CI Agent " + str(uid), "ci" + str(uid), "agent"):
+                raise RuntimeError("Cannot seed agent")
+        if not add_user(cls.developer, "CI Developer", "cidev", "developer"):
+            raise RuntimeError("Cannot seed developer")
+        stamp = datetime.now(timezone.utc).isoformat()
+        with core_transaction(write=True) as conn:
+            for i in range(1012):
+                uid = cls.agents[i % len(cls.agents)]
+                active = i < 12
+                persist_case(conn, {
+                    "id": f"ci-case-{i:04d}", "status": "reported" if active else "closed",
+                    "source": "workspace", "agent_id": uid, "agent_name": "CI Agent " + str(uid),
+                    "opened_at": stamp, "reported_at": stamp, "updated_at": stamp,
+                    "closed_at": None if active else stamp, "board_stage": "monitoring",
+                    "unit_number": f"CI-{i:04d}", "vehicle_type": "truck", "issue_text": "CI fixture",
+                    "description": "CI fixture", "report_driver": "Fixture",
+                    "board_rank": float(i), "report_data": {"issue_text": "CI fixture"},
+                }, event_type="created")
+        from api.app import app
+        cls.app = app
+        cls.app.config.update(TESTING=True)
+
+    def client(self, uid, role="agent"):
+        client = self.app.test_client()
+        with client.session_transaction() as sess:
+            sess["user"] = {"id": uid, "first_name": "CI", "username": "ci", "role": role}
+            sess["workspace_csrf"] = "ci-csrf"
+        return client
+
+    def test_authenticated_readiness_and_reads(self):
+        self.assertEqual(self.app.test_client().get("/ready").status_code, 200)
+        self.assertEqual(self.app.test_client().get("/api/workspace/board").status_code, 401)
+        client = self.client(self.developer, "developer")
+        for path in ("/api/workspace/board", "/api/cases?filter=all&lite=1&limit=5",
+                     "/api/case?id=ci-case-0000&lite=1", "/api/smart-lists", "/api/parts/catalog"):
+            with self.subTest(path=path):
+                response = client.get(path)
+                self.assertEqual(response.status_code, 200, response.get_data(as_text=True)[:300])
+
+    def test_twelve_independent_authenticated_case_writes(self):
+        from backend.database.transactions import core_transaction
+        def task(pair):
+            i, uid = pair
+            cid = f"ci-case-{i:04d}"
+            client = self.client(uid)
+            detail = client.get("/api/case?id=" + cid + "&lite=1")
+            self.assertEqual(detail.status_code, 200, detail.get_data(as_text=True)[:300])
+            response = client.patch("/api/workspace/cases/" + cid, json={
+                "action": "rank", "board_rank": 2000 + i,
+            }, headers={"X-Workspace-CSRF": "ci-csrf"})
+            self.assertEqual(response.status_code, 200, response.get_data(as_text=True)[:300])
+            self.assertTrue(response.json["ok"])
+        with ThreadPoolExecutor(max_workers=12) as workers:
+            list(workers.map(task, enumerate(self.agents)))
+        with core_transaction() as conn:
+            rows = conn.execute("SELECT id,board_rank FROM cases WHERE id < %s ORDER BY id", ("ci-case-0012",)).fetchall()
+            self.assertEqual(rows, [(f"ci-case-{i:04d}", float(2000+i)) for i in range(12)])
+            self.assertEqual(conn.execute("SELECT count(*) FROM case_events").fetchone()[0], 1024)
+        client = self.client(self.agents[0])
+        self.assertEqual(client.patch("/api/workspace/cases/ci-case-0000", json={"action": "rank", "board_rank": 999}).status_code, 403)

@@ -43,3 +43,4 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_phase2_import_all.py' -v
       - run: python -m unittest discover -s tests -p 'test_postgres_core_runtime.py' -v
       - run: python -m unittest discover -s tests -p 'test_phase3_native_transactions.py' -v
+      - run: python -m unittest discover -s tests -p 'test_phase3_postgres_api.py' -v
