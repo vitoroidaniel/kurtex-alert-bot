@@ -1690,6 +1690,31 @@ def api_notifications():
         items=[n for n in items if n.get("kind") not in ("ai","system","developer")]
     return jsonify({"items":items[:100],"unseen":sum(1 for n in items if not n.get("seen"))})
 
+@app.route("/api/notifications", methods=["DELETE"])
+def api_notifications_delete_all():
+    """Permanently clear only the authenticated account's notification inbox."""
+    if not (session.get("user") or {}).get("id"):
+        return jsonify({"error": "Sign in required."}), 401
+    csrf = _feedback_csrf_error()
+    if csrf:
+        return csrf
+    with kurtex_db.write_tx(DATA_DIR) as conn:
+        deleted = conn.execute("DELETE FROM notifications WHERE user_key=?", (_ai_user_key(),)).rowcount
+    return jsonify({"ok": True, "deleted": deleted})
+
+
+@app.route("/api/notifications/<nid>", methods=["DELETE"])
+def api_notification_delete(nid):
+    if not (session.get("user") or {}).get("id"):
+        return jsonify({"error": "Sign in required."}), 401
+    csrf = _feedback_csrf_error()
+    if csrf:
+        return csrf
+    with kurtex_db.write_tx(DATA_DIR) as conn:
+        deleted = conn.execute("DELETE FROM notifications WHERE id=? AND user_key=?", (nid, _ai_user_key())).rowcount
+    return jsonify({"ok": True, "deleted": deleted})
+
+
 @app.route("/api/notifications/<nid>/seen",methods=["POST"])
 def api_notification_seen(nid):
     if not session.get("user"):return jsonify({"error":"unauthorized"}),401
@@ -6864,7 +6889,7 @@ def api_bot_feedback_messages(feedback_id):
         raise
     try:
         if role == "manager":
-            targets = [item["user_id"]]
+            targets = [item["user_id"]] if str(item["user_id"]) != str(actor["id"]) else []
         else:
             from backend.storage.user_store import get_all_user_dicts
             targets = [u["id"] for u in get_all_user_dicts()
@@ -7061,6 +7086,7 @@ def api_bot_feedback_item(feedback_id):
         or actor.get("username")
         or f"User {actor.get('id')}"
     )
+    previous = feedback_store.get_feedback(feedback_id)
     try:
         updated = feedback_store.update_feedback(
             feedback_id,
@@ -7080,11 +7106,13 @@ def api_bot_feedback_item(feedback_id):
     # Dashboard-only reports: never send status updates through the Telegram bot.
     notified = False
     try:
-        feedback_store.notify_feedback_users(
-            [updated["user_id"]], title="Report status updated",
-            message=f"Your report is now {updated['status'].replace('_', ' ')}.",
-            feedback_id=feedback_id, kind="issue_status",
-        )
+        if (previous and previous.get("status") != updated.get("status")
+                and str(updated["user_id"]) != str(actor["id"])):
+            feedback_store.notify_feedback_users(
+                [updated["user_id"]], title="Report status updated",
+                message=f"Your report is now {updated['status'].replace('_', ' ')}.",
+                feedback_id=feedback_id, kind="issue_status",
+            )
     except Exception:
         logger.exception("Unable to publish issue status notification")
     return jsonify({
