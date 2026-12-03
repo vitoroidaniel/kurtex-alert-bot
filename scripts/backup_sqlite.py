@@ -20,7 +20,11 @@ def snapshot(source, destination):
                 raise RuntimeError("Backup integrity check failed")
             if dst.execute("PRAGMA foreign_key_check").fetchone():
                 raise RuntimeError("Backup has foreign key violations")
-        os.link(tmp, destination)
+        if os.name == "nt":
+            # Windows rename fails if the destination already exists.
+            os.rename(tmp, destination)
+        else:
+            os.link(tmp, destination)
     finally:
         Path(tmp).unlink(missing_ok=True)
     return destination

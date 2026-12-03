@@ -779,7 +779,7 @@ def _ai_relevant_cases(query,cases,limit=8):
     return (compatible+fallback)[:limit]
 
 def _ai_similar_case_cards(query,limit=5):
-    """UI-safe case summaries: operational facts only, no internal IDs."""
+    """Case summaries and stable links for the signed-in assistant."""
     cases=[c for c in load_cases() if not is_testing(c)]
     out=[]
     for c in _ai_relevant_cases(query,cases,limit):
@@ -787,6 +787,7 @@ def _ai_similar_case_cards(query,limit=5):
         vehicle=(r.get("type") or "").strip().lower()
         unit=(r.get("unit") or "").strip()
         out.append({
+            "case_id": str(c.get("id") or c.get("full_id") or ""),
             "reported_by":" / ".join(x for x in (r.get("driver"),r.get("group")) if x),
             "driver":r.get("driver") or "",
             "group":r.get("group") or "",
@@ -2409,6 +2410,9 @@ def _finalize_ai_chat(chat, history, chats, message, answer, active_ids, request
 @ai_serialized
 def api_ai_chat():
     if not session.get("user"): return jsonify({"error":"unauthorized"}),401
+    allowed_pages = _current_allowed_pages()
+    if "ai_assistant" not in allowed_pages or "cases" not in allowed_pages:
+        return jsonify(error="The fleet assistant requires access to AI Assistant and Cases."), 403
     from backend.ai.usage_budget import admit
     if not admit(DATA_DIR / "ai_usage_budget.sqlite3", _ai_user_key(), "chat", 20, 300, 60):
         return jsonify(error="AI request limit reached. Try again in a minute."),429,{"Retry-After":"60"}
@@ -4247,6 +4251,10 @@ def api_cases():
         f = request.args.get("filter","today")
         search = request.args.get("search","").lower().strip()
         date_filter = request.args.get("date","").strip()
+        from backend.storage.history_pages import SORTS, case_unit_key, unit_key
+        done_unit = unit_key(request.args.get("done_unit"))
+        if done_unit and (f != "workspace_closed" or request.args.get("lite") != "1" or len(done_unit) > 128):
+            return jsonify({"error": "Invalid closed-case unit filter."}), 400
         if date_filter and not valid_date(date_filter): return jsonify({"error":"Invalid date."}), 400
         try:
             offset = max(0, int(request.args.get("offset", 0)))
@@ -4257,7 +4265,6 @@ def api_cases():
         except (TypeError, ValueError):
             limit = 100
         sort = request.args.get("sort", "newest")
-        from backend.storage.history_pages import SORTS
         if sort not in SORTS or (sort != "newest" and request.args.get("page_cursor")):
             return jsonify({"error": "Unsupported history sort or cursor."}), 400
         # Indexed Done-lane page: no full-case snapshot or fleet analytics.
@@ -4270,7 +4277,8 @@ def api_cases():
             from backend.storage.history_pages import DONE_WHERE, page as history_page
             cursor = request.args.get("page_cursor", "")
             try:
-                result = history_page(DATA_DIR, where=DONE_WHERE, limit=limit, offset=offset,
+                unit_matches = (lambda payload: case_unit_key(normalize_case(json.loads(payload))) == done_unit) if done_unit else None
+                result = history_page(DATA_DIR, where=DONE_WHERE, match=unit_matches, limit=limit, offset=offset,
                                       cursor=cursor, sort=sort, skip_total=request.args.get("skip_total")=="1" and bool(cursor or offset))
             except ValueError:
                 return jsonify({"error":"Invalid history cursor."}), 400
@@ -4310,6 +4318,8 @@ def api_cases():
 
             def match(payload):
                 c = normalize_case(json.loads(payload))
+                if done_unit and case_unit_key(c) != done_unit:
+                    return 0
                 if f != "testing" and not (include_test and not search and f == "workspace_closed") and is_testing(c):
                     return 0
                 if exclude_test and is_history_test_case(c):
@@ -4386,6 +4396,8 @@ def api_cases():
             cases = [c for c in cases if c.get("status") == "done" and not c.get("board_hidden") and
                      any(isinstance(h, dict) and h.get("action") == "close"
                          for h in (c.get("workspace_history") or []))]
+            if done_unit:
+                cases = [c for c in cases if case_unit_key(c) == done_unit]
         agent_filter = request.args.get("agent", "").strip().casefold()[:120]
         if agent_filter:
             cases = [c for c in cases if agent_filter in str(c.get("agent_name") or "").casefold()

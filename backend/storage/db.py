@@ -422,7 +422,7 @@ def _migrate_bot_feedback_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE bot_feedback_messages ADD COLUMN local_file_key TEXT NOT NULL DEFAULT ''")
 
 
-_LIVE_BOARD_SCHEMA_VERSION = "6"
+_LIVE_BOARD_SCHEMA_VERSION = "7"
 
 
 def _migrate_proofs_to_invoices(conn: sqlite3.Connection) -> None:
@@ -523,6 +523,16 @@ def _migrate_live_board_schema(conn: sqlite3.Connection) -> None:
     )""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_case_events_cursor ON case_events(id ASC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_case_events_case ON case_events(case_id, id DESC)")
+
+    conn.execute("""CREATE TABLE IF NOT EXISTS workspace_move_receipts (
+        actor_id TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+        fingerprint TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (actor_id, operation_id)
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_workspace_move_receipt_expiry ON workspace_move_receipts(expires_at)")
 
     conn.execute("""CREATE TABLE IF NOT EXISTS workspace_presence (
         session_id TEXT PRIMARY KEY,

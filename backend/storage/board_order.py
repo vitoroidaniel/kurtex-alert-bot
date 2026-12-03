@@ -576,11 +576,12 @@ def save_order(group, ids, expected_version, actor_id, *, manager=False, data_di
     with db.write_tx(data_dir) as conn:
         row = conn.execute("SELECT version,data_json FROM kv_state WHERE key=?", (KEY,)).fetchone()
         version = int(row["version"]) if row else 0
-        if version != expected_version:
-            raise OrderConflict("Another agent changed the board order. Refresh and retry.")
         groups = json.loads(row["data_json"]) if row else {}
         if not isinstance(groups, dict):
             groups = {}
+        already_saved = groups.get(group) == ids
+        if version != expected_version and (expected_version > version or not already_saved):
+            raise OrderConflict("Another agent changed the board order. Refresh and retry.")
         if ids:
             rows = conn.execute(
                 "SELECT id,agent_id,status,closed_at,data_json FROM cases WHERE id IN (" +
@@ -602,6 +603,8 @@ def save_order(group, ids, expected_version, actor_id, *, manager=False, data_di
                     raise ValueError("A case moved to another column. Refresh and retry.")
                 if required_agent and (stage or str(case["agent_id"]) != required_agent):
                     raise ValueError("A case moved to another agent. Refresh and retry.")
+        if already_saved:
+            return {"version": version, "groups": groups}
         groups[group] = ids
         next_version = version + 1
         conn.execute(

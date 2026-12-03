@@ -459,6 +459,16 @@ def workspace_revision(case: dict) -> str:
     return hashlib.sha256(json.dumps(normalize(case), sort_keys=True, default=str).encode()).hexdigest()
 
 
+def _record_workspace_move(conn, actor, case_id, payload):
+    now = int(utc_now().timestamp())
+    conn.execute("DELETE FROM workspace_move_receipts WHERE expires_at <= ?", (now,))
+    conn.execute(
+        "INSERT INTO workspace_move_receipts(actor_id, operation_id, case_id, fingerprint, expires_at) "
+        "VALUES (?,?,?,?,?)",
+        (str(actor["id"]), payload["operation_id"], case_id, payload["operation_fingerprint"], now + 86400),
+    )
+
+
 def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -> dict:
     """Authorized report writes under SQLite transaction isolation."""
     storage_dir = _storage_dir()
@@ -552,14 +562,27 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
             is_unassigned = not case.get("agent_id") or str(case.get("agent_id")).strip().lower() in ("", "none", "unassigned", "0")
             if action != "set_test" and not collaboration and not board_movement and actor["role"] not in ("developer", "super_admin") and str(case.get("agent_id")) != str(actor["id"]) and not is_unassigned:
                 raise PermissionError("Only the assigned agent or a manager can update this case.")
-            if payload["action"] == "close" and case.get("status") == "done":
-                return case
-            if payload["action"] == "reopen" and case.get("status") != "done" and not case.get("closed_at"):
+            operation_id = payload.get("operation_id")
+            if operation_id:
+                receipt = conn.execute(
+                    "SELECT case_id, fingerprint FROM workspace_move_receipts "
+                    "WHERE actor_id=? AND operation_id=?",
+                    (str(actor["id"]), operation_id),
+                ).fetchone()
+                if receipt:
+                    if receipt["case_id"] != case_id or receipt["fingerprint"] != payload["operation_fingerprint"]:
+                        raise ValueError("This board operation ID was already used for another change.")
+                    return case
+            already_closed = action == "close" and case.get("status") == "done"
+            already_open = action == "reopen" and case.get("status") != "done" and not case.get("closed_at")
+            if already_closed or already_open:
+                if operation_id:
+                    _record_workspace_move(conn, actor, case_id, payload)
                 return case
             if action != "set_test" and payload.get("revision") != workspace_revision(case):
                 # Allow field-level atomic merge when editing non-overlapping fields, or fractional rank updates.
                 can_merge = False
-                if action == "rank" or payload.get("allow_concurrent_move"):
+                if not operation_id and (action == "rank" or payload.get("allow_concurrent_move")):
                     can_merge = True
                 elif action == "edit" and isinstance(payload.get("base_fields"), dict):
                     base_fields = payload["base_fields"]
@@ -857,6 +880,8 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
             actor_id=str(actor.get("id") or ""),
             actor_name=str(actor.get("name") or ""),
         )
+        if case_id is not None and payload.get("operation_id"):
+            _record_workspace_move(conn, actor, case_id, payload)
         written_case = dict(case)
     if should_review and written_case and written_case.get("id"):
         from backend.core.test_case_ai import schedule_test_case_review

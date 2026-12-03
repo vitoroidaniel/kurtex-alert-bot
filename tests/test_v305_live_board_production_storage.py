@@ -1,6 +1,7 @@
 """Production Live Board storage tests: normalized tables, fractional rank, field-level atomic merge, and delta stream."""
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -52,7 +53,58 @@ class LiveBoardProductionStorageTests(unittest.TestCase):
             names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
             self.assertTrue({"idx_cases_history_cursor", "idx_cases_active_reported_cursor",
                              "idx_case_notes_cursor", "idx_case_files_category_cursor"}.issubset(names))
-            self.assertEqual(conn.execute("SELECT value FROM meta WHERE key='live_board_schema_version'").fetchone()[0], "6")
+            self.assertEqual(conn.execute("SELECT value FROM meta WHERE key='live_board_schema_version'").fetchone()[0], "7")
+
+    def test_concurrent_retries_of_move_commit_once_and_stale_move_conflicts(self):
+        cursor = db.get_latest_event_cursor(self.data_dir)
+        payload = {
+            "action": "stage", "stage": "dealer_shop",
+            "revision": case_store.workspace_revision(self.case),
+            "operation_id": "a" * 32, "operation_fingerprint": "one",
+        }
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = list(pool.map(
+                lambda _: case_store.workspace_write(self.max_agent, payload, "CASE-8501"), range(2)
+            ))
+        self.assertEqual(first, second)
+        self.assertEqual(first["board_stage"], "dealer_shop")
+        self.assertEqual([e["event_type"] for e in db.get_events_since(cursor, data_dir=self.data_dir)], ["stage"])
+        with self.assertRaisesRegex(ValueError, "another change"):
+            case_store.workspace_write(self.max_agent, {**payload, "operation_fingerprint": "two"}, "CASE-8501")
+        with self.assertRaisesRegex(ValueError, "report changed"):
+            case_store.workspace_write(self.max_agent, {
+                **payload, "stage": "", "operation_id": "b" * 32, "operation_fingerprint": "two",
+                "allow_concurrent_move": True,
+            }, "CASE-8501")
+
+    def test_two_clients_see_one_close_and_done_export_checks_current_role(self):
+        from api import server
+        from api.routes import workspace_board
+
+        manager, agent = server.app.test_client(), server.app.test_client()
+        for client, actor in ((manager, self.daniel), (agent, self.max_agent)):
+            with client.session_transaction() as session:
+                session["user"] = dict(actor)
+                session["workspace_csrf"] = "csrf-for-test"
+        url = "/api/workspace/cases/CASE-8501"
+        payload = {"action": "close", "revision": case_store.workspace_revision(self.case),
+                   "operation_id": "c" * 32}
+        roles = {"super_admin": ["cases"], "agent": ["cases"]}
+        stored_users = {a["id"]: a for a in (self.daniel, self.max_agent)}
+        with patch.object(server, "DATA_DIR", self.data_dir), patch.object(
+            server, "_load_role_permissions", return_value=roles
+        ), patch.object(workspace_board, "get_user", side_effect=lambda uid: stored_users[int(uid)]):
+            headers = {"X-Workspace-CSRF": "csrf-for-test"}
+            cursor = db.get_latest_event_cursor(self.data_dir)
+            self.assertEqual(manager.patch(url, json=payload, headers=headers).status_code, 200)
+            self.assertEqual(manager.patch(url, json=payload, headers=headers).status_code, 200)
+            self.assertEqual([e["event_type"] for e in db.get_events_since(cursor, data_dir=self.data_dir)], ["close"])
+            export_url = "/api/workspace/done-export"
+            self.assertEqual(agent.get(export_url).status_code, 403)
+            with manager.get(export_url) as response:
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.mimetype, "text/csv")
+                self.assertIn("R391", response.get_data(as_text=True))
 
     def test_normalized_columns_and_event_stream_sync(self):
         cursor0 = db.get_latest_event_cursor(self.data_dir)

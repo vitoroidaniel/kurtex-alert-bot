@@ -1,6 +1,9 @@
+import json
+import tempfile
 import unittest
+from backend.storage import db
 from backend.storage.case_sections import section_page
-from backend.storage.history_pages import SORTS, decode_cursor, encode_cursor
+from backend.storage.history_pages import DONE_WHERE, SORTS, case_unit_key, decode_cursor, encode_cursor, iter_done, page
 
 class V2PagingTests(unittest.TestCase):
     def test_section_bounds(self):
@@ -19,3 +22,28 @@ class V2PagingTests(unittest.TestCase):
         self.assertIn("unit", SORTS)
         with self.assertRaises(ValueError):
             decode_cursor("invalid!")
+
+    def test_done_pages_match_streamed_export_and_only_include_board_closes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with db.write_tx(directory) as connection:
+                for case_id, status, hidden, logged, unit in (
+                    ("a", "done", False, True, " #R391 "),
+                    ("b", "done", False, True, "R392"),
+                    ("c", "done", True, True, "R391"),
+                    ("d", "done", False, False, "R391"),
+                    ("e", "reported", False, True, "R391"),
+                ):
+                    record = {"id": case_id, "board_hidden": hidden, "unit_number": unit,
+                              "workspace_history": [{"action": "close"}] if logged else []}
+                    connection.execute(
+                        "INSERT INTO cases(id,status,opened_at,data_json) VALUES(?,?,?,?)",
+                        (case_id, status, "2026-11-01", json.dumps(record)),
+                    )
+            first = page(directory, where=DONE_WHERE, limit=1)
+            second = page(directory, where=DONE_WHERE, limit=1, cursor=first["next_cursor"], skip_total=True)
+            rows = list(iter_done(directory))
+            self.assertEqual(first["total"], 2)
+            self.assertIsNone(second["total"])
+            self.assertEqual([row["id"] for row in rows], ["b", "a"])
+            self.assertEqual(first["records"] + second["records"], rows)
+            self.assertEqual(case_unit_key(second["records"][0]), "r391")

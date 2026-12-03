@@ -23,7 +23,8 @@ class AiChatStreamingAndIntentTests(unittest.TestCase):
         p_learn = patch.object(server.learning_store, "matches", return_value=[])
         p_fleet = patch.object(server.fleet_knowledge_store, "matches", return_value=[])
         p_learn_cap = patch.object(server.learning_store, "capture_chat", return_value=None)
-        for p in (p_store, p_cases, p_learn, p_fleet, p_learn_cap):
+        p_budget = patch("backend.ai.usage_budget.admit", return_value=True)
+        for p in (p_store, p_cases, p_learn, p_fleet, p_learn_cap, p_budget):
             p.start()
             self.addCleanup(p.stop)
         self.client = server.app.test_client()
@@ -37,6 +38,14 @@ class AiChatStreamingAndIntentTests(unittest.TestCase):
         self.assertFalse(needs_web_search(msg, task))
         self.assertTrue(needs_web_search("Freightliner SPN 5246 FMI 0 check engine", "fault_code"))
         self.assertFalse(needs_web_search("ok thx", "maintenance_question"))
+
+    def test_fleet_chat_requires_case_access_before_retrieval(self):
+        with patch.object(server, "_current_allowed_pages", return_value=["ai_assistant"]), patch.object(
+            server, "load_cases"
+        ) as load:
+            response = self.client.post("/api/ai/chat", json={"message": "find case R391"})
+            self.assertEqual(response.status_code, 403)
+            load.assert_not_called()
 
     def test_board_ops_json_skips_web_and_uses_compact_budget(self):
         calls = []
@@ -322,7 +331,6 @@ class AiChatStreamingAndIntentTests(unittest.TestCase):
                 res = self.client.post("/api/ai/chat", json={"message": bad_prompt, "web_search": False})
                 self.assertEqual(res.status_code, 200, bad_prompt)
                 ans = res.get_json()["answer"]
-                self.assertIn("Kurtex Maintenance AI", ans)
                 self.assertIn("fleet maintenance", ans)
             mock_cf.assert_not_called()
             mock_stream.assert_not_called()

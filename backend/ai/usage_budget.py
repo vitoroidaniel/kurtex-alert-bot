@@ -1,10 +1,11 @@
 """Persistent per-user and workspace AI request budgets."""
 import sqlite3
 import time
+from contextlib import closing
 
 def admit(path, user, category, user_limit, global_limit, window):
     now = int(time.time())
-    with sqlite3.connect(str(path), timeout=5) as db:
+    with closing(sqlite3.connect(str(path), timeout=5)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS ai_budget (actor TEXT, category TEXT, ts INTEGER)")
         db.execute("CREATE INDEX IF NOT EXISTS ai_budget_ts ON ai_budget(ts)")
         db.execute("BEGIN IMMEDIATE")

@@ -29,6 +29,9 @@ class LiveBoardCollaborationTests(unittest.TestCase):
         self.assertEqual(value['version'], 1)
         self.assertEqual(read_order(self.data_dir)['groups']['agent_workflow:agent:11'],
                          ['case-b','case-a','case-c'])
+        replay = save_order('agent_workflow:agent:11', ['case-b','case-a','case-c'], 0,
+                            11, data_dir=self.data_dir)
+        self.assertEqual(replay, value)
         with self.assertRaises(OrderConflict):
             save_order('agent_workflow:agent:11', ['case-a','case-b'], 0, 11,
                        manager=False, data_dir=self.data_dir)

@@ -8,6 +8,24 @@ DONE_WHERE = """status='done' AND NOT COALESCE(json_extract(data_json,'$.board_h
  AND EXISTS (SELECT 1 FROM json_each(data_json,'$.workspace_history') h
  WHERE CASE WHEN h.type='object' THEN json_extract(h.value,'$.action') END='close')"""
 
+def unit_key(value):
+    return str(value or "").strip().lstrip("#").casefold()
+
+
+def case_unit_key(case):
+    return unit_key(case.get("unit_number") or case.get("unit") or case.get("unit_no") or case.get("id"))
+
+
+def iter_done(data_dir):
+    """Yield closed board cases from one SQLite read snapshot for exports."""
+    with db.read_conn(data_dir) as conn:
+        rows = conn.execute(
+            "SELECT data_json FROM cases WHERE " + DONE_WHERE + " ORDER BY opened_at DESC, id DESC"
+        )
+        for row in rows:
+            yield json.loads(row["data_json"])
+
+
 def encode_cursor(stamp, cid):
     return base64.urlsafe_b64encode(json.dumps([stamp,cid],separators=(",",":")).encode()).decode().rstrip("=")
 

@@ -1,8 +1,10 @@
 """Kurtex Live Board (Case Workspace) API & Realtime WebSocket routes."""
 from __future__ import annotations
 
+import csv
 import hashlib
 import hmac
+import io
 import json
 import math
 import os
@@ -444,6 +446,16 @@ def register_workspace_routes(server):
                 ):
                     raise ValueError("Choose a valid report action.")
                 payload = {"action": action, "revision": text("revision", action not in ("rank", "set_test"), 64)}
+                operation_id = data.get("operation_id")
+                if operation_id is not None:
+                    if action not in ("close", "reopen", "move", "stage", "rank", "reassign") or (
+                        not isinstance(operation_id, str) or not re.fullmatch(r"[0-9a-f]{32}", operation_id)
+                    ):
+                        raise ValueError("Invalid board operation ID.")
+                    payload["operation_id"] = operation_id
+                    payload["operation_fingerprint"] = hashlib.sha256(
+                        json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+                    ).hexdigest()
 
                 def _opt_rank():
                     raw_rank = data.get("board_rank")
@@ -1192,6 +1204,55 @@ def register_workspace_routes(server):
             content_type="text/event-stream; charset=utf-8",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @app.route("/api/workspace/done-export")
+    def api_workspace_done_export():
+        actor, error = _workspace_actor_read()
+        if error:
+            return error
+        if not _can_view_live_activity(actor):
+            return jsonify(error="Only managers can export the Done lane."), 403
+
+        from backend.storage.history_pages import iter_done
+
+        data_dir = _data_dir()
+        watched = set(get_workspace_board_prefs(actor["id"], data_dir).get("watchlist_ids", []))
+        lane_labels = read_lane_labels(data_dir)
+        filename = f"kurtex-live-board-done-{chicago_now().date().isoformat()}.csv"
+
+        def rows():
+            buffer = io.StringIO()
+            writer = csv.writer(buffer)
+
+            def encode(values):
+                buffer.seek(0)
+                buffer.truncate()
+                writer.writerow(server.csv_cell(str(value if value is not None else "")) for value in values)
+                return buffer.getvalue()
+
+            yield "\ufeff" + encode([
+                "Case Code", "Unit #", "Equipment", "Driver", "Priority", "IMPORTANT",
+                "Assigned Agent", "Workflow Stage", "Issue Category", "Reported Issue",
+                "Shop / Vendor", "Amount ($)", "Comments", "Updated At", "Reported At",
+            ])
+            for raw in iter_done(data_dir):
+                case = normalize_case(raw)
+                summary = server.serialize_case(case)
+                stage = summary["board_stage"]
+                yield encode([
+                    summary["id"], summary["unit_number"], (summary["vehicle_type"] or "truck").upper(),
+                    summary["report_driver"], summary["priority"], "Pinned" if summary["full_id"] in watched else "",
+                    summary["agent"], lane_labels.get("stage:" + stage) or stage or "Assigned Agent",
+                    summary["issue_category"], summary["issue_text"], summary["shop_info"],
+                    summary["amount"], summary["notes_count"], case.get("updated_at"),
+                    case.get("reported_at") or case.get("opened_at"),
+                ])
+
+        return Response(stream_with_context(rows()), content_type="text/csv; charset=utf-8", headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "private, no-store",
+            "X-Accel-Buffering": "no",
+        })
 
     @app.route("/api/workspace/order", methods=["GET", "PUT"])
     def api_workspace_order():
