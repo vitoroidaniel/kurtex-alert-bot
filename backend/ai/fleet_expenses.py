@@ -1,0 +1,61 @@
+"""Read-only repair expense aggregation from canonical case records."""
+import re
+from collections import defaultdict
+from decimal import Decimal, InvalidOperation
+from datetime import date
+from urllib.parse import quote
+
+def amount_cents(value):
+    if value is None or isinstance(value,bool): return None
+    text=str(value).strip()
+    if not re.fullmatch(r"(?:USD\s*)?\$?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*(?:USD)?",text,re.I):return None
+    try:
+        n=Decimal(re.sub(r"USD|\$|,|\s","",text,flags=re.I))
+        return int(n*100) if 0<=n<=10000000 else None
+    except InvalidOperation:return None
+
+def category(text):
+    text=text.lower()
+    groups=[("Tires & wheels",r"\b(tires?|tyres?|wheels?|rim|hub|bearing)\b"),("Brakes",r"\b(brakes?|abs)\b"),("Refrigeration",r"reefer|refriger|thermo king|discharge pressure"),("Electrical",r"battery|electrical|wiring|alternator|voltage"),("Air & suspension",r"air leak|air bag|suspension|air pressure"),("Cooling",r"coolant|radiator|overheat"),("Engine & fuel",r"engine|fuel|injector|dpf|def\b")]
+    return next((name for name,pattern in groups if re.search(pattern,text)),"Other / unclassified")
+
+def summarize(cases,local_date,start,end):
+    rows=[]; seen=set(); undated=0
+    for c in cases:
+        cid=str(c.get("id") or c.get("full_id") or "")
+        if not cid or cid in seen:continue
+        seen.add(cid)
+        if str(c.get("status") or "").lower()=="missed":continue
+        day=local_date(c)
+        try: date.fromisoformat(day)
+        except (ValueError,TypeError):
+            undated+=1
+            continue
+        if (start and day<start) or day>end:continue
+        raw=c.get("amount")
+        if raw is None or str(raw).strip()=="":raw=c.get("repair_amount")
+        cents=amount_cents(raw)
+        issue=str(c.get("issue_text") or c.get("description") or "")
+        invoices=[]
+        for a in c.get("workspace_attachments") or []:
+            if not isinstance(a,dict) or not a.get("id") or a.get("category")!="proof" or a.get("proof_type") not in ("invoice","receipt"):continue
+            invoices.append({"name":str(a.get("name") or "Invoice"),"url":"/api/workspace/cases/"+quote(cid,safe="")+"/attachments/"+quote(str(a["id"]),safe="")})
+        rows.append({"id":cid,"date":day,"unit":str(c.get("unit_number") or "Unknown"),"type":str(c.get("vehicle_type") or "Unknown").title(),"shop":str(c.get("shop_info") or "Unknown"),"issue":issue[:240],"category":category(issue),"cents":cents,"invoices":invoices})
+    rows.sort(key=lambda x:x["date"],reverse=True)
+    priced=[x for x in rows if x["cents"] is not None]
+    total=sum(x["cents"] for x in priced)
+    def group(key):
+        result=defaultdict(lambda:{"count":0,"cents":0,"priced":0})
+        for x in rows:
+            v=result[x[key]];v["count"]+=1
+            if x["cents"] is not None:v["cents"]+=x["cents"];v["priced"]+=1
+        return sorted([dict(v,label=k) for k,v in result.items()],key=lambda x:(-x["cents"],-x["count"]))
+    trend=defaultdict(int)
+    monthly=not start or (date.fromisoformat(end)-date.fromisoformat(start)).days>90
+    for x in priced:trend[x["date"][:7] if monthly else x["date"]]+=x["cents"]
+    repeated=defaultdict(lambda:{"count":0,"cents":0})
+    for x in rows:
+        if x["unit"]=="Unknown":continue
+        v=repeated[(x["type"],x["unit"],x["category"])];v["count"]+=1;v["cents"]+=x["cents"] or 0
+    repeats=sorted([dict(v,label=" · ".join(k)) for k,v in repeated.items() if v["count"]>1],key=lambda x:(-x["count"],-x["cents"]))
+    return {"rows":rows,"total_cents":total,"priced":len(priced),"missing_amount":len(rows)-len(priced),"missing_invoice":sum(not x["invoices"] for x in priced if x["cents"]>0),"average_cents":round(total/len(priced)) if priced else None,"highest_cents":max((x["cents"] for x in priced),default=None),"undated":undated,"types":group("type"),"categories":group("category"),"units":group("unit"),"shops":group("shop"),"repeats":repeats,"trend":[{"label":k,"cents":v} for k,v in sorted(trend.items())]}
