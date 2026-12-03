@@ -25,6 +25,16 @@ def main():
     print("Staging developer bootstrap successful; starting Telegram polling", flush=True)
     # Normal staging startup must never create synthetic cases or agents.
     # Load-test fixtures are explicit isolated test commands, not startup hooks.
+    if os.getenv("STAGING_CLEANUP_GENERATED_CASES") == "1":
+        # Explicit staging maintenance action; backup verification must succeed
+        # before any generated case rows are deleted.
+        import json
+        from scripts.cleanup_staging_fixtures import run as cleanup
+        print("STAGING_CLEANUP_RESULT " + json.dumps(cleanup(apply=True)), flush=True)
+    if os.getenv("KURTEX_PARTS_DATABASE_URL"):
+        from backend.storage.postgres_parts_catalog import pool
+        pool()
+        print("PostgreSQL Parts Manual catalog initialized", flush=True)
     runpy.run_module("bot", run_name="__main__")
 
 if __name__ == "__main__":
