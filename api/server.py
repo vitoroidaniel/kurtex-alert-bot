@@ -3112,6 +3112,35 @@ def _developer_only():
 _DEV_SERVER_STARTED_AT = time.time()
 
 
+@app.route("/api/developer/phase2-status")
+def api_developer_phase2_status():
+    actor = session.get("user") or {}
+    if not actor.get("id"):
+        return jsonify(error="unauthorized"), 401
+    from backend.storage.user_store import get_user
+    stored = get_user(int(actor["id"]))
+    if not stored or stored.get("role") != "developer":
+        return jsonify(error="forbidden"), 403
+    from scripts.phase2_recovery_cleanup import guard
+    from backend.storage.postgres_runtime import pool
+    try:
+        guard()
+        with pool().connection() as conn, conn.transaction():
+            conn.execute("SET TRANSACTION READ ONLY")
+            clean = conn.execute("SELECT recovery,result,completed_at FROM kurtex_maintenance.phase2_cleanup_receipt WHERE version=1").fetchone()
+            smoke = conn.execute("SELECT passed,failed,results,checked_at FROM kurtex_maintenance.phase2_api_smoke WHERE version=1").fetchone()
+        recovery = {name: {k:v for k,v in item.items() if k in ("restored","source_backup","tables")}
+                    for name,item in clean[0].items()} if clean else {}
+        response = jsonify(storage="postgresql", cleanup=clean[1] if clean else None,
+            recovery=recovery, cleanup_checked_at=clean[2].isoformat() if clean else None,
+            api_smoke={"passed":smoke[0],"failed":smoke[1],"routes":smoke[2],"checked_at":smoke[3].isoformat()} if smoke else None,
+            browser_verified=False, full_disaster_recovery_verified=False)
+        response.headers["Cache-Control"]="no-store"
+        return response
+    except Exception:
+        return jsonify(error="Phase 2 evidence unavailable"),503
+
+
 @app.route("/api/developer/status")
 def api_developer_status():
     if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
