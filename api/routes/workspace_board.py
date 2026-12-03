@@ -1779,8 +1779,9 @@ def register_workspace_routes(server):
                     }
                     upserted = []
                     removed_ids = []
+                    changed_cases = case_store.get_cases_by_ids(changed_ids)
                     for cid in changed_ids:
-                        raw_case = case_store.get_case(cid)
+                        raw_case = changed_cases.get(cid)
                         if not raw_case:
                             removed_ids.append(cid)
                             continue

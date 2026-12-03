@@ -151,7 +151,7 @@ def data_unavailable(error):
 
 @app.before_request
 def _start_dashboard_timer():
-    if request.path in ("/api/home/briefing", "/api/cases"):
+    if request.path.startswith("/api/"):
         g.kurtex_dashboard_started = time.perf_counter()
 
 
@@ -161,6 +161,16 @@ def _dashboard_server_timing(response):
     if started is not None:
         duration_ms = max(0.0, (time.perf_counter() - started) * 1000.0)
         response.headers["Server-Timing"] = f"kurtex;dur={duration_ms:.1f}"
+        # Log route templates only: no case IDs, request bodies, tokens, or queries.
+        if duration_ms >= 250 or response.status_code >= 500:
+            app.logger.warning(json.dumps({
+                "event": "api_latency",
+                "route": request.url_rule.rule if request.url_rule else "unmatched",
+                "method": request.method,
+                "status": response.status_code,
+                "duration_ms": round(duration_ms, 1),
+                "streamed": response.is_streamed,
+            }))
     return response
 
 

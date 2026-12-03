@@ -898,6 +898,26 @@ def get_case(case_id: str) -> Optional[dict]:
         return json.loads(row["data_json"]) if row else None
 
 
+def get_cases_by_ids(case_ids) -> dict[str, dict]:
+    """Read changed cases in bounded batches using one connection and read snapshot.
+
+    Missing IDs are omitted, preserving the delta endpoint's deletion semantics.
+    """
+    ids = list(dict.fromkeys(str(value) for value in case_ids if value is not None and str(value)))
+    if not ids:
+        return {}
+    result = {}
+    with db.read_conn(_storage_dir()) as conn:
+        for offset in range(0, len(ids), 400):
+            chunk = ids[offset:offset + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            for row in conn.execute(
+                f"SELECT id, data_json FROM cases WHERE id IN ({placeholders})", chunk
+            ):
+                result[str(row["id"])] = json.loads(row["data_json"])
+    return result
+
+
 def get_cases_for_agent_today(agent_id: int) -> list[dict]:
     today = today_str()
     cutoff = (utc_now() - timedelta(days=2)).isoformat()

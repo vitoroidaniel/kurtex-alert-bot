@@ -37,6 +37,16 @@ class LiveBoardProductionStorageTests(unittest.TestCase):
             },
         )
 
+    def test_batch_case_read_preserves_missing_ids_and_deduplicates(self):
+        with patch.object(db, "read_conn", wraps=db.read_conn) as read:
+            result = case_store.get_cases_by_ids(["CASE-8501", "missing", "CASE-8501"])
+            self.assertEqual(set(result), {"CASE-8501"})
+            self.assertEqual(result["CASE-8501"], case_store.get_case("CASE-8501"))
+            self.assertEqual(read.call_count, 2)  # one batched read, one reference read
+        with patch.object(db, "read_conn") as read:
+            self.assertEqual(case_store.get_cases_by_ids([]), {})
+            read.assert_not_called()
+
     def test_normalized_columns_and_event_stream_sync(self):
         cursor0 = db.get_latest_event_cursor(self.data_dir)
         self.assertGreater(cursor0, 0)
