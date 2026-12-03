@@ -1,2 +1,15 @@
+# Local Python and build artifacts
 __pycache__/
-*.pyc
+*.py[cod]
+.venv/
+.pytest_cache/
+.coverage
+validation-test-output.txt
+.env
+.env.*
+!.env.example
+/data/*
+!/data/README.md
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm

@@ -5,6 +5,8 @@ Speech is transcribed separately; acoustic diagnosis and unsampled moments are
 not claimed. This module never modifies Telegram case/media workflows.
 """
 import base64
+import io
+import zipfile
 import json
 import os
 from pathlib import Path
@@ -99,8 +101,6 @@ def process_video(raw, suffix, transcriber=None):
         raise ValueError('Video processing timed out or decoder is unavailable. Try a shorter MP4.') from exc
     finally:VIDEO_SLOTS.release()
 
-import csv
-import io
 
 def register_ai_media(*,
     chat_storage,
@@ -151,25 +151,47 @@ def register_ai_media(*,
             from openpyxl import load_workbook
             wb=load_workbook(io.BytesIO(raw),read_only=True,data_only=True)
             rows=[]
-            for ws in wb.worksheets[:20]:
-                rows.append("SHEET: "+ws.title)
-                for row in ws.iter_rows(values_only=True):
-                    vals=[str(v) for v in row if v is not None]
-                    if vals: rows.append(" | ".join(vals))
-                    if sum(len(x) for x in rows)>120000: break
+            remaining=120000
+            try:
+                for ws in wb.worksheets[:20]:
+                    if remaining <= 0:
+                        break
+                    label = "SHEET: "+ws.title
+                    rows.append(label[:remaining])
+                    remaining -= len(label)+1
+                    for row in ws.iter_rows(max_row=20000, max_col=256, values_only=True):
+                        if remaining <= 0:
+                            break
+                        vals=[str(v) for v in row if v is not None]
+                        if vals:
+                            line=" | ".join(vals)[:remaining]
+                            rows.append(line)
+                            remaining -= len(line)+1
+            finally:
+                wb.close()
             text="\n".join(rows)
         elif ext==".zip":
-            import zipfile
-            z=zipfile.ZipFile(io.BytesIO(raw))
-            names=[x.filename for x in z.infolist() if not x.is_dir()][:500]
-            snippets=[]
-            for info in z.infolist()[:100]:
-                if info.is_dir() or info.file_size>500000: continue
-                if Path(info.filename).suffix.lower() in (".txt",".md",".csv",".json",".py",".js",".css",".html"):
-                    try:
-                        snippets.append("\nFILE: "+info.filename+"\n"+z.read(info).decode("utf-8","replace")[:12000])
-                    except Exception: pass
-            text="ZIP CONTENTS:\n"+"\n".join(names)+"\n"+"".join(snippets)
+            with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                infos=z.infolist()
+                names=[x.filename for x in infos if not x.is_dir()][:500]
+                prefix="ZIP CONTENTS:\n"+"\n".join(names)+"\n"
+                snippets=[]
+                remaining=max(0,120000-len(prefix))
+                for info in infos[:100]:
+                    if remaining <= 0:
+                        break
+                    if info.is_dir() or info.file_size>500000:
+                        continue
+                    if Path(info.filename).suffix.lower() in (".txt",".md",".csv",".json",".py",".js",".css",".html"):
+                        try:
+                            with z.open(info) as member:
+                                chunk=member.read(min(48000, remaining*4))
+                            snippet=("\nFILE: "+info.filename+"\n"+chunk.decode("utf-8","replace")[:12000])[:remaining]
+                            snippets.append(snippet)
+                            remaining-=len(snippet)
+                        except (OSError, RuntimeError, zipfile.BadZipFile):
+                            continue
+                text=prefix+"".join(snippets)
         else: raise ValueError("Supported files: MP4, MOV, WEBM, WAV, MP3, M4A, OGG, AAC, JPG, PNG, WEBP, PDF, DOCX, XLSX, ZIP, TXT, MD, CSV and JSON")
         text=text.strip()
         if not text: raise ValueError("No readable text was found in this file")

@@ -201,7 +201,7 @@ def workspace_revision(case: dict) -> str:
 
 
 def mark_missed(case_id: str) -> None:
-    with db.write_tx(_storage_dir()) as conn:
+    with db.write_tx(_storage_dir(), case_id=case_id) as conn:
         row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
         if not row:
             return
@@ -213,7 +213,7 @@ def mark_missed(case_id: str) -> None:
 
 
 def set_report_msg_id(case_id: str, msg_id: int) -> None:
-    with db.write_tx(_storage_dir()) as conn:
+    with db.write_tx(_storage_dir(), case_id=case_id) as conn:
         row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
         if not row:
             return

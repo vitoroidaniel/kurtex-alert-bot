@@ -180,10 +180,10 @@ def read_conn(data_dir: Path | str | None = None):
 
 
 @contextmanager
-def write_tx(data_dir: Path | str | None = None):
+def write_tx(data_dir: Path | str | None = None, *, case_id=None):
     if postgres_enabled():
         from backend.storage.postgres_core import connect
-        with connect(write=True) as conn:
+        with connect(write=True, scope=f"case:{case_id}" if case_id is not None else None) as conn:
             yield conn
         return
     conn, _ = _ensure_ready(data_dir)

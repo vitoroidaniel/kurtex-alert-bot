@@ -35,7 +35,7 @@ def register_commands(_storage_dir, _upsert_case_row, now_iso, _is_active_live_b
         }
         if should_auto_move_to_test_lane(case):
             case["board_stage"] = TEST_LANE_STAGE
-        with db.write_tx(_storage_dir()) as conn:
+        with db.write_tx(_storage_dir(), case_id=case_id) as conn:
             _upsert_case_row(conn, case)
         logger.info("Case %s created", case_id)
         return case
@@ -49,7 +49,7 @@ def register_commands(_storage_dir, _upsert_case_row, now_iso, _is_active_live_b
         allow_reassign: bool = False,
     ) -> Optional[dict]:
         """Atomically claim an unassigned case, or explicitly reassign it."""
-        with db.write_tx(_storage_dir()) as conn:
+        with db.write_tx(_storage_dir(), case_id=case_id) as conn:
             row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
             if not row:
                 logger.warning("assign_case: %s not found", case_id)
@@ -83,7 +83,7 @@ def register_commands(_storage_dir, _upsert_case_row, now_iso, _is_active_live_b
 
 
     def report_case(case_id: str, notes: Optional[str] = "case reported") -> Optional[dict]:
-        with db.write_tx(_storage_dir()) as conn:
+        with db.write_tx(_storage_dir(), case_id=case_id) as conn:
             row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
             if not row:
                 return None
@@ -100,7 +100,7 @@ def register_commands(_storage_dir, _upsert_case_row, now_iso, _is_active_live_b
         """Persist report fields atomically without reopening a concurrently closed case."""
         saved_snapshot = None
         storage_dir = _storage_dir()
-        with db.write_tx(storage_dir) as conn:
+        with db.write_tx(storage_dir, case_id=case_id) as conn:
             row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
             if not row:
                 return None
@@ -145,7 +145,7 @@ def register_commands(_storage_dir, _upsert_case_row, now_iso, _is_active_live_b
             return None
         import uuid
 
-        with db.write_tx(_storage_dir()) as conn:
+        with db.write_tx(_storage_dir(), case_id=case_id) as conn:
             row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
             if not row:
                 return None
@@ -214,7 +214,7 @@ def register_commands(_storage_dir, _upsert_case_row, now_iso, _is_active_live_b
         closed_by_name: Optional[str] = None,
     ) -> Optional[dict]:
         """Close from Telegram and leave reported cases open for Live Board review."""
-        with db.write_tx(_storage_dir()) as conn:
+        with db.write_tx(_storage_dir(), case_id=case_id) as conn:
             row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
             if not row:
                 return None

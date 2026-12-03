@@ -163,7 +163,10 @@ def append_case_event(
     summary: dict | None = None,
     created_at: str = "",
 ) -> int:
-    """Append an immutable event to the delta stream and return the new cursor ID."""
+    """Allocate event IDs in commit order, even for independent case writers."""
+    # Acquired only after the case/children update. Held until commit; a later
+    # transaction cannot publish a higher cursor ahead of an uncommitted event.
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('kurtex-core-case-events-v1',0))")
     cur = conn.execute(
         """INSERT INTO case_events(case_id, event_type, actor_id, actor_name, summary_json, created_at)
            VALUES(%s,%s,%s,%s,%s,%s) RETURNING id""",

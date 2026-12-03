@@ -36,7 +36,7 @@ def register_attachments(_storage_dir, _upsert_case_row, now_iso, is_maintenance
         new_version_id=None,
         version_meta=None,
     ):
-        with db.write_tx(_storage_dir()) as conn:
+        with db.write_tx(_storage_dir(), case_id=case_id) as conn:
             row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
             case = json.loads(row["data_json"]) if row else None
             if not case or not is_maintenance_report(case):
@@ -189,7 +189,7 @@ def register_attachments(_storage_dir, _upsert_case_row, now_iso, is_maintenance
 
 
     def workspace_telegram_media_remove(actor, case_id: str, index: int):
-        with db.write_tx(_storage_dir()) as conn:
+        with db.write_tx(_storage_dir(), case_id=case_id) as conn:
             row = conn.execute("SELECT data_json FROM cases WHERE id=?", (case_id,)).fetchone()
             case = json.loads(row["data_json"]) if row else None
             if not case or not is_maintenance_report(case):

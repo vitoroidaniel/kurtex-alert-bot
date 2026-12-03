@@ -115,7 +115,7 @@ class Connection:
 
 
 @contextmanager
-def connect(*,write=False):
+def connect(*,write=False,scope=None):
     from backend.database.transactions import core_transaction
-    with core_transaction(write=write) as raw:
+    with core_transaction(write=write,scope=scope) as raw:
         yield Connection(raw)
