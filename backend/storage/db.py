@@ -915,8 +915,17 @@ def _ensure_ready(data_dir: Path | str | None = None) -> tuple[sqlite3.Connectio
     return conn, d
 
 
+def postgres_enabled() -> bool:
+    return os.getenv("KURTEX_CORE_STORAGE") == "postgres"
+
+
 @contextmanager
-def read_conn(data_dir: Path | str | None = None) -> Iterator[sqlite3.Connection]:
+def read_conn(data_dir: Path | str | None = None):
+    if postgres_enabled():
+        from backend.storage.postgres_core import connect
+        with connect() as conn:
+            yield conn
+        return
     conn, _ = _ensure_ready(data_dir)
     try:
         yield conn
@@ -925,7 +934,12 @@ def read_conn(data_dir: Path | str | None = None) -> Iterator[sqlite3.Connection
 
 
 @contextmanager
-def write_tx(data_dir: Path | str | None = None) -> Iterator[sqlite3.Connection]:
+def write_tx(data_dir: Path | str | None = None):
+    if postgres_enabled():
+        from backend.storage.postgres_core import connect
+        with connect(write=True) as conn:
+            yield conn
+        return
     conn, _ = _ensure_ready(data_dir)
     try:
         for attempt in range(8):
