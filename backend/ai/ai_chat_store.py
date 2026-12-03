@@ -15,6 +15,9 @@ class ChatStore:
         self.media=self.root/'ai_media'
         self.media.mkdir(parents=True,exist_ok=True)
         self.db=self.root/'ai_chats.sqlite3'
+        from backend.storage import postgres_aux
+        if postgres_aux.enabled():
+            return
         with self.connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, chats TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS metadata (id TEXT PRIMARY KEY)')
@@ -27,6 +30,11 @@ class ChatStore:
                 db.execute("INSERT INTO metadata VALUES ('legacy_import')")
     @contextmanager
     def connect(self):
+        from backend.storage import postgres_aux
+        if postgres_aux.enabled():
+            with postgres_aux.connect("kurtex_ai_chats") as db:
+                yield db
+            return
         with closing(sqlite3.connect(self.db, timeout=10)) as db:
             db.execute('PRAGMA busy_timeout=10000')
             with db:
@@ -67,7 +75,7 @@ class ChatStore:
     def save(self,key,chats):
         content=json.dumps(self.externalize(chats[-100:]),ensure_ascii=False,separators=(',',':'))
         with self.connect() as db:
-            db.execute('INSERT OR REPLACE INTO users VALUES (?,?)',(key,content))
+            db.execute('INSERT INTO users(id,chats) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET chats=excluded.chats',(key,content))
     def hydrate(self,item):
         item=dict(item)
         if item.get('kind')=='video':
