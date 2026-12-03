@@ -37,3 +37,16 @@ class RepairSpendTests(unittest.TestCase):
         self.assertEqual(result["trend"][0]["total_cents"], 170050)
         self.assertEqual(result["expensive"][0]["id"], "1")
         self.assertEqual(build_repair_spend(rows, *period_bounds("month", "2026-12-03"), "month", "reefer")["summary"]["cases"], 0)
+
+    def test_previous_period_comparison(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        def row(id, day, amount):
+            return {"id": id, "status": "reported", "unit_number": "12", "issue_text": "Air leak",
+                    "vehicle_type": "truck", "reported_at": day + "T12:00:00Z", "amount": amount}
+        rows = [row("a", "2026-12-02", "100"), row("b", "2026-11-02", "50"), row("c", "2026-11-10", "900"), row("b", "2026-11-02", "50")]
+        with patch("backend.core.repair_spend.chicago_now", return_value=datetime(2026,12,3,12,tzinfo=timezone.utc)):
+            result = build_repair_spend(rows, *period_bounds("month", "2026-12-03"), "month")
+        self.assertEqual(result["summary"]["total_cents"], 10000)
+        self.assertEqual(result["comparison"]["total_cents"], 5000)
+        self.assertEqual(result["comparison"]["end"], "2026-11-03")

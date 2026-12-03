@@ -71,6 +71,15 @@ def _finish(row):
 def build_repair_spend(cases, start, end, period, equipment="all"):
     groups = {name: {} for name in ("shops", "drivers", "units", "categories", "equipment", "agents")}
     overall = _new("All repairs")
+    previous_total = _new("Previous period")
+    today = chicago_now().date()
+    previous_start, previous_end = period_bounds(period, (start - timedelta(days=1)).isoformat())
+    # Compare a period in progress to the same number of calendar days in its predecessor.
+    if start <= today < end:
+        previous_end = min(previous_end, previous_start + (today - start) + timedelta(days=1))
+    start_key, end_key = start.isoformat(), end.isoformat()
+    previous_start_key, previous_end_key = previous_start.isoformat(), previous_end.isoformat()
+    previous_seen = set()
     closed = _new("Closed")
     active = _new("Not closed")
     buckets = {}
@@ -102,9 +111,21 @@ def build_repair_spend(cases, start, end, period, equipment="all"):
         if not stamp:
             undated += 1
             continue
-        if not start.isoformat() <= stamp < end.isoformat():
+        in_current = start_key <= stamp < end_key
+        in_previous = previous_start_key <= stamp < previous_end_key
+        if not in_current and not in_previous:
             continue
         cid = _text(case.get("id"))
+        if in_previous:
+            if cid and cid in previous_seen:
+                continue
+            if cid:
+                previous_seen.add(cid)
+            raw = case.get("amount")
+            if raw is None or str(raw).strip() == "":
+                raw = case.get("repair_amount")
+            _add(previous_total, amount_cents(raw))
+            continue
         if cid and cid in seen:
             continue
         if cid:
@@ -146,7 +167,9 @@ def build_repair_spend(cases, start, end, period, equipment="all"):
     return {
         "period": period, "start": start.isoformat(), "end": (end-timedelta(days=1)).isoformat(),
         "previous": (start-timedelta(days=1)).isoformat(), "next": end.isoformat(),
-        "today": chicago_now().date().isoformat(), "timezone": "America/Chicago", "currency": "USD",
+        "today": today.isoformat(), "timezone": "America/Chicago", "currency": "USD",
+        "comparison": {**_finish(previous_total), "start": previous_start_key,
+                       "end": (previous_end-timedelta(days=1)).isoformat()},
         "summary": {**_finish(overall), "missing_amount": overall["cases"]-overall["priced"], "undated": undated},
         "closed": _finish(closed), "active": _finish(active), "trend": [_finish(r) for r in buckets.values()],
         "tiers": [_finish(r) for r in tiers], "rankings": rankings,
