@@ -46,6 +46,12 @@ def main():
         from backend.storage.postgres_auth import initialize
         initialize("/app/data")
         print("PostgreSQL authentication runtime initialized", flush=True)
+    if os.getenv("KURTEX_AUX_STORAGE") == "postgres":
+        import json
+        from backend.storage.postgres_aux import initialize, SPECS
+        for schema in SPECS:
+            counts = initialize(schema, "/app/data")
+            print("POSTGRES_AUX_READY " + json.dumps({"schema": schema, "counts": counts}), flush=True)
     if os.getenv("KURTEX_PARTS_DATABASE_URL"):
         from backend.storage.postgres_parts_catalog import pool
         pool()
