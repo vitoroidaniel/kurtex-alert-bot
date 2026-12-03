@@ -272,14 +272,23 @@ from backend.core.test_case_rules import (
 def is_testing(c):
     if not isinstance(c, dict):
         return False
-    return bool(c.get("is_test") or c.get("is_testing"))
+    # Recognize the exact markers used by the retired staging fixture
+    # generators. A real report mentioning a test is not a fixture.
+    cid = str(c.get("id") or c.get("full_id") or "")
+    generated = (
+        (c.get("synthetic_dataset") == "staging-load-v1" and
+         re.fullmatch(r"stg-load-v1-[0-9]+", cid) is not None)
+        or (c.get("synthetic_dataset") == "staging-capacity-v2" and
+            re.fullmatch(r"stg-capacity-v2-[0-9]+", cid) is not None)
+    )
+    return bool(c.get("is_test") or c.get("is_testing") or generated)
 
 
 def is_history_test_case(c):
     """Identify test-lane, testing-group, or test-text dummy cases to omit from Case History."""
     if not isinstance(c, dict):
         return False
-    if str(c.get("board_stage") or "").strip().lower() == "test":
+    if is_testing(c) or str(c.get("board_stage") or "").strip().lower() == "test":
         return True
     return is_auto_test_report(c)
 
