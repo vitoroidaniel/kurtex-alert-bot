@@ -198,8 +198,10 @@ class UrgentTicketAlertsTests(unittest.TestCase):
         self.assertIn("&lt;script&gt;", html_text)
         self.assertIn("&lt;b&gt;Hack&lt;/b&gt;", html_text)
 
-    def test_server_py_wires_background_urgent_alert_and_parses_cleanly(self):
-        source = (ROOT / "api" / "server.py").read_text(encoding="utf-8")
+    def test_support_routes_wire_background_urgent_alert_and_parse_cleanly(self):
+        source = (ROOT / "api" / "routes" / "support.py").read_text(encoding="utf-8")
+        server = (ROOT / "api" / "server.py").read_text(encoding="utf-8")
+        self.assertIn("register_support_routes(", server)
         ast.parse(source)
         self.assertIn("from backend.ai.urgent_ticket_alerts import dispatch_urgent_ticket_alert", source)
         self.assertIn("urgent-ticket-alert-", source)

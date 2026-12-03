@@ -8,11 +8,13 @@ from unittest.mock import patch
 os.environ.setdefault("BOT_TOKEN", "123456:TESTTOKEN")
 from api import server
 from backend.storage import db
+from backend.database.repositories.notifications import NotificationRepository
 
 
 class NotificationInboxTests(unittest.TestCase):
     def test_read_and_delete_are_persistent_and_account_scoped(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(server, "DATA_DIR", Path(tmp)):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                server._notification_service, "repository", NotificationRepository(db, Path(tmp))):
             with db.write_tx(Path(tmp)) as conn:
                 for nid, uid in (("a", "101"), ("b", "101"), ("other", "102")):
                     item = {"id": nid, "user": uid, "kind": "case_priority", "seen": False}
