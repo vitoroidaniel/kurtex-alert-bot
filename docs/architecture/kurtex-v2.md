@@ -60,3 +60,32 @@ Optional history sort supports newest, oldest, unit, driver and status. Non-defa
 
 ### Phase 09/10 gates
 Use `scripts.v2_restore_verify` on a verified offline backup to restore to a new file, check SQLite integrity and foreign keys, and reconcile every table's row counts and order-independent fingerprints. Never overwrite the live file. Production cutover requires separate verified PostgreSQL and object-store recovery, authorization/concurrency/browser tests, write fencing, final reconciliation and a tested rollback. No production data migration or automatic restore is enabled by this change.
+
+### Isolated 50-agent capacity check
+
+Run the PostgreSQL API integration test with `KURTEX_TEST_CAPACITY_CASES` set to
+`10000`, `50000`, or `100000`. The test requires an empty dedicated loopback
+PostgreSQL database named `kurtex_test`. It refuses existing Kurtex schemas.
+The optional archive rows are synthetic and do not go to Railway staging.
+
+```sh
+KURTEX_TEST_CAPACITY_CASES=100000 \
+python -m unittest discover -s tests -p 'test_phase3_postgres_api.py' -v
+```
+
+The test starts 50 authenticated detail reads together, then starts 50 rank
+changes together. It checks the final ranks and event counts. At the optional
+scales it also measures a single literal history search with an exact total.
+The timings include the Flask request but exclude network and browser rendering.
+
+PostgreSQL 16.2, isolated results on the code in `42cfc91`:
+
+| Cases | Case read p95 | Rank write p95 | Single history search |
+| ---: | ---: | ---: | ---: |
+| 10,000 | 206 ms | 261 ms | 104 ms |
+| 50,000 | 264 ms | 237 ms | 505 ms |
+| 100,000 | 258 ms | 295 ms | 959 ms |
+
+All requests in these runs succeeded, with no missing or duplicate rank events.
+The typical read target of 150 ms remains unmet in the burst test. The 100,000-case
+history result requires further optimization and repeated p95 measurement.
