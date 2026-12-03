@@ -571,8 +571,9 @@ def save_order(group, ids, expected_version, actor_id, *, manager=False, data_di
         raise ValueError("The card order has repeated case IDs.")
     if isinstance(expected_version, bool) or not isinstance(expected_version, int) or expected_version < 0:
         raise ValueError("Invalid order version.")
-    if not manager and group != f"agent_workflow:agent:{actor_id}":
-        raise PermissionError("Only a lead can reorder other agents' or workflow columns.")
+    # The API verifies current membership, case access and CSRF before calling
+    # this function. Ordering is collaborative across all valid active lanes;
+    # membership validation below prevents using ordering to move cases.
     with db.write_tx(data_dir) as conn:
         row = conn.execute("SELECT version,data_json FROM kv_state WHERE key=?", (KEY,)).fetchone()
         version = int(row["version"]) if row else 0

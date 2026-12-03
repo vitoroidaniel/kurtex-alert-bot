@@ -33,9 +33,24 @@ class LiveBoardCollaborationTests(unittest.TestCase):
             save_order('agent_workflow:agent:11', ['case-a','case-b'], 0, 11,
                        manager=False, data_dir=self.data_dir)
 
-    def test_foreign_lane_and_duplicate_ids_rejected(self):
-        with self.assertRaises(PermissionError):
+    def test_agent_can_reorder_other_agent_and_workflow_lanes(self):
+        with db.write_tx(self.data_dir) as conn:
+            conn.execute("UPDATE cases SET agent_id=12 WHERE id IN ('case-a','case-b')")
+            conn.execute("UPDATE cases SET data_json=? WHERE id='case-c'",
+                         (json.dumps({'board_stage':'to_yard'}),))
+        result = save_order('agent_workflow:agent:12', ['case-b','case-a'], 0,
+                            11, manager=False, data_dir=self.data_dir)
+        self.assertEqual(result['groups']['agent_workflow:agent:12'], ['case-b','case-a'])
+        result = save_order('agent_workflow:stage:to_yard', ['case-c'], 1,
+                            11, manager=False, data_dir=self.data_dir)
+        self.assertEqual(result['groups']['agent_workflow:stage:to_yard'], ['case-c'])
+
+    def test_cross_lane_ids_and_duplicate_ids_rejected(self):
+        with self.assertRaises(ValueError):
             save_order('agent_workflow:agent:12', ['case-a'], 0, 11,
+                       manager=False, data_dir=self.data_dir)
+        with self.assertRaises(ValueError):
+            save_order('agent_workflow:stage:to_yard', ['case-a'], 0, 11,
                        manager=False, data_dir=self.data_dir)
         with self.assertRaises(ValueError):
             save_order('agent_workflow:agent:11', ['case-a','case-a'], 0, 11,
