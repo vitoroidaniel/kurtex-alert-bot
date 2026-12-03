@@ -248,4 +248,22 @@ CREATE INDEX idx_cases_active_reported_cursor
 CREATE INDEX idx_workspace_presence_expiry ON workspace_presence(expires_at);
 
 ALTER TABLE cases ADD CONSTRAINT cases_payload_valid CHECK (jsonb_typeof(data_json::jsonb) = 'object');
+
+CREATE FUNCTION core_search_document(payload text) RETURNS tsvector
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $fn$
+    SELECT to_tsvector('pg_catalog.simple'::regconfig,
+      coalesce(payload::jsonb->>'unit_number','') || ' ' ||
+      coalesce(payload::jsonb->>'issue_text','') || ' ' ||
+      coalesce(payload::jsonb->>'driver_name','') || ' ' ||
+      coalesce(payload::jsonb->>'report_driver','') || ' ' ||
+      coalesce(payload::jsonb->>'group_name','') || ' ' ||
+      coalesce(payload::jsonb->>'agent_name','') || ' ' ||
+      coalesce(payload::jsonb->>'description','') || ' ' ||
+      coalesce(payload::jsonb->>'comments','') || ' ' ||
+      coalesce(payload::jsonb->>'notes','') || ' ' ||
+      coalesce((SELECT string_agg(note->>'text',' ') FROM jsonb_array_elements(
+       CASE WHEN jsonb_typeof(payload::jsonb->'workspace_notes')='array'
+       THEN payload::jsonb->'workspace_notes' ELSE '[]'::jsonb END) note),''))
+$fn$;
+CREATE INDEX idx_cases_pg_search ON cases USING gin (core_search_document(data_json));
 """
