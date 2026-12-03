@@ -15,6 +15,12 @@ from backend.storage.postgres_runtime import pool
 from scripts.postgres_rehearsal import fingerprint
 
 SPECS={
+ "kurtex_ai_budget": (
+    "ai_usage_budget.sqlite3", ("ai_budget",),
+    """CREATE TABLE ai_budget(actor text,category text,ts bigint);
+       CREATE INDEX ai_budget_ts ON ai_budget(ts);
+       CREATE INDEX ai_budget_category_ts ON ai_budget(category,ts);
+       CREATE INDEX ai_budget_actor_category_ts ON ai_budget(actor,category,ts)"""),
  "kurtex_ai_chats": (
     "ai_chats.sqlite3", ("users","metadata"),
     """CREATE TABLE users(id text PRIMARY KEY,chats text NOT NULL);
