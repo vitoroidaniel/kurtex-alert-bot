@@ -32,3 +32,16 @@ Run candidate integration tests with KURTEX_TEST_POSTGRES_URL pointing only at a
 6. Fence writers; reconcile final delta; explicitly enable PostgreSQL for all participating services together. No automatic schema switch on startup. Never delete SQLite during this phase; retain read-only rollback snapshot and define treatment of post-cutover writes.
 
 No live database routing or Railway variable change is introduced by this slice.
+
+
+## Unified multi-store migration (schema ledger v2)
+
+The new scripts.phase2_import_all command accepts two verified Phase 1 bundles and creates one new PostgreSQL candidate schema in one transaction. It imports case payloads and children, typed users/roles/shifts/notifications/preferences, login codes, remember grants, message-cleanup records and Smart Lists (including archived lists, entries, appearances and audit history). It preserves all SQLite tables and row values, including unknown stores, blobs, SQLite sequence rows and original schema definitions, in a restricted legacy archive. It checks every raw archived row by ordered SHA-256 and verifies typed domains separately. This is not a substitute for the original backup: hidden virtual-table columns, physical DB pages and non-database files are not reconstructed from the archive. Files and legacy JSON are catalogued by hash, but their bytes remain in the original bundle. AI, knowledge, support, alert state and event cursors are archived only until runtime mappings exist.
+
+    python -m scripts.phase2_import_all /private/bundles/backend-RUN /private/bundles/dashboard-RUN --schema kurtex_candidate_run_id
+
+Use explicit --main-db, --smart-db and --backend-smart-db relative member paths when configured locations differ. Both Smart Lists stores are inspected; when both are present their mapped values must match exactly. Differences stop the migration. Reconcile ownership, list IDs and audit entries outside the live databases, then re-export verified bundles. Never discard one source just to pass this gate.
+
+The candidate DomainRepository implements bounded Smart Lists entry reads, user lookup, single-use account codes and remember grants (issue, consume, expiry, revocation and message cleanup). Authentication and permissions still run on SQLite; no application entry point enables these candidate methods. The archive contains private operational data and credential digests: isolate permissions and never grant ordinary API roles access to archive tables. Verify actual backup and restore, runtime write parity, role/access restrictions, smart-list ownership and audit sequences before any switch. CI has dedicated migration tests but execution evidence is required.
+
+Remaining Phase 2 gates: actual verified exports and imports, reconcile every raw and normalized representation, typed/runtime repositories for all remaining stores and mutations, full integration and load tests, one coordinated write fence and cutover with rollback/recovery. No live migration was performed by adding these tools.
