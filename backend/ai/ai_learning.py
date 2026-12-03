@@ -1,5 +1,6 @@
 """Auditable learning candidates. Only reviewed summaries enter shared retrieval."""
 import hashlib
+from contextlib import contextmanager, closing
 import json
 import sqlite3
 import uuid
@@ -9,6 +10,9 @@ from backend.ai.maintenance_ai import tokens, knowledge_excerpt
 class LearningStore:
     def __init__(self,path):
         self.path=path
+        from backend.storage import postgres_aux
+        if postgres_aux.enabled():
+            return
         with self.connect() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS lessons (
               id TEXT PRIMARY KEY, source_key TEXT UNIQUE, source_type TEXT,
@@ -16,8 +20,17 @@ class LearningStore:
               content TEXT DEFAULT '', tags TEXT DEFAULT '[]', reviewer TEXT,
               created_at TEXT, updated_at TEXT)''')
             db.execute('CREATE INDEX IF NOT EXISTS lessons_status ON lessons(status,updated_at)')
+    @contextmanager
     def connect(self):
-        db=sqlite3.connect(self.path,timeout=10);db.row_factory=sqlite3.Row;return db
+        from backend.storage import postgres_aux
+        if postgres_aux.enabled():
+            with postgres_aux.connect("kurtex_learning") as db:
+                yield db
+            return
+        with closing(sqlite3.connect(self.path,timeout=10)) as db:
+            db.row_factory=sqlite3.Row
+            with db:
+                yield db
     def capture(self,source_key,source_type,title,evidence):
         evidence=str(evidence)[:40000];digest=hashlib.sha256(evidence.encode()).hexdigest()
         now=datetime.now(timezone.utc).isoformat()
