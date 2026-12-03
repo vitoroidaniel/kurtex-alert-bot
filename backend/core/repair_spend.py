@@ -68,7 +68,7 @@ def _finish(row):
     return {**row, "average_cents": round(row["total_cents"] / row["priced"]) if row["priced"] else None}
 
 
-def build_repair_spend(cases, start, end, period, equipment="all"):
+def build_repair_spend(cases, start, end, period, equipment="all", dataset="real"):
     groups = {name: {} for name in ("shops", "drivers", "units", "categories", "equipment", "agents")}
     overall = _new("All repairs")
     previous_total = _new("Previous period")
@@ -92,12 +92,15 @@ def build_repair_spend(cases, start, end, period, equipment="all"):
     expensive = []
     seen = set()
     undated = 0
+    excluded_simulated = 0
+    latest_report = ""
     for case in cases:
         if not isinstance(case, dict):
             continue
-        if (case.get("is_test") or case.get("is_testing") or case.get("synthetic_dataset")
-                or str(case.get("id") or "").startswith(("stg-load-v1-", "stg-capacity-v2-"))
-                or str(case.get("board_stage") or "").lower() == "test" or is_auto_test_report(case)):
+        synthetic = bool(case.get("synthetic_dataset") or
+                         str(case.get("id") or "").startswith(("stg-load-v1-", "stg-capacity-v2-")))
+        if (case.get("is_test") or case.get("is_testing") or
+                str(case.get("board_stage") or "").lower() == "test" or is_auto_test_report(case)):
             continue
         status = str(case.get("status") or "").lower()
         if status in ("missed", "deleted", "cancelled", "canceled"):
@@ -109,9 +112,14 @@ def build_repair_spend(cases, start, end, period, equipment="all"):
         if equipment != "all" and kind != equipment:
             continue
         stamp = chicago_date_str(case.get("reported_at")) or chicago_date_str(case.get("opened_at"))
+        if synthetic != (dataset == "simulation"):
+            if synthetic and stamp and start_key <= stamp < end_key:
+                excluded_simulated += 1
+            continue
         if not stamp:
             undated += 1
             continue
+        latest_report = max(latest_report, stamp)
         in_current = start_key <= stamp < end_key
         in_previous = previous_start_key <= stamp < previous_end_key
         if not in_current and not in_previous:
@@ -166,6 +174,7 @@ def build_repair_spend(cases, start, end, period, equipment="all"):
         }
     expensive.sort(key=lambda r: (-r["cost_cents"], r["date"], r["id"]))
     return {
+        "dataset": dataset, "excluded_simulated": excluded_simulated, "latest_report": latest_report,
         "period": period, "start": start.isoformat(), "end": (end-timedelta(days=1)).isoformat(),
         "previous": (start-timedelta(days=1)).isoformat(), "next": end.isoformat(),
         "today": today.isoformat(), "timezone": "America/Chicago", "currency": "USD",

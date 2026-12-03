@@ -1437,8 +1437,13 @@ def register_workspace_routes(server):
             start, end = period_bounds(period, anchor)
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
+        dataset = request.args.get("dataset", "real")
+        if dataset not in ("real", "simulation"):
+            return jsonify({"error": "Invalid data source."}), 400
+        if dataset == "simulation" and str(actor.get("role") or "").lower() != "developer":
+            return jsonify({"error": "Simulation analytics are developer-only."}), 403
         cases = server.load_cases()
-        result = build_repair_spend(cases, start, end, period, equipment)
+        result = build_repair_spend(cases, start, end, period, equipment, dataset)
         result["stale"] = bool(getattr(g, "case_data_stale", False))
         return jsonify(result)
 

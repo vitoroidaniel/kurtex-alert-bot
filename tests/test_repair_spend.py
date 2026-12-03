@@ -60,3 +60,13 @@ class RepairSpendTests(unittest.TestCase):
         result = build_repair_spend(rows, *period_bounds("month", "2026-12-03"), "month")
         self.assertEqual(result["summary"]["total_cents"], 10000)
         self.assertEqual(result["comparison"]["total_cents"], 0)
+
+    def test_simulation_dataset_is_separate(self):
+        rows = [{"id": "stg-capacity-v2-1", "status": "reported", "unit_number": "CAP100", "issue_text": "Air leak", "vehicle_type": "truck", "reported_at": "2026-12-02T12:00:00Z", "amount": "250", "synthetic_dataset": "staging-capacity-v2"}, {"id": "real-1", "status": "reported", "unit_number": "42", "issue_text": "Air leak", "vehicle_type": "truck", "reported_at": "2026-12-02T12:00:00Z", "amount": "100"}]
+        bounds = period_bounds("month", "2026-12-03")
+        real = build_repair_spend(rows, *bounds, "month")
+        simulated = build_repair_spend(rows, *bounds, "month", dataset="simulation")
+        self.assertEqual(real["summary"]["total_cents"], 10000)
+        self.assertEqual(real["excluded_simulated"], 1)
+        self.assertEqual(simulated["summary"]["total_cents"], 25000)
+        self.assertEqual(simulated["dataset"], "simulation")
