@@ -20,6 +20,9 @@ USEFUL_FIELDS=(
 class FleetKnowledgeStore:
     def __init__(self,path):
         self.path=path
+        from backend.storage import postgres_aux
+        if postgres_aux.enabled():
+            return
         with self.connect() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS fleet_cases (
               case_id TEXT PRIMARY KEY, fingerprint TEXT, status TEXT, searchable TEXT,
@@ -28,6 +31,11 @@ class FleetKnowledgeStore:
             db.execute('CREATE TABLE IF NOT EXISTS deleted_case_ids (case_id TEXT PRIMARY KEY)')
     @contextmanager
     def connect(self):
+        from backend.storage import postgres_aux
+        if postgres_aux.enabled():
+            with postgres_aux.connect("kurtex_knowledge") as db:
+                yield db
+            return
         db=sqlite3.connect(self.path,timeout=10);db.row_factory=sqlite3.Row
         try:
             db.execute('PRAGMA busy_timeout=10000')
