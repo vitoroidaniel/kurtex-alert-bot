@@ -101,13 +101,29 @@ def initialize(root):
                     completed_at timestamptz NOT NULL DEFAULT now())""")
                 target.execute("INSERT INTO migration_receipt(version,counts,backup_key) VALUES(1,%s,%s)",
                                (Jsonb(counts),backup_key))
-                # Native transaction rollback is tested without modifying any imported record.
+                # Exercise the real case mutation repository and normalized children
+                # against PostgreSQL before publishing the migration. No fixture persists.
+                from backend.storage.postgres_core import Connection
+                from backend.storage.case_store import _upsert_case_row
                 target.execute("SAVEPOINT core_smoke")
-                target.execute("INSERT INTO meta(key,value) VALUES('postgres_core_smoke','1')")
-                if target.execute("SELECT value FROM meta WHERE key='postgres_core_smoke'").fetchone()!=("1",):
-                    raise RuntimeError("Core write smoke check failed")
+                adapter=Connection(target)
+                cid="core-smoke-"+uuid.uuid4().hex
+                case={"id":cid,"status":"reported","opened_at":"2026-01-01T00:00:00+00:00",
+                      "board_stage":"monitoring","workspace_notes":[{"id":cid+"-note","text":"rollback fixture"}]}
+                _upsert_case_row(adapter,case,event_type="created")
+                saved=adapter.execute("SELECT data_json,board_stage,notes_count FROM cases WHERE id=?",(cid,)).fetchone()
+                if not saved or json.loads(saved[0])!=case or saved["board_stage"]!="monitoring" or saved["notes_count"]!=1:
+                    raise RuntimeError("Core case mutation smoke check failed")
+                if adapter.execute("SELECT count(*) FROM case_events WHERE case_id=?",(cid,)).fetchone()[0]!=1:
+                    raise RuntimeError("Core event smoke check failed")
+                if adapter.execute("SELECT count(*) FROM case_notes WHERE case_id=?",(cid,)).fetchone()[0]!=1:
+                    raise RuntimeError("Core conversation smoke check failed")
+                if adapter.execute("SELECT count(*) FROM cases WHERE id=? AND core_search_document(data_json) @@ plainto_tsquery('pg_catalog.simple',?)",(cid,"rollback")).fetchone()[0]!=1:
+                    raise RuntimeError("Core indexed search smoke check failed")
                 target.execute("ROLLBACK TO SAVEPOINT core_smoke")
                 target.execute("RELEASE SAVEPOINT core_smoke")
+                if target.execute("SELECT count(*) FROM cases WHERE id=%s",(cid,)).fetchone()[0]:
+                    raise RuntimeError("Core smoke test rollback failed")
                 # Source is unchanged; startup must be the only writer during cutover.
                 source.execute("ROLLBACK")
             except BaseException:
