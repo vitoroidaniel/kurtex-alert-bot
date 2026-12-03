@@ -1419,6 +1419,29 @@ def register_workspace_routes(server):
             return jsonify({"ok": True, "categories": updated})
         return jsonify({"ok": True, "categories": current})
 
+    @app.route("/api/workspace/repair-spend", methods=["GET"])
+    def api_workspace_repair_spend():
+        actor, error = _workspace_actor_read()
+        if error:
+            return error
+        # The financial dashboard is explicitly manager-only; never trust UI visibility.
+        if actor.get("role") != "super_admin":
+            return jsonify({"error": "Repair spending is restricted to managers."}), 403
+        from backend.core.repair_spend import build_repair_spend, period_bounds
+        try:
+            period = request.args.get("period", "month")
+            anchor = request.args.get("date", "")
+            equipment = request.args.get("equipment", "all")
+            if equipment not in ("all", "truck", "trailer", "reefer"):
+                raise ValueError("Invalid equipment filter.")
+            start, end = period_bounds(period, anchor)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        cases = server.load_cases()
+        result = build_repair_spend(cases, start, end, period, equipment)
+        result["stale"] = bool(getattr(g, "case_data_stale", False))
+        return jsonify(result)
+
     @app.route("/api/workspace/proofs", methods=["GET"])
     def api_workspace_proofs():
         actor, error = _workspace_actor_read()
