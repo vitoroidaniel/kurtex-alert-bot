@@ -1,4 +1,4 @@
-"""Bounded SQLite history queries without loading a global case snapshot."""
+"""Bounded PostgreSQL and SQLite history queries without a global case snapshot."""
 import base64
 import binascii
 import json
@@ -17,13 +17,17 @@ def case_unit_key(case):
 
 
 def iter_done(data_dir):
-    """Yield closed board cases from one SQLite read snapshot for exports."""
+    """Yield closed board cases from one read snapshot with bounded buffering."""
+    postgres = db.postgres_enabled()
+    query = "SELECT data_json FROM cases WHERE " + (PG_DONE_WHERE if postgres else DONE_WHERE) + " ORDER BY opened_at DESC, id DESC"
     with db.read_conn(data_dir) as conn:
-        rows = conn.execute(
-            "SELECT data_json FROM cases WHERE " + (PG_DONE_WHERE if db.postgres_enabled() else DONE_WHERE) + " ORDER BY opened_at DESC, id DESC"
-        )
-        for row in rows:
-            yield json.loads(row["data_json"])
+        if postgres:
+            with conn.stream(query) as rows:
+                for row in rows:
+                    yield json.loads(row["data_json"])
+        else:
+            for row in conn.execute(query):
+                yield json.loads(row["data_json"])
 
 
 def encode_cursor(stamp, cid):

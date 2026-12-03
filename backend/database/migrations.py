@@ -25,6 +25,12 @@ MIGRATIONS = (
         "CREATE INDEX IF NOT EXISTS idx_notifications_inbox_cursor ON kurtex_core.notifications(user_key, created_at DESC, id DESC)",
         "CREATE INDEX IF NOT EXISTS idx_case_notes_author ON kurtex_core.case_notes(author_id)",
     )),
+    Migration(3, "history_status_and_sort_indexes", (
+        "CREATE INDEX IF NOT EXISTS idx_cases_status_history_cursor ON kurtex_core.cases(status, opened_at DESC, id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_cases_unit_history_sort ON kurtex_core.cases(lower(unit_number), id)",
+        "CREATE INDEX IF NOT EXISTS idx_cases_driver_history_sort ON kurtex_core.cases(lower(driver_name), id)",
+        "CREATE INDEX IF NOT EXISTS idx_cases_status_history_sort ON kurtex_core.cases(status, id)",
+    )),
 )
 
 

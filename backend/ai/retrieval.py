@@ -3,6 +3,7 @@
 Dependencies are explicitly injected at composition. No import of api.server.
 """
 import json
+from heapq import nlargest
 import re
 from backend.ai.maintenance_ai import tokens
 from backend.ai.maintenance_ai import knowledge_excerpt
@@ -139,15 +140,15 @@ def register_ai_retrieval(*,
         if not excluded_unit:
             known_units={str(c.get("unit_number") or "").strip().lower() for c in cases if str(c.get("unit_number") or "").strip()}
             excluded_unit=_extract_excluded_unit(query,known_units)
-        if not active_unit and not excluded_unit:
-            known_units={str(c.get("unit_number") or "").strip().lower() for c in cases if str(c.get("unit_number") or "").strip()}
-            active_unit=_extract_unit_from_text(query,known_units)
+            if not active_unit and not excluded_unit:
+                active_unit=_extract_unit_from_text(query,known_units)
         exact_unit_cases=[]
+        exact_unit_count=0
         if include_cases and active_unit:
             u_low=active_unit.strip().lower()
             unit_raw=[c for c in cases if str(c.get("unit_number") or "").strip().lower()==u_low]
-            unit_raw.sort(key=lambda c: str(c.get("opened_at") or ""), reverse=True)
-            for c in unit_raw:
+            exact_unit_count=len(unit_raw)
+            for c in nlargest(12, unit_raw, key=lambda c: str(c.get("opened_at") or "")):
                 r=_ai_case_record(c)
                 item={"unit":r["unit"],"type":r["type"],"driver":r["driver"],"group":r["group"],
                   "issue":_ai_clip(r["issue"],260),"description":_ai_clip(r["description"],340),
@@ -164,8 +165,7 @@ def register_ai_retrieval(*,
                 if not is_history_test_case(c)
                 and (not ex_low or str(c.get("unit_number") or "").strip().lower() != ex_low)
             ]
-            pool_cases.sort(key=lambda c: str(c.get("opened_at") or ""), reverse=True)
-            matched = pool_cases[:max(limit, 8)]
+            matched = nlargest(max(limit, 8), pool_cases, key=lambda c: str(c.get("opened_at") or ""))
         compact=list(exact_unit_cases[:10])
         seen_keys={(x.get("unit",""),x.get("issue",""),x.get("driver",""),x.get("opened","")) for x in compact}
         ex_low = excluded_unit.strip().lower() if excluded_unit else ""
@@ -219,13 +219,14 @@ def register_ai_retrieval(*,
                     }
                     fx_clean={k:v for k,v in fx_item.items() if v not in ("",None,[])}
                     exact_unit_cases.append(fx_clean)
+                    exact_unit_count+=1
                     if fx_clean not in compact:
                         compact.insert(0,fx_clean)
         out={"retrieval":{"historical_cases_total":len(cases),"cases_in_prompt":len(compact),"approved_items_in_prompt":len(approved),"historical_chats_in_prompt":0}}
         if include_analytics and cases:
             out["fleet_analytics"] = _compute_ai_fleet_analytics(cases)
         if active_unit and include_cases:
-            out["exact_unit_lookup"]={"unit":active_unit.upper(),"total_recorded":len(exact_unit_cases),"cases":exact_unit_cases[:12]}
+            out["exact_unit_lookup"]={"unit":active_unit.upper(),"total_recorded":exact_unit_count,"cases":exact_unit_cases[:12]}
         if excluded_unit:
             out["excluded_unit"]=excluded_unit.upper()
         if compact: out["cases"]=compact

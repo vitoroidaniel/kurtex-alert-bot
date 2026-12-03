@@ -5,6 +5,7 @@ Usage: python -m scripts.performance_baseline /path/to/backup.sqlite3
 import argparse
 from contextlib import closing
 import json
+import math
 from pathlib import Path
 import sqlite3
 import statistics
@@ -29,6 +30,7 @@ def measure(conn, sql, params, repeats):
     ordered = sorted(samples)
     return {
         "rows": rows, "median_ms": round(statistics.median(samples), 2),
+        "p95_ms": round(ordered[math.ceil(len(ordered)*.95)-1], 2),
         "max_ms": round(ordered[-1], 2), "samples": repeats,
         "plan": [r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, params)],
     }
