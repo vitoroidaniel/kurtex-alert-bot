@@ -3620,7 +3620,7 @@ def api_stats():
     if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
     try:
         cache_key = None
-        if load_cases is _DEFAULT_LOAD_CASES and (DATA_DIR / "kurtex.sqlite3").exists():
+        if load_cases is _DEFAULT_LOAD_CASES and (kurtex_db.postgres_enabled() or (DATA_DIR / "kurtex.sqlite3").exists()):
             try:
                 ver = kurtex_db.get_version("cases_version", DATA_DIR)
                 cache_key = (str(DATA_DIR.resolve()), ver, today_str())
@@ -3788,7 +3788,7 @@ def api_stats():
             "home_periods": home_periods,
             "reassigned_count": sum(1 for c in cases if c.get("reassigned")),
         }
-        if not getattr(g, "case_data_stale", False) and load_cases is _DEFAULT_LOAD_CASES and (DATA_DIR / "kurtex.sqlite3").exists():
+        if not getattr(g, "case_data_stale", False) and load_cases is _DEFAULT_LOAD_CASES and (kurtex_db.postgres_enabled() or (DATA_DIR / "kurtex.sqlite3").exists()):
             try:
                 ver_after = kurtex_db.get_version("cases_version", DATA_DIR)
                 # Do not label a pre-write snapshot with a newer committed version.
@@ -6624,8 +6624,10 @@ def api_bot_health():
         return jsonify({"error": "unauthorized"}), 401
     from backend.storage import shift_store
     db_file = DATA_DIR / "kurtex.sqlite3"
-    db_bytes = db_file.stat().st_size if db_file.exists() else 0
+    db_bytes = 0 if kurtex_db.postgres_enabled() else (db_file.stat().st_size if db_file.exists() else 0)
     with kurtex_db.read_conn(DATA_DIR) as conn:
+        if kurtex_db.postgres_enabled():
+            db_bytes = int(conn.execute("SELECT pg_database_size(current_database())").fetchone()[0])
         status_rows = conn.execute("SELECT status, COUNT(*) AS cnt FROM cases GROUP BY status").fetchall()
         alerts_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM active_alerts").fetchone()["cnt"]
         users_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()["cnt"]
@@ -6640,7 +6642,7 @@ def api_bot_health():
     shift_state = shift_store.get_on_shift_state()
     return jsonify({
         "ok": True,
-        "storage": "sqlite-wal",
+        "storage": "postgresql" if kurtex_db.postgres_enabled() else "sqlite-wal",
         "db_bytes": db_bytes,
         "cases_version": kurtex_db.get_version("cases_version", DATA_DIR),
         "case_counts": counts,
