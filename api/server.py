@@ -972,7 +972,7 @@ def _ai_context(query="",limit=6,include_cases=True,include_chat_history=True,ac
                         break
     approved=[]
     for x in (_ai_knowledge_matches(query,3) if "_ai_knowledge_matches" in globals() else []):
-        approved.append({"id":x.get("id"),"title":_ai_clip(x.get("title"),120),
+        approved.append({"id":x.get("id"),"chunk":x.get("chunk"),"title":_ai_clip(x.get("title"),120),
           "tags":(x.get("tags") or [])[:6],"content":knowledge_excerpt(x.get("content"),query,1000)})
     lessons=learning_store.matches(query,limit=3) if include_cases else []
     fleet_exp=fleet_knowledge_store.matches(query,4) if (include_cases and len(compact)<4) else []
@@ -1618,6 +1618,9 @@ def api_notifications_seen_all():
     return jsonify({"ok":True})
 
 AI_KNOWLEDGE_FILE = DATA_DIR / "ai_maintenance_knowledge.json"
+from backend.ai.knowledge_index import KnowledgeIndex, fingerprint, possible_conflicts
+knowledge_index = KnowledgeIndex(DATA_DIR / "ai_knowledge_index.sqlite3")
+knowledge_write_lock = Lock()
 
 def _ai_is_trainer():
     user=session.get("user") or {}
@@ -1666,17 +1669,22 @@ def _ai_chat_history_matches(query,limit=6):
     return [x[2] for x in ranked[:limit]]
 
 def _ai_knowledge_matches(query,limit=12):
-    items=_read_ai_knowledge(); q=tokens(query)
-    if not q:
-        return []
-    scored=[]
-    for x in items:
-        txt=(str(x.get("title") or "")+" "+str(x.get("content") or "")[:20000]+" "+" ".join(x.get("tags") or [])).lower()
-        sc=sum(1 for w in q if w in txt)
-        if sc>0:
-            scored.append((sc, x.get("updated_at") or x.get("created_at") or "", x))
-    scored.sort(key=lambda t:(t[0],t[1]),reverse=True)
-    return [t[2] for t in scored[:limit]]
+    items=_read_ai_knowledge()
+    try:
+        return knowledge_index.search(query,items,limit)
+    except Exception as exc:
+        logger.warning("Knowledge index unavailable: %s",exc)
+        wanted=tokens(query)
+        ranked=[(len(wanted & tokens(str(x.get("title",""))+" "+str(x.get("content","")))),x) for x in items]
+        return [x for score,x in sorted(ranked,key=lambda pair:pair[0],reverse=True) if score][:limit]
+
+@app.route("/api/ai/knowledge/analytics",methods=["GET"])
+def api_ai_knowledge_analytics():
+    if not session.get("user"):return jsonify(error="unauthorized"),401
+    if not _ai_is_trainer():return jsonify(error="forbidden"),403
+    items=_read_ai_knowledge()
+    knowledge_index.sync(items)
+    return jsonify(**knowledge_index.stats(),review_flags=possible_conflicts(items))
 
 @app.route("/api/ai/knowledge",methods=["GET","POST"])
 def api_ai_knowledge():
@@ -1693,7 +1701,11 @@ def api_ai_knowledge():
           "content":content, "tags":[str(x)[:50] for x in (data.get("tags") or []) if str(x).strip()][:12],
           "tag_colors":{str(k)[:50]:str(v) for k,v in (data.get("tag_colors") or {}).items() if str(v) in {"red","orange","yellow","green","blue","purple","teal","gray"}},
           "source":"manual","created_at":now,"updated_at":now,"created_by":_ai_user_key() if "_ai_user_key" in globals() else "admin"}
-    items.append(item); _write_ai_knowledge(items); return jsonify(item),201
+    with knowledge_write_lock:
+        items=_read_ai_knowledge()
+        if any(fingerprint(x.get("content",""))==fingerprint(item["content"]) for x in items):return jsonify(error="Duplicate knowledge content"),409
+        items.append(item); _write_ai_knowledge(items)
+    return jsonify(item),201
 
 @app.route("/api/ai/knowledge/upload",methods=["POST"])
 def api_ai_knowledge_upload():
@@ -1712,7 +1724,24 @@ def api_ai_knowledge_upload():
             except UnicodeDecodeError: content=raw.decode("latin-1")
         elif ext==".pdf":
             from pypdf import PdfReader
-            reader=PdfReader(io.BytesIO(raw)); content="\n".join((page.extract_text() or "") for page in reader.pages[:100])
+            reader=PdfReader(io.BytesIO(raw)); parts=[]
+            for page_no,page in enumerate(reader.pages[:100],1):
+                parts.append(f"PAGE {page_no}\n"+(page.extract_text() or ""))
+            content="\n\n".join(parts)
+            if os.getenv("KURTEX_KNOWLEDGE_VISION","0")=="1":
+                try:
+                    import pypdfium2 as pdfium
+                    doc=pdfium.PdfDocument(raw)
+                    candidates=[i for i,p in enumerate(reader.pages[:100]) if len((p.extract_text() or "").strip())<100 or len(p.images)>0]
+                    for i in candidates[:5]:
+                        image=doc[i].render(scale=1.5).to_pil().convert("RGB")
+                        image.thumbnail((1600,1600)); buffer=io.BytesIO(); image.save(buffer,format="JPEG",quality=85)
+                        url="data:image/jpeg;base64,"+base64.b64encode(buffer.getvalue()).decode("ascii")
+                        visual=_cf_ai([{"role":"user","content":"Transcribe readable text and describe only visible diagram labels and relationships. Do not infer hidden details, specifications, or procedures. Mark unreadable content."}],max_tokens=1000,temperature=0,images=[url])
+                        if isinstance(visual,str) and visual.strip():parts[i]+="\nVISUAL EXTRACTION (unverified):\n"+visual
+                    doc.close()
+                    content="\n\n".join(parts)
+                except Exception as exc:logger.warning("PDF vision extraction unavailable: %s",exc)
         elif ext==".docx":
             from docx import Document
             doc=Document(io.BytesIO(raw)); content="\n".join(p.text for p in doc.paragraphs)
@@ -1729,11 +1758,15 @@ def api_ai_knowledge_upload():
     except Exception as exc:
         logger.warning("Knowledge file extraction failed: %s",exc);return jsonify({"error":"Could not extract readable content from this file"}),400
     content=content.strip()
-    if not content:return jsonify({"error":"No readable text was found in this file"}),400
+    if not content or (ext==".pdf" and not re.sub(r"PAGE \d+","",content).strip()):return jsonify({"error":"No readable text was found in this file"}),400
     now=datetime.now().astimezone().isoformat(timespec="seconds"); items=_read_ai_knowledge()
     item={"id":uuid.uuid4().hex,"title":Path(f.filename).name[:120],"content":content[:150000],
           "tags":["uploaded",ext.lstrip(".")],"source":"file","created_at":now,"updated_at":now,"created_by":_ai_user_key()}
-    items.append(item); _write_ai_knowledge(items); return jsonify(item),201
+    with knowledge_write_lock:
+        items=_read_ai_knowledge()
+        if any(fingerprint(x.get("content",""))==fingerprint(item["content"]) for x in items):return jsonify(error="Duplicate knowledge content"),409
+        items.append(item); _write_ai_knowledge(items)
+    return jsonify(item),201
 
 @app.route("/api/ai/knowledge/<item_id>",methods=["PUT","DELETE"])
 def api_ai_knowledge_delete(item_id):
@@ -2022,7 +2055,7 @@ def _format_ai_context_block(ctx_compact):
         sections.append("### Driver Audio / Video Speech\n" + "\n".join(lines))
     if ctx_compact.get("chat_selected_knowledge") or ctx_compact.get("approved_maintenance_knowledge"):
         kb_items = (ctx_compact.get("chat_selected_knowledge") or []) + (ctx_compact.get("approved_maintenance_knowledge") or [])
-        lines = [f"- **{k.get('title') or 'Approved Note'}**: {k.get('content') or ''}" for k in kb_items[:5]]
+        lines = [f"- [K{i+1}] **{k.get('title') or 'Approved Note'}** (section {k.get('chunk') or 'selected excerpt'}): {k.get('content') or ''}" for i,k in enumerate(kb_items[:5])]
         sections.append("### Approved Maintenance Knowledge\n" + "\n".join(lines))
     if ctx_compact.get("exact_unit_lookup"):
         ul = ctx_compact["exact_unit_lookup"]
@@ -2102,7 +2135,7 @@ def _format_ai_context_block(ctx_compact):
         lines = [f"[{w.get('citation') or i+1}] **{w.get('title') or ''}** ({w.get('source_type') or 'source'}): {w.get('excerpt') or w.get('snippet') or ''}" for i, w in enumerate(ctx_compact["web_search_results"][:5])]
         sections.append("### Technical Web References\n" + "\n".join(lines))
     if ctx_compact.get("reviewed_lessons"):
-        lines = [f"- {x}" for x in ctx_compact["reviewed_lessons"][:3]]
+        lines = [f"- [L{i+1}] {x}" for i,x in enumerate(ctx_compact["reviewed_lessons"][:3])]
         sections.append("### Reviewed Lessons\n" + "\n".join(lines))
     rendered = "\n\n".join(sections)
     return rendered[:5400]
@@ -2316,7 +2349,7 @@ def api_ai_chat():
             has_web=bool(research["results"]),
             response_contract=response_contract,
         )
-        messages=[{"role":"system","content":sys_prompt}]
+        messages=[{"role":"system","content":sys_prompt+"\nCite supplied knowledge references [K1], [K2] or reviewed lessons [L1] alongside claims when used. Never invent a reference label. Distinguish extracted or visually interpreted evidence from confirmed repairs."}]
         ctx_compact={k:v for k,v in ctx.items() if k!="retrieval"}
         ctx_block=_format_ai_context_block(ctx_compact)
         if ctx_block:

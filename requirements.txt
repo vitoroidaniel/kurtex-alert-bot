@@ -14,3 +14,5 @@ reportlab==4.2.5
 
 flask-sock==0.7.0
 gunicorn>=22,<24
+
+pypdfium2>=4.30,<6
