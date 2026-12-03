@@ -18,7 +18,7 @@ from backend.storage.postgres_cases import CaseRepository
 from backend.storage.postgres_domains import DDL, MAIN, SMART, CODES, GRANTS, import_domain
 from scripts.phase1_backup import offline_root, verify
 from scripts.phase2_import_cases import load_case_rows
-from scripts.postgres_rehearsal import ident
+from scripts.postgres_rehearsal import ident, fingerprint
 
 ARCHIVE_DDL = (
     """CREATE TABLE legacy_sources (
@@ -108,14 +108,41 @@ def bundle_entries(root):
     return root,entries
 
 
+class SmartListsConflict(ValueError):
+    """Both sources exist and differ; an explicit per-list reconciliation is required."""
+
+
+def smart_signature(root, name):
+    path = (root/"data"/name).resolve(strict=True)
+    if root/"data" not in path.parents:
+        raise ValueError("Invalid Smart Lists member")
+    with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)) as source:
+        source.execute("PRAGMA query_only=ON")
+        source.execute("BEGIN")
+        return tuple(fingerprint(source.execute("SELECT "+columns+" FROM "+old))
+                     for old,_,columns,_,_ in SMART)
+
+
+def choose_smart(roots, backend_name, dashboard_name):
+    candidates = [(owner,name) for owner,name in (("backend",backend_name),("dashboard",dashboard_name))
+                  if roots[owner][1].get(name,{}).get("kind")=="sqlite"]
+    if not candidates:
+        raise ValueError("No Smart Lists source in either bundle")
+    if len(candidates)==2:
+        a,b=candidates
+        if smart_signature(roots[a[0]][0],a[1]) != smart_signature(roots[b[0]][0],b[1]):
+            raise SmartListsConflict("Reconcile both Smart Lists stores before migration")
+    return candidates[0]
+
+
 def migrate_all(backend, dashboard, dsn, schema, *, main_db="kurtex.sqlite3",
-                smart_db="kurtex-smart-lists.sqlite3"):
+                smart_db="kurtex-smart-lists.sqlite3", backend_smart_db="kurtex-smart-lists.sqlite3"):
     roots = {"backend":bundle_entries(backend),"dashboard":bundle_entries(dashboard)}
     if roots["backend"][0] == roots["dashboard"][0]:
         raise ValueError("Separate backend and dashboard bundles required")
-    for owner, name in (("backend",main_db),("dashboard",smart_db)):
-        if roots[owner][1].get(name,{}).get("kind") != "sqlite":
-            raise ValueError("Missing required database member")
+    if roots["backend"][1].get(main_db,{}).get("kind") != "sqlite":
+        raise ValueError("Missing main backend database member")
+    selected_smart = choose_smart(roots,backend_smart_db,smart_db)
     typed = {}
     counts = {"sqlite_databases":0,"legacy_tables":0,"legacy_rows":0,"json_files":0,"other_files":0}
     cases = 0
@@ -147,7 +174,7 @@ def migrate_all(backend, dashboard, dsn, schema, *, main_db="kurtex.sqlite3",
                     if owner == "backend" and name == main_db:
                         cases,children = load_case_rows(source,target,repo)
                         mapping = MAIN
-                    elif owner == "dashboard" and name == smart_db:
+                    elif (owner,name) == selected_smart:
                         mapping = SMART
                     elif owner == "backend" and Path(name).name == "web_account_codes.sqlite3":
                         mapping = CODES
@@ -174,13 +201,14 @@ def main():
     parser.add_argument("--schema",required=True)
     parser.add_argument("--main-db",default="kurtex.sqlite3")
     parser.add_argument("--smart-db",default="kurtex-smart-lists.sqlite3")
+    parser.add_argument("--backend-smart-db",default="kurtex-smart-lists.sqlite3")
     args = parser.parse_args()
     dsn = os.getenv("KURTEX_REHEARSAL_DATABASE_URL")
     if not dsn:
         parser.error("KURTEX_REHEARSAL_DATABASE_URL required")
     try:
         print(json.dumps(migrate_all(args.backend_bundle,args.dashboard_bundle,dsn,args.schema,
-                    main_db=args.main_db,smart_db=args.smart_db),indent=2))
+                    main_db=args.main_db,smart_db=args.smart_db,backend_smart_db=args.backend_smart_db),indent=2))
     except Exception as exc:
         print(json.dumps({"verified":False,"error_type":type(exc).__name__}))
         raise SystemExit(1) from None
