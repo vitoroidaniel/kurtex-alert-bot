@@ -32,3 +32,4 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_v2_postgres_rehearsal.py' -v
       - run: python -m unittest discover -s tests -p 'test_phase1_backup.py' -v
       - run: python -m unittest discover -s tests -p 'test_phase2_postgres_cases.py' -v
+      - run: python -m unittest discover -s tests -p 'test_phase2_import_all.py' -v
