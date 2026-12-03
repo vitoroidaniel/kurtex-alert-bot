@@ -31,6 +31,10 @@ def main():
         import json
         from scripts.cleanup_staging_fixtures import run as cleanup
         print("STAGING_CLEANUP_RESULT " + json.dumps(cleanup(apply=True)), flush=True)
+    if os.getenv("KURTEX_RUNTIME_DATABASE_URL"):
+        from backend.storage.postgres_auth import initialize
+        initialize("/app/data")
+        print("PostgreSQL authentication runtime initialized", flush=True)
     if os.getenv("KURTEX_PARTS_DATABASE_URL"):
         from backend.storage.postgres_parts_catalog import pool
         pool()
