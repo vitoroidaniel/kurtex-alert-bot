@@ -35,104 +35,6 @@ from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
 logger = logging.getLogger("api.server")
 from api.runtime import RuntimeSettings, install_postgres_guard, register_runtime
-RUNTIME_SETTINGS = RuntimeSettings.from_env()
-install_postgres_guard(RUNTIME_SETTINGS)
-DATA_DIR = RUNTIME_SETTINGS.data_dir
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-
-def _api_session_secret() -> str:
-    env_secret = (os.getenv("API_SESSION_SECRET", "") or os.getenv("DASHBOARD_SECRET", "")).strip()
-    if env_secret:
-        return env_secret
-    secret_file = DATA_DIR / "dashboard_secret"  # Existing deployments must retain their signing key
-    if secret_file.exists():
-        existing = secret_file.read_text(encoding="utf-8").strip()
-        if existing:
-            return existing
-    value = secrets.token_urlsafe(48)
-    secret_file.write_text(value, encoding="utf-8")
-    try:
-        secret_file.chmod(0o600)
-    except OSError:
-        pass
-    return value
-
-app = Flask(__name__, template_folder=str(Path(__file__).resolve().parents[1] / "templates"),
-            static_folder=str(Path(__file__).resolve().parents[1] / "static"))
-app.secret_key = _api_session_secret()
-sock = Sock(app)
-app.config["MAX_CONTENT_LENGTH"] = 82 * 1024 * 1024
-web_login_complete = register_web_sso(app, DATA_DIR, lambda: _current_allowed_pages())
-chat_store = ChatStore(DATA_DIR)
-learning_store = LearningStore(DATA_DIR / "ai_learning.sqlite3")
-fleet_knowledge_store = FleetKnowledgeStore(DATA_DIR / "fleet_knowledge.sqlite3")
-_ai_user_locks = [Lock() for _ in range(64)]
-
-def ai_serialized(fn):
-    @wraps(fn)
-    def wrapped(*args, **kwargs):
-        if not session.get("user"):
-            return jsonify({"error":"unauthorized"}),401
-        if request.method in ("GET","HEAD"):
-            return fn(*args, **kwargs)
-        lock = _ai_user_locks[int(hashlib.sha256(_ai_user_key().encode()).hexdigest(),16) % 64]
-        if not lock.acquire(blocking=False):
-            return jsonify({"error":"A chat operation is still running. Please wait before retrying."}),409
-        handed_to_stream = False
-        try:
-            res = fn(*args, **kwargs)
-            if isinstance(res, Response) and res.is_streamed:
-                inner = res.response
-                def _guarded():
-                    try:
-                        for chunk in inner:
-                            yield chunk
-                    finally:
-                        lock.release()
-                res.response = _guarded()
-                handed_to_stream = True
-            return res
-        finally:
-            if not handed_to_stream:
-                lock.release()
-    return wrapped
-
-# Persistent browser sign-in is bounded by the backend's signed-cookie lifetime.
-# The browser cookie can outlive a tab, but a 30-day-old signature is rejected.
-app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
-                  SESSION_COOKIE_SECURE=True, PERMANENT_SESSION_LIFETIME=timedelta(days=30))
-BOT_TOKEN      = os.getenv("BOT_TOKEN", "")
-API_PORT = RUNTIME_SETTINGS.port
-
-
-case_snapshot = CaseSnapshot()
-
-def load_cases():
-    cases, stale = case_snapshot.read(DATA_DIR / "cases.json")
-    if has_app_context():
-        g.case_data_stale = stale
-    return cases
-
-
-_DEFAULT_LOAD_CASES = load_cases
-
-@app.after_request
-def api_headers(response):
-    if not request.path.startswith("/static/"):
-        response.headers["Cache-Control"] = "no-store"
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "same-origin"
-    if getattr(g, "case_data_stale", False):
-        response.headers["X-Case-Data-Stale"] = "true"
-    return response
-
-@app.errorhandler(DataUnavailable)
-def data_unavailable(error):
-    return jsonify({"error": str(error)}), 503
-
-register_runtime(app, RUNTIME_SETTINGS)
-
-
 
 from backend.domains.case_formatting import (
     valid_date,
@@ -156,626 +58,784 @@ from backend.domains.case_formatting import (
     is_auto_test_report,
     is_test_group_name,
 )
-
-AI_KNOWLEDGE_FILE = DATA_DIR / "ai_maintenance_knowledge.json"
-AI_CHAT_FILE = DATA_DIR / "ai_chats.json"
-KI_STATE_FILE = DATA_DIR / "kurtex_intelligence_state.json"
-_ISSUE_SUMMARY_FILE = DATA_DIR / "issue_summaries.json"
-KNOWLEDGE_FILE = DATA_DIR / "knowledge_notes.json"
-
-from backend.domains.case_serialization import register_case_serialization
-(
-    _request_issue_categories,
-    _resolve_case_category,
-    serialize_case,
-) = register_case_serialization(
-    _workspace_can_move=lambda *args, **kwargs: _workspace_can_move(*args, **kwargs),
-    logger=logger,
-    data_dir=lambda: DATA_DIR,
-    fmt_dt=lambda *args, **kwargs: fmt_dt(*args, **kwargs),
-    case_local_date=lambda *args, **kwargs: case_local_date(*args, **kwargs),
-    fmt_secs=lambda *args, **kwargs: fmt_secs(*args, **kwargs),
-    is_testing=lambda *args, **kwargs: is_testing(*args, **kwargs),
-)
-
-from api.routes.authorization import register_authorization
-(
-    ROLE_PERMISSION_DEFAULTS,
-    ROLE_PERMISSION_PAGES,
-    _load_role_permissions,
-    _save_role_permissions,
-    _website_role,
-    _current_allowed_pages,
-    _users_manager_only,
-    api_developer_permissions,
-    _developer_only,
-    _current_viewer_role,
-) = register_authorization(
-    app=app,
-    logger=logger,
-    data_dir=lambda: DATA_DIR,
-)
-
-from api.routes.auth import register_auth
-(
-    verify_telegram_login,
-    get_bot_username,
-    _remembered_web_accounts,
-    _web_remember_grants,
-    _write_web_remember_grants,
-    _update_web_remember_grants,
-    _finish_web_login,
-    _write_remembered_web_accounts,
-    _web_login_csrf_valid,
-    telegram_auth,
-    account_code_login,
-    remembered_account_login,
-    forget_accounts,
-    forget_account,
-    logout,
-    login,
-    index,
-) = register_auth(
-    app=app,
-    data_dir=lambda: DATA_DIR,
-    web_login_complete=lambda *args, **kwargs: web_login_complete(*args, **kwargs),
-    BOT_TOKEN=BOT_TOKEN,
-)
-
-from api.routes.preferences import register_preferences
-(
-    api_overview_preferences,
-    _INTERFACE_BOOL_FIELDS,
-    _INTERFACE_PAGES,
-    api_interface_preferences,
-    api_home_grid_preferences,
-) = register_preferences(
-    app=app,
-)
-
-from backend.ai.provider import register_provider
-(
-    CLOUDFLARE_ACCOUNT_ID,
-    CLOUDFLARE_API_TOKEN,
-    KURTEX_AI_MODEL,
-    KURTEX_AI_SYSTEM,
-    _ai_explicit_similar_case_request,
-    _ai_visual_description_request,
-    KURTEX_AI_FAST_TEXT_MODEL,
-    _cf_ai_prepare,
-    _extract_cf_text,
-    _cf_ai,
-    _cf_ai_stream,
-) = register_provider(
-    logger=logger,
-)
-
-from backend.ai.case_analytics import register_ai_analytics
-(
-    _sanitize_md_text,
-    _clean_ai_issue_text,
-    _clean_ai_notes_text,
-    _is_fleet_recent_candidate,
-    _ai_case_record,
-    _parse_case_amount_usd,
-    _compute_ai_fleet_analytics,
-    _ai_problem_family,
-    _ai_case_search_text,
-    _ai_relevant_cases,
-    _ai_similar_case_cards,
-) = register_ai_analytics(
-    fmt_dt=lambda *args, **kwargs: fmt_dt(*args, **kwargs),
-    is_testing=lambda *args, **kwargs: is_testing(*args, **kwargs),
-    is_history_test_case=lambda *args, **kwargs: is_history_test_case(*args, **kwargs),
-    load_cases=lambda *args, **kwargs: load_cases(*args, **kwargs),
-    _ai_clip=lambda *args, **kwargs: _ai_clip(*args, **kwargs),
-)
-
-from backend.ai.retrieval import register_ai_retrieval
-(
-    _ai_clip,
-    _EXPLICIT_UNIT_RE,
-    _NEGATED_UNIT_RE,
-    _FLEET_SCOPE_RESET_RE,
-    _UNIT_PRONOUN_REF_RE,
-    _GENERAL_FLEET_LIST_RE,
-    _UNIT_STOP_WORDS,
-    _extract_excluded_unit,
-    _extract_unit_from_text,
-    _resolve_conversational_context,
-    _ai_context,
-) = register_ai_retrieval(
-    learning_storage=lambda: learning_store,
-    fleet_knowledge_storage=lambda: fleet_knowledge_store,
-    is_testing=lambda *args, **kwargs: is_testing(*args, **kwargs),
-    is_history_test_case=lambda *args, **kwargs: is_history_test_case(*args, **kwargs),
-    load_cases=lambda *args, **kwargs: load_cases(*args, **kwargs),
-    _ai_case_record=lambda *args, **kwargs: _ai_case_record(*args, **kwargs),
-    _compute_ai_fleet_analytics=lambda *args, **kwargs: _compute_ai_fleet_analytics(*args, **kwargs),
-    _ai_relevant_cases=lambda *args, **kwargs: _ai_relevant_cases(*args, **kwargs),
-    _ai_knowledge_matches=lambda *args, **kwargs: _ai_knowledge_matches(*args, **kwargs),
-    _read_knowledge=lambda *args, **kwargs: _read_knowledge(*args, **kwargs),
-)
-
-from backend.ai.fast_answers import register_ai_fast_answers
-(
-    _HOWTO_DIAGNOSTIC_RE,
-    _MOST_RECENT_FOLLOWUP_RE,
-    _CASE_LIST_INTENT_RE,
-    _extract_requested_case_count,
-    _format_fast_case_bullet,
-    _FAST_GREETING_RE,
-    _ANALYTICS_DEEP_LLM_RE,
-    _COST_THRESHOLD_RE,
-    _try_fast_analytics_answer,
-    _BOARD_SUMMARY_QUERY_RE,
-    _strip_live_board_context,
-    _try_fast_board_summary_answer,
-    _ai_live_board_cases,
-    _ai_board_answer,
-    _try_fast_case_query_answer,
-    _read_ai_parts_manual,
-    _ai_parts_matches,
-) = register_ai_fast_answers(
-    logger=logger,
-    is_testing=lambda *args, **kwargs: is_testing(*args, **kwargs),
-    is_history_test_case=lambda *args, **kwargs: is_history_test_case(*args, **kwargs),
-    load_cases=lambda *args, **kwargs: load_cases(*args, **kwargs),
-    _sanitize_md_text=lambda *args, **kwargs: _sanitize_md_text(*args, **kwargs),
-    _is_fleet_recent_candidate=lambda *args, **kwargs: _is_fleet_recent_candidate(*args, **kwargs),
-    _ai_case_record=lambda *args, **kwargs: _ai_case_record(*args, **kwargs),
-    _parse_case_amount_usd=lambda *args, **kwargs: _parse_case_amount_usd(*args, **kwargs),
-    _compute_ai_fleet_analytics=lambda *args, **kwargs: _compute_ai_fleet_analytics(*args, **kwargs),
-    _ai_relevant_cases=lambda *args, **kwargs: _ai_relevant_cases(*args, **kwargs),
-    _ai_clip=lambda *args, **kwargs: _ai_clip(*args, **kwargs),
-    _extract_excluded_unit=lambda *args, **kwargs: _extract_excluded_unit(*args, **kwargs),
-    _resolve_conversational_context=lambda *args, **kwargs: _resolve_conversational_context(*args, **kwargs),
-    _maintenance_tokens=lambda *args, **kwargs: _maintenance_tokens(*args, **kwargs),
-    _NEGATED_UNIT_RE=_NEGATED_UNIT_RE,
-)
-
-from api.routes.knowledge import register_knowledge
-(
-    _ai_knowledge_write_lock,
-    _knowledge_serialized,
-    _ai_is_trainer,
-    _read_ai_knowledge,
-    _knowledge_original_path,
-    _save_knowledge_original,
-    api_ai_knowledge_original,
-    _write_ai_knowledge,
-    _ai_chat_history_matches,
-    _ai_knowledge_matches,
-    api_ai_knowledge,
-    api_ai_knowledge_upload,
-    api_ai_knowledge_delete,
-    api_fleet_knowledge,
-    api_fleet_knowledge_csv,
-    _read_knowledge,
-    _write_knowledge,
-    api_knowledge_notes,
-    api_knowledge_note_item,
-) = register_knowledge(
-    app=app,
-    logger=logger,
-    chat_storage=lambda: chat_store,
-    fleet_knowledge_storage=lambda: fleet_knowledge_store,
-    path_ai_knowledge_file=lambda: AI_KNOWLEDGE_FILE,
-    path_knowledge_file=lambda: KNOWLEDGE_FILE,
-    is_testing=lambda *args, **kwargs: is_testing(*args, **kwargs),
-    load_cases=lambda *args, **kwargs: load_cases(*args, **kwargs),
-    _ai_clip=lambda *args, **kwargs: _ai_clip(*args, **kwargs),
-    _ai_user_key=lambda *args, **kwargs: _ai_user_key(*args, **kwargs),
-    _now_iso=lambda *args, **kwargs: _now_iso(*args, **kwargs),
-)
-
-from backend.ai.chat_media import register_ai_media
-(
-    _extract_ai_chat_file,
-) = register_ai_media(
-    chat_storage=lambda: chat_store,
-)
-
-from api.routes.ai_chats import register_ai_chats
-(
-    _ai_user_key,
-    _user_chats,
-    _save_user_chats,
-    _chat_title,
-    _now_iso,
-    api_ai_chats,
-    api_ai_chat_item,
-    api_ai_knowledge_options,
-    api_ai_chat_file,
-    api_ai_chat_file_delete,
-    api_ai_chat_context,
-    api_ai_status,
-    _ai_web_search,
-    api_video_transcript,
-) = register_ai_chats(
-    app=app,
-    logger=logger,
-    data_dir=lambda: DATA_DIR,
-    chat_storage=lambda: chat_store,
-    ai_serialized=lambda *args, **kwargs: ai_serialized(*args, **kwargs),
-    _strip_live_board_context=lambda *args, **kwargs: _strip_live_board_context(*args, **kwargs),
-    _ai_is_trainer=lambda *args, **kwargs: _ai_is_trainer(*args, **kwargs),
-    _read_ai_knowledge=lambda *args, **kwargs: _read_ai_knowledge(*args, **kwargs),
-    _extract_ai_chat_file=lambda *args, **kwargs: _extract_ai_chat_file(*args, **kwargs),
-    CLOUDFLARE_ACCOUNT_ID=CLOUDFLARE_ACCOUNT_ID,
-    CLOUDFLARE_API_TOKEN=CLOUDFLARE_API_TOKEN,
-    KURTEX_AI_MODEL=KURTEX_AI_MODEL,
-)
-
-from api.routes.ai_assistant import register_ai_assistant
-(
-    _format_ai_context_block,
-    _build_ai_system_prompt,
-    _sse_frame,
-    _ai_max_tokens_for,
-    _finalize_ai_chat,
-    api_ai_chat,
-    _maintenance_tokens,
-    _part_case_candidates,
-    api_ai_related_cases,
-    api_ai_test,
-) = register_ai_assistant(
-    app=app,
-    logger=logger,
-    data_dir=lambda: DATA_DIR,
-    chat_storage=lambda: chat_store,
-    learning_storage=lambda: learning_store,
-    is_testing=lambda *args, **kwargs: is_testing(*args, **kwargs),
-    load_cases=lambda *args, **kwargs: load_cases(*args, **kwargs),
-    ai_serialized=lambda *args, **kwargs: ai_serialized(*args, **kwargs),
-    _notify_user=lambda *args, **kwargs: _notify_user(*args, **kwargs),
-    serialize_case=lambda *args, **kwargs: serialize_case(*args, **kwargs),
-    _current_allowed_pages=lambda *args, **kwargs: _current_allowed_pages(*args, **kwargs),
-    index=lambda *args, **kwargs: index(*args, **kwargs),
-    _ai_explicit_similar_case_request=lambda *args, **kwargs: _ai_explicit_similar_case_request(*args, **kwargs),
-    _ai_visual_description_request=lambda *args, **kwargs: _ai_visual_description_request(*args, **kwargs),
-    _cf_ai=lambda *args, **kwargs: _cf_ai(*args, **kwargs),
-    _cf_ai_stream=lambda *args, **kwargs: _cf_ai_stream(*args, **kwargs),
-    _ai_case_record=lambda *args, **kwargs: _ai_case_record(*args, **kwargs),
-    _ai_similar_case_cards=lambda *args, **kwargs: _ai_similar_case_cards(*args, **kwargs),
-    _ai_clip=lambda *args, **kwargs: _ai_clip(*args, **kwargs),
-    _resolve_conversational_context=lambda *args, **kwargs: _resolve_conversational_context(*args, **kwargs),
-    _ai_context=lambda *args, **kwargs: _ai_context(*args, **kwargs),
-    _strip_live_board_context=lambda *args, **kwargs: _strip_live_board_context(*args, **kwargs),
-    _ai_live_board_cases=lambda *args, **kwargs: _ai_live_board_cases(*args, **kwargs),
-    _ai_board_answer=lambda *args, **kwargs: _ai_board_answer(*args, **kwargs),
-    _try_fast_case_query_answer=lambda *args, **kwargs: _try_fast_case_query_answer(*args, **kwargs),
-    _ai_parts_matches=lambda *args, **kwargs: _ai_parts_matches(*args, **kwargs),
-    _ai_is_trainer=lambda *args, **kwargs: _ai_is_trainer(*args, **kwargs),
-    _read_ai_knowledge=lambda *args, **kwargs: _read_ai_knowledge(*args, **kwargs),
-    _ai_user_key=lambda *args, **kwargs: _ai_user_key(*args, **kwargs),
-    _user_chats=lambda *args, **kwargs: _user_chats(*args, **kwargs),
-    _save_user_chats=lambda *args, **kwargs: _save_user_chats(*args, **kwargs),
-    _chat_title=lambda *args, **kwargs: _chat_title(*args, **kwargs),
-    _now_iso=lambda *args, **kwargs: _now_iso(*args, **kwargs),
-    _ai_web_search=lambda *args, **kwargs: _ai_web_search(*args, **kwargs),
-    CLOUDFLARE_ACCOUNT_ID=CLOUDFLARE_ACCOUNT_ID,
-    CLOUDFLARE_API_TOKEN=CLOUDFLARE_API_TOKEN,
-    KURTEX_AI_MODEL=KURTEX_AI_MODEL,
-    KURTEX_AI_SYSTEM=KURTEX_AI_SYSTEM,
-)
-
-from api.routes.developer import register_developer
-(
-    _DEV_SERVER_STARTED_AT,
-    api_developer_phase2_status,
-    api_developer_status,
-    api_developer_test_telegram,
-    api_developer_users,
-    api_developer_user,
-    api_developer_user_cases,
-) = register_developer(
-    app=app,
-    logger=logger,
-    data_dir=lambda: DATA_DIR,
-    today_str=lambda *args, **kwargs: today_str(*args, **kwargs),
-    is_testing=lambda *args, **kwargs: is_testing(*args, **kwargs),
-    load_cases=lambda *args, **kwargs: load_cases(*args, **kwargs),
-    serialize_case=lambda *args, **kwargs: serialize_case(*args, **kwargs),
-    _website_role=lambda *args, **kwargs: _website_role(*args, **kwargs),
-    _users_manager_only=lambda *args, **kwargs: _users_manager_only(*args, **kwargs),
-    _developer_only=lambda *args, **kwargs: _developer_only(*args, **kwargs),
-    _current_viewer_role=lambda *args, **kwargs: _current_viewer_role(*args, **kwargs),
-    _read_ai_knowledge=lambda *args, **kwargs: _read_ai_knowledge(*args, **kwargs),
-    CLOUDFLARE_ACCOUNT_ID=CLOUDFLARE_ACCOUNT_ID,
-    CLOUDFLARE_API_TOKEN=CLOUDFLARE_API_TOKEN,
-    KURTEX_AI_MODEL=KURTEX_AI_MODEL,
-    KURTEX_AI_FAST_TEXT_MODEL=KURTEX_AI_FAST_TEXT_MODEL,
-    BOT_TOKEN=BOT_TOKEN,
-)
-
-from api.routes.part_search import register_part_search
-(
-    _PART_IMAGE_CACHE,
-    _PART_IMAGE_CONTEXT,
-    _PART_IMAGE_BAD_WORDS,
-    _PART_IMAGE_GOOD_DOMAINS,
-    _part_tokens,
-    _serper_part_images,
-    api_part_search,
-    api_part_image,
-) = register_part_search(
-    app=app,
-    logger=logger,
-)
-
-from api.routes.analytics import register_analytics
-(
-    _stats_cache_lock,
-    _stats_cache,
-    api_stats,
-) = register_analytics(
-    app=app,
-    logger=logger,
-    data_dir=lambda: DATA_DIR,
-    use_default_cases=lambda: load_cases is _DEFAULT_LOAD_CASES,
-    top_units_for=lambda *args, **kwargs: top_units_for(*args, **kwargs),
-    today_str=lambda *args, **kwargs: today_str(*args, **kwargs),
-    week_start_str=lambda *args, **kwargs: week_start_str(*args, **kwargs),
-    month_start_str=lambda *args, **kwargs: month_start_str(*args, **kwargs),
-    norm_uname=lambda *args, **kwargs: norm_uname(*args, **kwargs),
-    case_local_date=lambda *args, **kwargs: case_local_date(*args, **kwargs),
-    fmt_secs=lambda *args, **kwargs: fmt_secs(*args, **kwargs),
-    is_testing=lambda *args, **kwargs: is_testing(*args, **kwargs),
-    load_cases=lambda *args, **kwargs: load_cases(*args, **kwargs),
-)
-
-from api.routes.intelligence import register_intelligence
-(
-    _ki_category,
-    _ki_date,
-    _ki_case_id,
-    build_kurtex_intelligence,
-    _load_ki_state,
-    _save_ki_state,
-    api_kurtex_intelligence,
-    api_kurtex_intelligence_state,
-    _home_timestamp,
-    _home_case_active,
-    _home_case_attention,
-    api_home_briefing,
-    _cached_home_briefing,
-    api_home_agent_dashboard,
-    api_home_notes,
-    api_home_ai_summary,
-) = register_intelligence(
-    app=app,
-    logger=logger,
-    path_ki_state_file=lambda: KI_STATE_FILE,
-    case_local_date=lambda *args, **kwargs: case_local_date(*args, **kwargs),
-    is_testing=lambda *args, **kwargs: is_testing(*args, **kwargs),
-    load_cases=lambda *args, **kwargs: load_cases(*args, **kwargs),
-    serialize_case=lambda *args, **kwargs: serialize_case(*args, **kwargs),
-    _current_allowed_pages=lambda *args, **kwargs: _current_allowed_pages(*args, **kwargs),
-    _cf_ai=lambda *args, **kwargs: _cf_ai(*args, **kwargs),
-)
-
-from api.routes.cases import register_cases
-(
-    _case_intelligence_cache,
-    _case_intelligence_lock,
-    _cached_case_intelligence_tags,
-    api_cases,
-    _case_telegram_media,
-    api_workspace_telegram_media_delete,
-    api_case_telegram_media,
-    _ISSUE_SUMMARY_CACHE,
-    _ISSUE_SUMMARY_LOCK,
-    _ISSUE_SUMMARY_MAX_WORDS,
-    _issue_summary_fallback,
-    _issue_summary_clean,
-    _issue_summary_load,
-    _issue_summary_for,
-    api_case_summary,
-    _normalize_case_notes,
-    api_case_detail,
-) = register_cases(
-    _workspace_actor=lambda *args, **kwargs: _workspace_actor(*args, **kwargs),
-    _workspace_actor_read=lambda *args, **kwargs: _workspace_actor_read(*args, **kwargs),
-    _workspace_can_move=lambda *args, **kwargs: _workspace_can_move(*args, **kwargs),
-    _workspace_can_manage=lambda *args, **kwargs: _workspace_can_manage(*args, **kwargs),
-    app=app,
-    logger=logger,
-    data_dir=lambda: DATA_DIR,
-    path_issue_summary_file=lambda: _ISSUE_SUMMARY_FILE,
-    use_default_cases=lambda: load_cases is _DEFAULT_LOAD_CASES,
-    valid_date=lambda *args, **kwargs: valid_date(*args, **kwargs),
-    today_str=lambda *args, **kwargs: today_str(*args, **kwargs),
-    week_start_str=lambda *args, **kwargs: week_start_str(*args, **kwargs),
-    fmt_dt=lambda *args, **kwargs: fmt_dt(*args, **kwargs),
-    case_local_date=lambda *args, **kwargs: case_local_date(*args, **kwargs),
-    fmt_secs=lambda *args, **kwargs: fmt_secs(*args, **kwargs),
-    is_testing=lambda *args, **kwargs: is_testing(*args, **kwargs),
-    is_history_test_case=lambda *args, **kwargs: is_history_test_case(*args, **kwargs),
-    load_cases=lambda *args, **kwargs: load_cases(*args, **kwargs),
-    _request_issue_categories=lambda *args, **kwargs: _request_issue_categories(*args, **kwargs),
-    serialize_case=lambda *args, **kwargs: serialize_case(*args, **kwargs),
-    _load_role_permissions=lambda *args, **kwargs: _load_role_permissions(*args, **kwargs),
-    _website_role=lambda *args, **kwargs: _website_role(*args, **kwargs),
-    _current_allowed_pages=lambda *args, **kwargs: _current_allowed_pages(*args, **kwargs),
-    _current_viewer_role=lambda *args, **kwargs: _current_viewer_role(*args, **kwargs),
-    index=lambda *args, **kwargs: index(*args, **kwargs),
-    _cf_ai=lambda *args, **kwargs: _cf_ai(*args, **kwargs),
-    _ki_case_id=lambda *args, **kwargs: _ki_case_id(*args, **kwargs),
-    build_kurtex_intelligence=lambda *args, **kwargs: build_kurtex_intelligence(*args, **kwargs),
-    _home_case_attention=lambda *args, **kwargs: _home_case_attention(*args, **kwargs),
-    BOT_TOKEN=BOT_TOKEN,
-)
-
-from api.routes.agents import register_agents
-(
-    api_agent,
-    api_agents,
-    _AVATAR_CACHE,
-    _AVATAR_TTL_OK,
-    _AVATAR_TTL_MISS,
-    api_telegram_avatar,
-    api_favicon,
-    api_my_profile,
-    api_agent_cases_fast,
-) = register_agents(
-    app=app,
-    logger=logger,
-    data_dir=lambda: DATA_DIR,
-    _duplicate_user_names=lambda *args, **kwargs: _duplicate_user_names(*args, **kwargs),
-    matches_agent=lambda *args, **kwargs: matches_agent(*args, **kwargs),
-    today_str=lambda *args, **kwargs: today_str(*args, **kwargs),
-    week_start_str=lambda *args, **kwargs: week_start_str(*args, **kwargs),
-    month_start_str=lambda *args, **kwargs: month_start_str(*args, **kwargs),
-    norm_uname=lambda *args, **kwargs: norm_uname(*args, **kwargs),
-    case_local_date=lambda *args, **kwargs: case_local_date(*args, **kwargs),
-    fmt_secs=lambda *args, **kwargs: fmt_secs(*args, **kwargs),
-    load_cases=lambda *args, **kwargs: load_cases(*args, **kwargs),
-    serialize_case=lambda *args, **kwargs: serialize_case(*args, **kwargs),
-    _website_role=lambda *args, **kwargs: _website_role(*args, **kwargs),
-    _current_allowed_pages=lambda *args, **kwargs: _current_allowed_pages(*args, **kwargs),
-    BOT_TOKEN=BOT_TOKEN,
-)
-
-from api.routes.fleet import register_fleet
-(
-    api_unit,
-    api_issue_search,
-    _FLEET_CACHE,
-    api_fleet,
-    _TRENDS_CACHE,
-    _COMPARISON_CACHE,
-    api_trends,
-    api_comparison,
-    api_fleet_intelligence,
-    _case_search_text,
-    _terms,
-    api_recurring_problems,
-    api_similar_cases,
-    api_part_cases,
-) = register_fleet(
-    app=app,
-    logger=logger,
-    data_dir=lambda: DATA_DIR,
-    fmt_dt=lambda *args, **kwargs: fmt_dt(*args, **kwargs),
-    case_local_date=lambda *args, **kwargs: case_local_date(*args, **kwargs),
-    is_testing=lambda *args, **kwargs: is_testing(*args, **kwargs),
-    load_cases=lambda *args, **kwargs: load_cases(*args, **kwargs),
-    serialize_case=lambda *args, **kwargs: serialize_case(*args, **kwargs),
-)
-
-from api.routes.telegram_report import register_telegram_report
-(
-    _verify_webapp_init_data,
-    _miniapp_user,
-    _report_markdown,
-    telegram_report_app,
-    telegram_report_case,
-    telegram_report_submit,
-) = register_telegram_report(
-    app=app,
-    logger=logger,
-    load_cases=lambda *args, **kwargs: load_cases(*args, **kwargs),
-    BOT_TOKEN=BOT_TOKEN,
-)
-
-from api.lifecycle import register_lifecycle
-(
-    stop_api_server,
-    _learning_sync_worker,
-    run_api_server,
-    start_api_thread,
-) = register_lifecycle(
-    app=app,
-    logger=logger,
-    data_dir=lambda: DATA_DIR,
-    chat_storage=lambda: chat_store,
-    learning_storage=lambda: learning_store,
-    fleet_knowledge_storage=lambda: fleet_knowledge_store,
-    is_testing=lambda *args, **kwargs: is_testing(*args, **kwargs),
-    API_PORT=API_PORT,
-    RUNTIME_SETTINGS=RUNTIME_SETTINGS,
-    case_snapshot=case_snapshot,
-)
-
-from api.routes.notifications import register_notification_routes
-from backend.domains.notifications import NotificationService
-from backend.database.repositories.notifications import NotificationRepository
-
-_notification_service = NotificationService(NotificationRepository(kurtex_db, DATA_DIR), logger)
-(_read_notifications, _write_notifications, _notify_user, api_notifications,
- api_notifications_delete_all, api_notification_delete, api_notification_seen,
- api_notifications_seen_all) = register_notification_routes(
-    app, service=_notification_service, user_key=lambda: _ai_user_key(),
-    is_trainer=lambda: _ai_is_trainer(), csrf_error=lambda: _feedback_csrf_error(),
-)
-
-
 from backend.domains.reporting import (
     compute_report_data as _report_domain_compute,
     _clean_report_str, _pdf_esc, _build_deterministic_report_narrative,
 )
+from backend.domains.case_serialization import register_case_serialization
+from api.routes.authorization import register_authorization
+from api.routes.auth import register_auth
+from api.routes.preferences import register_preferences
+from backend.ai.provider import register_provider
+from backend.ai.case_analytics import register_ai_analytics
+from backend.ai.retrieval import register_ai_retrieval
+from backend.ai.fast_answers import register_ai_fast_answers
+from api.routes.knowledge import register_knowledge
+from backend.ai.chat_media import register_ai_media
+from api.routes.ai_chats import register_ai_chats
+from api.routes.ai_assistant import register_ai_assistant
+from api.routes.developer import register_developer
+from api.routes.part_search import register_part_search
+from api.routes.analytics import register_analytics
+from api.routes.intelligence import register_intelligence
+from api.routes.cases import register_cases
+from api.routes.agents import register_agents
+from api.routes.fleet import register_fleet
+from api.routes.telegram_report import register_telegram_report
+from api.lifecycle import register_lifecycle
+from api.routes.notifications import register_notification_routes
+from backend.domains.notifications import NotificationService
+from backend.database.repositories.notifications import NotificationRepository
 from api.routes.reports import register_report_routes
-
-def _compute_report_data(period="today", date_from="", date_to=""):
-    return _report_domain_compute(
-        period, date_from, date_to, load_cases=load_cases, today_str=today_str,
-        week_start_str=week_start_str, month_start_str=month_start_str,
-        valid_date=valid_date, case_local_date=case_local_date, top_units_for=top_units_for,
-        fmt_secs=fmt_secs, serialize_case=serialize_case,
-    )
-
-(api_report, api_report_ai_draft, api_report_pdf, api_export) = register_report_routes(
-    app, compute_report_data=lambda *args, **kwargs: _compute_report_data(*args, **kwargs),
-    load_cases=lambda: load_cases(), csv_cell=csv_cell,
-    ai_enabled=lambda: bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN),
-    ai_call=lambda *args, **kwargs: _cf_ai(*args, **kwargs), logger=logger,
-)
-
-
 import sys as _sys
 from api.routes.workspace_board import register_workspace_routes as _register_workspace_routes
-_register_workspace_routes(_sys.modules[__name__])
-
-register_learning_routes(app,learning_store,chat_store,_ai_user_key,_ai_is_trainer,lambda: load_cases(),is_testing,ai_serialized)
-
-
-# в”Ђв”Ђ Shifts management & operational bot APIs в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
-
 from api.routes.operations import register_operations_routes
-
-(api_shifts, api_shift_item, api_shift_user_assignments,
- api_shifts_on_duty, api_bot_health) = register_operations_routes(
-    app, website_role=_website_role, load_role_permissions=_load_role_permissions,
-    data_dir=DATA_DIR,
-)
-
-
 from api.routes.support import register_support_routes
-(_feedback_actor,
- _feedback_thread_access,
- _feedback_csrf_error,
- api_dashboard_support_insights,
- api_dashboard_release_notes,
- api_support_private_notes,
- api_support_private_note_update,
- api_support_private_note_file,
- api_bot_feedback_mine,
- api_bot_feedback_messages,
- api_bot_feedback_media,
- api_bot_feedback_list,
- api_bot_feedback_item) = register_support_routes(
-    app, website_role=lambda role: _website_role(role),
-    current_allowed_pages=lambda: _current_allowed_pages(), data_dir=DATA_DIR,
-    bot_token=BOT_TOKEN, ai_enabled=lambda: bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN),
-    ai_call=lambda *args, **kwargs: _cf_ai(*args, **kwargs), logger=logger,
-)
-
-
 from api.routes.catalog import register_catalog_routes
-(_smart_lists_actor, api_smart_lists, api_smart_list, api_smart_list_entries,
- api_smart_lists_history, api_smart_lists_bulk, api_parts_catalog) = register_catalog_routes(
-    app, website_role=_website_role, load_role_permissions=_load_role_permissions, logger=logger,
-)
+from types import SimpleNamespace
+import sys
 
 
+def create_context(settings=None, *, context=None):
+    """Compose an independent Flask application and its runtime dependencies.
+
+    The optional context exists solely for the legacy module entry point.
+    New applications receive a fresh context, caches, locks and route registry.
+    """
+    ctx = context if context is not None else SimpleNamespace()
+    ctx.logger = logger
+    ctx.valid_date = valid_date
+    ctx._duplicate_user_names = _duplicate_user_names
+    ctx.matches_agent = matches_agent
+    ctx.top_units_for = top_units_for
+    ctx.csv_cell = csv_cell
+    ctx.CHI_TZ = CHI_TZ
+    ctx.today_str = today_str
+    ctx.week_start_str = week_start_str
+    ctx.month_start_str = month_start_str
+    ctx.fmt_dt = fmt_dt
+    ctx.norm_uname = norm_uname
+    ctx.case_local_date = case_local_date
+    ctx.fmt_secs = fmt_secs
+    ctx.is_testing = is_testing
+    ctx.is_history_test_case = is_history_test_case
+    ctx.build_phrase_pattern = build_phrase_pattern
+    ctx.TESTING_GROUPS = TESTING_GROUPS
+    ctx._TEST_GROUP_RE = _TEST_GROUP_RE
+    ctx.is_auto_test_report = is_auto_test_report
+    ctx.is_test_group_name = is_test_group_name
+    ctx._report_domain_compute = _report_domain_compute
+    ctx._clean_report_str = _clean_report_str
+    ctx._pdf_esc = _pdf_esc
+    ctx._build_deterministic_report_narrative = _build_deterministic_report_narrative
+    ctx.RUNTIME_SETTINGS = settings or RuntimeSettings.from_env()
+    install_postgres_guard(ctx.RUNTIME_SETTINGS)
+    ctx.DATA_DIR = ctx.RUNTIME_SETTINGS.data_dir
+    ctx.DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+    def _api_session_secret() -> str:
+        env_secret = (os.getenv("API_SESSION_SECRET", "") or os.getenv("DASHBOARD_SECRET", "")).strip()
+        if env_secret:
+            return env_secret
+        secret_file = ctx.DATA_DIR / "dashboard_secret"  # Existing deployments must retain their signing key
+        if secret_file.exists():
+            existing = secret_file.read_text(encoding="utf-8").strip()
+            if existing:
+                return existing
+        value = secrets.token_urlsafe(48)
+        secret_file.write_text(value, encoding="utf-8")
+        try:
+            secret_file.chmod(0o600)
+        except OSError:
+            pass
+        return value
+
+    ctx._api_session_secret = _api_session_secret
+
+    ctx.app = Flask(__name__, template_folder=str(Path(__file__).resolve().parents[1] / "templates"),
+                static_folder=str(Path(__file__).resolve().parents[1] / "static"))
+    ctx.app.secret_key = ctx._api_session_secret()
+    ctx.sock = Sock(ctx.app)
+    ctx.app.config["MAX_CONTENT_LENGTH"] = 82 * 1024 * 1024
+    ctx.web_login_complete = register_web_sso(ctx.app, ctx.DATA_DIR, lambda: ctx._current_allowed_pages())
+    ctx.chat_store = ChatStore(ctx.DATA_DIR)
+    ctx.learning_store = LearningStore(ctx.DATA_DIR / "ai_learning.sqlite3")
+    ctx.fleet_knowledge_store = FleetKnowledgeStore(ctx.DATA_DIR / "fleet_knowledge.sqlite3")
+    ctx._ai_user_locks = [Lock() for _ in range(64)]
+
+    def ai_serialized(fn):
+        @wraps(fn)
+        def wrapped(*args, **kwargs):
+            if not session.get("user"):
+                return jsonify({"error":"unauthorized"}),401
+            if request.method in ("GET","HEAD"):
+                return fn(*args, **kwargs)
+            lock = ctx._ai_user_locks[int(hashlib.sha256(ctx._ai_user_key().encode()).hexdigest(),16) % 64]
+            if not lock.acquire(blocking=False):
+                return jsonify({"error":"A chat operation is still running. Please wait before retrying."}),409
+            handed_to_stream = False
+            try:
+                res = fn(*args, **kwargs)
+                if isinstance(res, Response) and res.is_streamed:
+                    inner = res.response
+                    def _guarded():
+                        try:
+                            for chunk in inner:
+                                yield chunk
+                        finally:
+                            lock.release()
+                    res.response = _guarded()
+                    handed_to_stream = True
+                return res
+            finally:
+                if not handed_to_stream:
+                    lock.release()
+        return wrapped
+
+    ctx.ai_serialized = ai_serialized
+
+    # Persistent browser sign-in is bounded by the backend's signed-cookie lifetime.
+    # The browser cookie can outlive a tab, but a 30-day-old signature is rejected.
+    ctx.app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                      SESSION_COOKIE_SECURE=True, PERMANENT_SESSION_LIFETIME=timedelta(days=30))
+    ctx.BOT_TOKEN      = os.getenv("BOT_TOKEN", "")
+    ctx.API_PORT = ctx.RUNTIME_SETTINGS.port
+
+
+    ctx.case_snapshot = CaseSnapshot()
+
+    def load_cases():
+        cases, stale = ctx.case_snapshot.read(ctx.DATA_DIR / "cases.json")
+        if has_app_context():
+            g.case_data_stale = stale
+        return cases
+
+
+    ctx.load_cases = load_cases
+
+    ctx._DEFAULT_LOAD_CASES = ctx.load_cases
+
+    @ctx.app.after_request
+    def api_headers(response):
+        if not request.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "same-origin"
+        if getattr(g, "case_data_stale", False):
+            response.headers["X-Case-Data-Stale"] = "true"
+        return response
+
+    ctx.api_headers = api_headers
+
+    @ctx.app.errorhandler(DataUnavailable)
+    def data_unavailable(error):
+        return jsonify({"error": str(error)}), 503
+
+    ctx.data_unavailable = data_unavailable
+
+    register_runtime(ctx.app, ctx.RUNTIME_SETTINGS)
+
+
+
+
+    ctx.AI_KNOWLEDGE_FILE = ctx.DATA_DIR / "ai_maintenance_knowledge.json"
+    ctx.AI_CHAT_FILE = ctx.DATA_DIR / "ai_chats.json"
+    ctx.KI_STATE_FILE = ctx.DATA_DIR / "kurtex_intelligence_state.json"
+    ctx._ISSUE_SUMMARY_FILE = ctx.DATA_DIR / "issue_summaries.json"
+    ctx.KNOWLEDGE_FILE = ctx.DATA_DIR / "knowledge_notes.json"
+
+    (
+        ctx._request_issue_categories,
+        ctx._resolve_case_category,
+        ctx.serialize_case,
+    ) = register_case_serialization(
+        _workspace_can_move=lambda *args, **kwargs: ctx._workspace_can_move(*args, **kwargs),
+        logger=ctx.logger,
+        data_dir=lambda: ctx.DATA_DIR,
+        fmt_dt=lambda *args, **kwargs: ctx.fmt_dt(*args, **kwargs),
+        case_local_date=lambda *args, **kwargs: ctx.case_local_date(*args, **kwargs),
+        fmt_secs=lambda *args, **kwargs: ctx.fmt_secs(*args, **kwargs),
+        is_testing=lambda *args, **kwargs: ctx.is_testing(*args, **kwargs),
+    )
+
+    (
+        ctx.ROLE_PERMISSION_DEFAULTS,
+        ctx.ROLE_PERMISSION_PAGES,
+        ctx._load_role_permissions,
+        ctx._save_role_permissions,
+        ctx._website_role,
+        ctx._current_allowed_pages,
+        ctx._users_manager_only,
+        ctx.api_developer_permissions,
+        ctx._developer_only,
+        ctx._current_viewer_role,
+    ) = register_authorization(
+        app=ctx.app,
+        logger=ctx.logger,
+        data_dir=lambda: ctx.DATA_DIR,
+    )
+
+    (
+        ctx.verify_telegram_login,
+        ctx.get_bot_username,
+        ctx._remembered_web_accounts,
+        ctx._web_remember_grants,
+        ctx._write_web_remember_grants,
+        ctx._update_web_remember_grants,
+        ctx._finish_web_login,
+        ctx._write_remembered_web_accounts,
+        ctx._web_login_csrf_valid,
+        ctx.telegram_auth,
+        ctx.account_code_login,
+        ctx.remembered_account_login,
+        ctx.forget_accounts,
+        ctx.forget_account,
+        ctx.logout,
+        ctx.login,
+        ctx.index,
+    ) = register_auth(
+        app=ctx.app,
+        data_dir=lambda: ctx.DATA_DIR,
+        web_login_complete=lambda *args, **kwargs: ctx.web_login_complete(*args, **kwargs),
+        BOT_TOKEN=ctx.BOT_TOKEN,
+    )
+
+    (
+        ctx.api_overview_preferences,
+        ctx._INTERFACE_BOOL_FIELDS,
+        ctx._INTERFACE_PAGES,
+        ctx.api_interface_preferences,
+        ctx.api_home_grid_preferences,
+    ) = register_preferences(
+        app=ctx.app,
+    )
+
+    (
+        ctx.CLOUDFLARE_ACCOUNT_ID,
+        ctx.CLOUDFLARE_API_TOKEN,
+        ctx.KURTEX_AI_MODEL,
+        ctx.KURTEX_AI_SYSTEM,
+        ctx._ai_explicit_similar_case_request,
+        ctx._ai_visual_description_request,
+        ctx.KURTEX_AI_FAST_TEXT_MODEL,
+        ctx._cf_ai_prepare,
+        ctx._extract_cf_text,
+        ctx._cf_ai,
+        ctx._cf_ai_stream,
+    ) = register_provider(
+        logger=ctx.logger,
+    )
+
+    (
+        ctx._sanitize_md_text,
+        ctx._clean_ai_issue_text,
+        ctx._clean_ai_notes_text,
+        ctx._is_fleet_recent_candidate,
+        ctx._ai_case_record,
+        ctx._parse_case_amount_usd,
+        ctx._compute_ai_fleet_analytics,
+        ctx._ai_problem_family,
+        ctx._ai_case_search_text,
+        ctx._ai_relevant_cases,
+        ctx._ai_similar_case_cards,
+    ) = register_ai_analytics(
+        fmt_dt=lambda *args, **kwargs: ctx.fmt_dt(*args, **kwargs),
+        is_testing=lambda *args, **kwargs: ctx.is_testing(*args, **kwargs),
+        is_history_test_case=lambda *args, **kwargs: ctx.is_history_test_case(*args, **kwargs),
+        load_cases=lambda *args, **kwargs: ctx.load_cases(*args, **kwargs),
+        _ai_clip=lambda *args, **kwargs: ctx._ai_clip(*args, **kwargs),
+    )
+
+    (
+        ctx._ai_clip,
+        ctx._EXPLICIT_UNIT_RE,
+        ctx._NEGATED_UNIT_RE,
+        ctx._FLEET_SCOPE_RESET_RE,
+        ctx._UNIT_PRONOUN_REF_RE,
+        ctx._GENERAL_FLEET_LIST_RE,
+        ctx._UNIT_STOP_WORDS,
+        ctx._extract_excluded_unit,
+        ctx._extract_unit_from_text,
+        ctx._resolve_conversational_context,
+        ctx._ai_context,
+    ) = register_ai_retrieval(
+        learning_storage=lambda: ctx.learning_store,
+        fleet_knowledge_storage=lambda: ctx.fleet_knowledge_store,
+        is_testing=lambda *args, **kwargs: ctx.is_testing(*args, **kwargs),
+        is_history_test_case=lambda *args, **kwargs: ctx.is_history_test_case(*args, **kwargs),
+        load_cases=lambda *args, **kwargs: ctx.load_cases(*args, **kwargs),
+        _ai_case_record=lambda *args, **kwargs: ctx._ai_case_record(*args, **kwargs),
+        _compute_ai_fleet_analytics=lambda *args, **kwargs: ctx._compute_ai_fleet_analytics(*args, **kwargs),
+        _ai_relevant_cases=lambda *args, **kwargs: ctx._ai_relevant_cases(*args, **kwargs),
+        _ai_knowledge_matches=lambda *args, **kwargs: ctx._ai_knowledge_matches(*args, **kwargs),
+        _read_knowledge=lambda *args, **kwargs: ctx._read_knowledge(*args, **kwargs),
+    )
+
+    (
+        ctx._HOWTO_DIAGNOSTIC_RE,
+        ctx._MOST_RECENT_FOLLOWUP_RE,
+        ctx._CASE_LIST_INTENT_RE,
+        ctx._extract_requested_case_count,
+        ctx._format_fast_case_bullet,
+        ctx._FAST_GREETING_RE,
+        ctx._ANALYTICS_DEEP_LLM_RE,
+        ctx._COST_THRESHOLD_RE,
+        ctx._try_fast_analytics_answer,
+        ctx._BOARD_SUMMARY_QUERY_RE,
+        ctx._strip_live_board_context,
+        ctx._try_fast_board_summary_answer,
+        ctx._ai_live_board_cases,
+        ctx._ai_board_answer,
+        ctx._try_fast_case_query_answer,
+        ctx._read_ai_parts_manual,
+        ctx._ai_parts_matches,
+    ) = register_ai_fast_answers(
+        logger=ctx.logger,
+        is_testing=lambda *args, **kwargs: ctx.is_testing(*args, **kwargs),
+        is_history_test_case=lambda *args, **kwargs: ctx.is_history_test_case(*args, **kwargs),
+        load_cases=lambda *args, **kwargs: ctx.load_cases(*args, **kwargs),
+        _sanitize_md_text=lambda *args, **kwargs: ctx._sanitize_md_text(*args, **kwargs),
+        _is_fleet_recent_candidate=lambda *args, **kwargs: ctx._is_fleet_recent_candidate(*args, **kwargs),
+        _ai_case_record=lambda *args, **kwargs: ctx._ai_case_record(*args, **kwargs),
+        _parse_case_amount_usd=lambda *args, **kwargs: ctx._parse_case_amount_usd(*args, **kwargs),
+        _compute_ai_fleet_analytics=lambda *args, **kwargs: ctx._compute_ai_fleet_analytics(*args, **kwargs),
+        _ai_relevant_cases=lambda *args, **kwargs: ctx._ai_relevant_cases(*args, **kwargs),
+        _ai_clip=lambda *args, **kwargs: ctx._ai_clip(*args, **kwargs),
+        _extract_excluded_unit=lambda *args, **kwargs: ctx._extract_excluded_unit(*args, **kwargs),
+        _resolve_conversational_context=lambda *args, **kwargs: ctx._resolve_conversational_context(*args, **kwargs),
+        _maintenance_tokens=lambda *args, **kwargs: ctx._maintenance_tokens(*args, **kwargs),
+        _NEGATED_UNIT_RE=ctx._NEGATED_UNIT_RE,
+    )
+
+    (
+        ctx._ai_knowledge_write_lock,
+        ctx._knowledge_serialized,
+        ctx._ai_is_trainer,
+        ctx._read_ai_knowledge,
+        ctx._knowledge_original_path,
+        ctx._save_knowledge_original,
+        ctx.api_ai_knowledge_original,
+        ctx._write_ai_knowledge,
+        ctx._ai_chat_history_matches,
+        ctx._ai_knowledge_matches,
+        ctx.api_ai_knowledge,
+        ctx.api_ai_knowledge_upload,
+        ctx.api_ai_knowledge_delete,
+        ctx.api_fleet_knowledge,
+        ctx.api_fleet_knowledge_csv,
+        ctx._read_knowledge,
+        ctx._write_knowledge,
+        ctx.api_knowledge_notes,
+        ctx.api_knowledge_note_item,
+    ) = register_knowledge(
+        app=ctx.app,
+        logger=ctx.logger,
+        chat_storage=lambda: ctx.chat_store,
+        fleet_knowledge_storage=lambda: ctx.fleet_knowledge_store,
+        path_ai_knowledge_file=lambda: ctx.AI_KNOWLEDGE_FILE,
+        path_knowledge_file=lambda: ctx.KNOWLEDGE_FILE,
+        is_testing=lambda *args, **kwargs: ctx.is_testing(*args, **kwargs),
+        load_cases=lambda *args, **kwargs: ctx.load_cases(*args, **kwargs),
+        _ai_clip=lambda *args, **kwargs: ctx._ai_clip(*args, **kwargs),
+        _ai_user_key=lambda *args, **kwargs: ctx._ai_user_key(*args, **kwargs),
+        _now_iso=lambda *args, **kwargs: ctx._now_iso(*args, **kwargs),
+    )
+
+    (
+        ctx._extract_ai_chat_file,
+    ) = register_ai_media(
+        chat_storage=lambda: ctx.chat_store,
+    )
+
+    (
+        ctx._ai_user_key,
+        ctx._user_chats,
+        ctx._save_user_chats,
+        ctx._chat_title,
+        ctx._now_iso,
+        ctx.api_ai_chats,
+        ctx.api_ai_chat_item,
+        ctx.api_ai_knowledge_options,
+        ctx.api_ai_chat_file,
+        ctx.api_ai_chat_file_delete,
+        ctx.api_ai_chat_context,
+        ctx.api_ai_status,
+        ctx._ai_web_search,
+        ctx.api_video_transcript,
+    ) = register_ai_chats(
+        app=ctx.app,
+        logger=ctx.logger,
+        data_dir=lambda: ctx.DATA_DIR,
+        chat_storage=lambda: ctx.chat_store,
+        ai_serialized=lambda *args, **kwargs: ctx.ai_serialized(*args, **kwargs),
+        _strip_live_board_context=lambda *args, **kwargs: ctx._strip_live_board_context(*args, **kwargs),
+        _ai_is_trainer=lambda *args, **kwargs: ctx._ai_is_trainer(*args, **kwargs),
+        _read_ai_knowledge=lambda *args, **kwargs: ctx._read_ai_knowledge(*args, **kwargs),
+        _extract_ai_chat_file=lambda *args, **kwargs: ctx._extract_ai_chat_file(*args, **kwargs),
+        CLOUDFLARE_ACCOUNT_ID=ctx.CLOUDFLARE_ACCOUNT_ID,
+        CLOUDFLARE_API_TOKEN=ctx.CLOUDFLARE_API_TOKEN,
+        KURTEX_AI_MODEL=ctx.KURTEX_AI_MODEL,
+    )
+
+    (
+        ctx._format_ai_context_block,
+        ctx._build_ai_system_prompt,
+        ctx._sse_frame,
+        ctx._ai_max_tokens_for,
+        ctx._finalize_ai_chat,
+        ctx.api_ai_chat,
+        ctx._maintenance_tokens,
+        ctx._part_case_candidates,
+        ctx.api_ai_related_cases,
+        ctx.api_ai_test,
+    ) = register_ai_assistant(
+        app=ctx.app,
+        logger=ctx.logger,
+        data_dir=lambda: ctx.DATA_DIR,
+        chat_storage=lambda: ctx.chat_store,
+        learning_storage=lambda: ctx.learning_store,
+        is_testing=lambda *args, **kwargs: ctx.is_testing(*args, **kwargs),
+        load_cases=lambda *args, **kwargs: ctx.load_cases(*args, **kwargs),
+        ai_serialized=lambda *args, **kwargs: ctx.ai_serialized(*args, **kwargs),
+        _notify_user=lambda *args, **kwargs: ctx._notify_user(*args, **kwargs),
+        serialize_case=lambda *args, **kwargs: ctx.serialize_case(*args, **kwargs),
+        _current_allowed_pages=lambda *args, **kwargs: ctx._current_allowed_pages(*args, **kwargs),
+        index=lambda *args, **kwargs: ctx.index(*args, **kwargs),
+        _ai_explicit_similar_case_request=lambda *args, **kwargs: ctx._ai_explicit_similar_case_request(*args, **kwargs),
+        _ai_visual_description_request=lambda *args, **kwargs: ctx._ai_visual_description_request(*args, **kwargs),
+        _cf_ai=lambda *args, **kwargs: ctx._cf_ai(*args, **kwargs),
+        _cf_ai_stream=lambda *args, **kwargs: ctx._cf_ai_stream(*args, **kwargs),
+        _ai_case_record=lambda *args, **kwargs: ctx._ai_case_record(*args, **kwargs),
+        _ai_similar_case_cards=lambda *args, **kwargs: ctx._ai_similar_case_cards(*args, **kwargs),
+        _ai_clip=lambda *args, **kwargs: ctx._ai_clip(*args, **kwargs),
+        _resolve_conversational_context=lambda *args, **kwargs: ctx._resolve_conversational_context(*args, **kwargs),
+        _ai_context=lambda *args, **kwargs: ctx._ai_context(*args, **kwargs),
+        _strip_live_board_context=lambda *args, **kwargs: ctx._strip_live_board_context(*args, **kwargs),
+        _ai_live_board_cases=lambda *args, **kwargs: ctx._ai_live_board_cases(*args, **kwargs),
+        _ai_board_answer=lambda *args, **kwargs: ctx._ai_board_answer(*args, **kwargs),
+        _try_fast_case_query_answer=lambda *args, **kwargs: ctx._try_fast_case_query_answer(*args, **kwargs),
+        _ai_parts_matches=lambda *args, **kwargs: ctx._ai_parts_matches(*args, **kwargs),
+        _ai_is_trainer=lambda *args, **kwargs: ctx._ai_is_trainer(*args, **kwargs),
+        _read_ai_knowledge=lambda *args, **kwargs: ctx._read_ai_knowledge(*args, **kwargs),
+        _ai_user_key=lambda *args, **kwargs: ctx._ai_user_key(*args, **kwargs),
+        _user_chats=lambda *args, **kwargs: ctx._user_chats(*args, **kwargs),
+        _save_user_chats=lambda *args, **kwargs: ctx._save_user_chats(*args, **kwargs),
+        _chat_title=lambda *args, **kwargs: ctx._chat_title(*args, **kwargs),
+        _now_iso=lambda *args, **kwargs: ctx._now_iso(*args, **kwargs),
+        _ai_web_search=lambda *args, **kwargs: ctx._ai_web_search(*args, **kwargs),
+        CLOUDFLARE_ACCOUNT_ID=ctx.CLOUDFLARE_ACCOUNT_ID,
+        CLOUDFLARE_API_TOKEN=ctx.CLOUDFLARE_API_TOKEN,
+        KURTEX_AI_MODEL=ctx.KURTEX_AI_MODEL,
+        KURTEX_AI_SYSTEM=ctx.KURTEX_AI_SYSTEM,
+    )
+
+    (
+        ctx._DEV_SERVER_STARTED_AT,
+        ctx.api_developer_phase2_status,
+        ctx.api_developer_status,
+        ctx.api_developer_test_telegram,
+        ctx.api_developer_users,
+        ctx.api_developer_user,
+        ctx.api_developer_user_cases,
+    ) = register_developer(
+        app=ctx.app,
+        logger=ctx.logger,
+        data_dir=lambda: ctx.DATA_DIR,
+        today_str=lambda *args, **kwargs: ctx.today_str(*args, **kwargs),
+        is_testing=lambda *args, **kwargs: ctx.is_testing(*args, **kwargs),
+        load_cases=lambda *args, **kwargs: ctx.load_cases(*args, **kwargs),
+        serialize_case=lambda *args, **kwargs: ctx.serialize_case(*args, **kwargs),
+        _website_role=lambda *args, **kwargs: ctx._website_role(*args, **kwargs),
+        _users_manager_only=lambda *args, **kwargs: ctx._users_manager_only(*args, **kwargs),
+        _developer_only=lambda *args, **kwargs: ctx._developer_only(*args, **kwargs),
+        _current_viewer_role=lambda *args, **kwargs: ctx._current_viewer_role(*args, **kwargs),
+        _read_ai_knowledge=lambda *args, **kwargs: ctx._read_ai_knowledge(*args, **kwargs),
+        CLOUDFLARE_ACCOUNT_ID=ctx.CLOUDFLARE_ACCOUNT_ID,
+        CLOUDFLARE_API_TOKEN=ctx.CLOUDFLARE_API_TOKEN,
+        KURTEX_AI_MODEL=ctx.KURTEX_AI_MODEL,
+        KURTEX_AI_FAST_TEXT_MODEL=ctx.KURTEX_AI_FAST_TEXT_MODEL,
+        BOT_TOKEN=ctx.BOT_TOKEN,
+    )
+
+    (
+        ctx._PART_IMAGE_CACHE,
+        ctx._PART_IMAGE_CONTEXT,
+        ctx._PART_IMAGE_BAD_WORDS,
+        ctx._PART_IMAGE_GOOD_DOMAINS,
+        ctx._part_tokens,
+        ctx._serper_part_images,
+        ctx.api_part_search,
+        ctx.api_part_image,
+    ) = register_part_search(
+        app=ctx.app,
+        logger=ctx.logger,
+    )
+
+    (
+        ctx._stats_cache_lock,
+        ctx._stats_cache,
+        ctx.api_stats,
+    ) = register_analytics(
+        app=ctx.app,
+        logger=ctx.logger,
+        data_dir=lambda: ctx.DATA_DIR,
+        use_default_cases=lambda: ctx.load_cases is ctx._DEFAULT_LOAD_CASES,
+        top_units_for=lambda *args, **kwargs: ctx.top_units_for(*args, **kwargs),
+        today_str=lambda *args, **kwargs: ctx.today_str(*args, **kwargs),
+        week_start_str=lambda *args, **kwargs: ctx.week_start_str(*args, **kwargs),
+        month_start_str=lambda *args, **kwargs: ctx.month_start_str(*args, **kwargs),
+        norm_uname=lambda *args, **kwargs: ctx.norm_uname(*args, **kwargs),
+        case_local_date=lambda *args, **kwargs: ctx.case_local_date(*args, **kwargs),
+        fmt_secs=lambda *args, **kwargs: ctx.fmt_secs(*args, **kwargs),
+        is_testing=lambda *args, **kwargs: ctx.is_testing(*args, **kwargs),
+        load_cases=lambda *args, **kwargs: ctx.load_cases(*args, **kwargs),
+    )
+
+    (
+        ctx._ki_category,
+        ctx._ki_date,
+        ctx._ki_case_id,
+        ctx.build_kurtex_intelligence,
+        ctx._load_ki_state,
+        ctx._save_ki_state,
+        ctx.api_kurtex_intelligence,
+        ctx.api_kurtex_intelligence_state,
+        ctx._home_timestamp,
+        ctx._home_case_active,
+        ctx._home_case_attention,
+        ctx.api_home_briefing,
+        ctx._cached_home_briefing,
+        ctx.api_home_agent_dashboard,
+        ctx.api_home_notes,
+        ctx.api_home_ai_summary,
+    ) = register_intelligence(
+        app=ctx.app,
+        logger=ctx.logger,
+        path_ki_state_file=lambda: ctx.KI_STATE_FILE,
+        case_local_date=lambda *args, **kwargs: ctx.case_local_date(*args, **kwargs),
+        is_testing=lambda *args, **kwargs: ctx.is_testing(*args, **kwargs),
+        load_cases=lambda *args, **kwargs: ctx.load_cases(*args, **kwargs),
+        serialize_case=lambda *args, **kwargs: ctx.serialize_case(*args, **kwargs),
+        _current_allowed_pages=lambda *args, **kwargs: ctx._current_allowed_pages(*args, **kwargs),
+        _cf_ai=lambda *args, **kwargs: ctx._cf_ai(*args, **kwargs),
+    )
+
+    (
+        ctx._case_intelligence_cache,
+        ctx._case_intelligence_lock,
+        ctx._cached_case_intelligence_tags,
+        ctx.api_cases,
+        ctx._case_telegram_media,
+        ctx.api_workspace_telegram_media_delete,
+        ctx.api_case_telegram_media,
+        ctx._ISSUE_SUMMARY_CACHE,
+        ctx._ISSUE_SUMMARY_LOCK,
+        ctx._ISSUE_SUMMARY_MAX_WORDS,
+        ctx._issue_summary_fallback,
+        ctx._issue_summary_clean,
+        ctx._issue_summary_load,
+        ctx._issue_summary_for,
+        ctx.api_case_summary,
+        ctx._normalize_case_notes,
+        ctx.api_case_detail,
+    ) = register_cases(
+        _workspace_actor=lambda *args, **kwargs: ctx._workspace_actor(*args, **kwargs),
+        _workspace_actor_read=lambda *args, **kwargs: ctx._workspace_actor_read(*args, **kwargs),
+        _workspace_can_move=lambda *args, **kwargs: ctx._workspace_can_move(*args, **kwargs),
+        _workspace_can_manage=lambda *args, **kwargs: ctx._workspace_can_manage(*args, **kwargs),
+        app=ctx.app,
+        logger=ctx.logger,
+        data_dir=lambda: ctx.DATA_DIR,
+        path_issue_summary_file=lambda: ctx._ISSUE_SUMMARY_FILE,
+        use_default_cases=lambda: ctx.load_cases is ctx._DEFAULT_LOAD_CASES,
+        valid_date=lambda *args, **kwargs: ctx.valid_date(*args, **kwargs),
+        today_str=lambda *args, **kwargs: ctx.today_str(*args, **kwargs),
+        week_start_str=lambda *args, **kwargs: ctx.week_start_str(*args, **kwargs),
+        fmt_dt=lambda *args, **kwargs: ctx.fmt_dt(*args, **kwargs),
+        case_local_date=lambda *args, **kwargs: ctx.case_local_date(*args, **kwargs),
+        fmt_secs=lambda *args, **kwargs: ctx.fmt_secs(*args, **kwargs),
+        is_testing=lambda *args, **kwargs: ctx.is_testing(*args, **kwargs),
+        is_history_test_case=lambda *args, **kwargs: ctx.is_history_test_case(*args, **kwargs),
+        load_cases=lambda *args, **kwargs: ctx.load_cases(*args, **kwargs),
+        _request_issue_categories=lambda *args, **kwargs: ctx._request_issue_categories(*args, **kwargs),
+        serialize_case=lambda *args, **kwargs: ctx.serialize_case(*args, **kwargs),
+        _load_role_permissions=lambda *args, **kwargs: ctx._load_role_permissions(*args, **kwargs),
+        _website_role=lambda *args, **kwargs: ctx._website_role(*args, **kwargs),
+        _current_allowed_pages=lambda *args, **kwargs: ctx._current_allowed_pages(*args, **kwargs),
+        _current_viewer_role=lambda *args, **kwargs: ctx._current_viewer_role(*args, **kwargs),
+        index=lambda *args, **kwargs: ctx.index(*args, **kwargs),
+        _cf_ai=lambda *args, **kwargs: ctx._cf_ai(*args, **kwargs),
+        _ki_case_id=lambda *args, **kwargs: ctx._ki_case_id(*args, **kwargs),
+        build_kurtex_intelligence=lambda *args, **kwargs: ctx.build_kurtex_intelligence(*args, **kwargs),
+        _home_case_attention=lambda *args, **kwargs: ctx._home_case_attention(*args, **kwargs),
+        BOT_TOKEN=ctx.BOT_TOKEN,
+    )
+
+    (
+        ctx.api_agent,
+        ctx.api_agents,
+        ctx._AVATAR_CACHE,
+        ctx._AVATAR_TTL_OK,
+        ctx._AVATAR_TTL_MISS,
+        ctx.api_telegram_avatar,
+        ctx.api_favicon,
+        ctx.api_my_profile,
+        ctx.api_agent_cases_fast,
+    ) = register_agents(
+        app=ctx.app,
+        logger=ctx.logger,
+        data_dir=lambda: ctx.DATA_DIR,
+        _duplicate_user_names=lambda *args, **kwargs: ctx._duplicate_user_names(*args, **kwargs),
+        matches_agent=lambda *args, **kwargs: ctx.matches_agent(*args, **kwargs),
+        today_str=lambda *args, **kwargs: ctx.today_str(*args, **kwargs),
+        week_start_str=lambda *args, **kwargs: ctx.week_start_str(*args, **kwargs),
+        month_start_str=lambda *args, **kwargs: ctx.month_start_str(*args, **kwargs),
+        norm_uname=lambda *args, **kwargs: ctx.norm_uname(*args, **kwargs),
+        case_local_date=lambda *args, **kwargs: ctx.case_local_date(*args, **kwargs),
+        fmt_secs=lambda *args, **kwargs: ctx.fmt_secs(*args, **kwargs),
+        load_cases=lambda *args, **kwargs: ctx.load_cases(*args, **kwargs),
+        serialize_case=lambda *args, **kwargs: ctx.serialize_case(*args, **kwargs),
+        _website_role=lambda *args, **kwargs: ctx._website_role(*args, **kwargs),
+        _current_allowed_pages=lambda *args, **kwargs: ctx._current_allowed_pages(*args, **kwargs),
+        BOT_TOKEN=ctx.BOT_TOKEN,
+    )
+
+    (
+        ctx.api_unit,
+        ctx.api_issue_search,
+        ctx._FLEET_CACHE,
+        ctx.api_fleet,
+        ctx._TRENDS_CACHE,
+        ctx._COMPARISON_CACHE,
+        ctx.api_trends,
+        ctx.api_comparison,
+        ctx.api_fleet_intelligence,
+        ctx._case_search_text,
+        ctx._terms,
+        ctx.api_recurring_problems,
+        ctx.api_similar_cases,
+        ctx.api_part_cases,
+    ) = register_fleet(
+        app=ctx.app,
+        logger=ctx.logger,
+        data_dir=lambda: ctx.DATA_DIR,
+        fmt_dt=lambda *args, **kwargs: ctx.fmt_dt(*args, **kwargs),
+        case_local_date=lambda *args, **kwargs: ctx.case_local_date(*args, **kwargs),
+        is_testing=lambda *args, **kwargs: ctx.is_testing(*args, **kwargs),
+        load_cases=lambda *args, **kwargs: ctx.load_cases(*args, **kwargs),
+        serialize_case=lambda *args, **kwargs: ctx.serialize_case(*args, **kwargs),
+    )
+
+    (
+        ctx._verify_webapp_init_data,
+        ctx._miniapp_user,
+        ctx._report_markdown,
+        ctx.telegram_report_app,
+        ctx.telegram_report_case,
+        ctx.telegram_report_submit,
+    ) = register_telegram_report(
+        app=ctx.app,
+        logger=ctx.logger,
+        load_cases=lambda *args, **kwargs: ctx.load_cases(*args, **kwargs),
+        BOT_TOKEN=ctx.BOT_TOKEN,
+    )
+
+    (
+        ctx.stop_api_server,
+        ctx._learning_sync_worker,
+        ctx.run_api_server,
+        ctx.start_api_thread,
+    ) = register_lifecycle(
+        app=ctx.app,
+        logger=ctx.logger,
+        data_dir=lambda: ctx.DATA_DIR,
+        chat_storage=lambda: ctx.chat_store,
+        learning_storage=lambda: ctx.learning_store,
+        fleet_knowledge_storage=lambda: ctx.fleet_knowledge_store,
+        is_testing=lambda *args, **kwargs: ctx.is_testing(*args, **kwargs),
+        API_PORT=ctx.API_PORT,
+        RUNTIME_SETTINGS=ctx.RUNTIME_SETTINGS,
+        case_snapshot=ctx.case_snapshot,
+    )
+
+
+    ctx._notification_service = NotificationService(NotificationRepository(kurtex_db, ctx.DATA_DIR), ctx.logger)
+    (ctx._read_notifications, ctx._write_notifications, ctx._notify_user, ctx.api_notifications,
+     ctx.api_notifications_delete_all, ctx.api_notification_delete, ctx.api_notification_seen,
+     ctx.api_notifications_seen_all) = register_notification_routes(
+        ctx.app, service=ctx._notification_service, user_key=lambda: ctx._ai_user_key(),
+        is_trainer=lambda: ctx._ai_is_trainer(), csrf_error=lambda: ctx._feedback_csrf_error(),
+    )
+
+
+
+    def _compute_report_data(period="today", date_from="", date_to=""):
+        return ctx._report_domain_compute(
+            period, date_from, date_to, load_cases=ctx.load_cases, today_str=ctx.today_str,
+            week_start_str=ctx.week_start_str, month_start_str=ctx.month_start_str,
+            valid_date=ctx.valid_date, case_local_date=ctx.case_local_date, top_units_for=ctx.top_units_for,
+            fmt_secs=ctx.fmt_secs, serialize_case=ctx.serialize_case,
+        )
+
+    ctx._compute_report_data = _compute_report_data
+
+    (ctx.api_report, ctx.api_report_ai_draft, ctx.api_report_pdf, ctx.api_export) = register_report_routes(
+        ctx.app, compute_report_data=lambda *args, **kwargs: ctx._compute_report_data(*args, **kwargs),
+        load_cases=lambda: ctx.load_cases(), csv_cell=ctx.csv_cell,
+        ai_enabled=lambda: bool(ctx.CLOUDFLARE_ACCOUNT_ID and ctx.CLOUDFLARE_API_TOKEN),
+        ai_call=lambda *args, **kwargs: ctx._cf_ai(*args, **kwargs), logger=ctx.logger,
+    )
+
+
+    _register_workspace_routes(ctx)
+
+    register_learning_routes(ctx.app,ctx.learning_store,ctx.chat_store,ctx._ai_user_key,ctx._ai_is_trainer,lambda: ctx.load_cases(),ctx.is_testing,ctx.ai_serialized)
+
+
+    # в”Ђв”Ђ Shifts management & operational bot APIs в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+
+
+    (ctx.api_shifts, ctx.api_shift_item, ctx.api_shift_user_assignments,
+     ctx.api_shifts_on_duty, ctx.api_bot_health) = register_operations_routes(
+        ctx.app, website_role=ctx._website_role, load_role_permissions=ctx._load_role_permissions,
+        data_dir=ctx.DATA_DIR,
+    )
+
+
+    (ctx._feedback_actor,
+     ctx._feedback_thread_access,
+     ctx._feedback_csrf_error,
+     ctx.api_dashboard_support_insights,
+     ctx.api_dashboard_release_notes,
+     ctx.api_support_private_notes,
+     ctx.api_support_private_note_update,
+     ctx.api_support_private_note_file,
+     ctx.api_bot_feedback_mine,
+     ctx.api_bot_feedback_messages,
+     ctx.api_bot_feedback_media,
+     ctx.api_bot_feedback_list,
+     ctx.api_bot_feedback_item) = register_support_routes(
+        ctx.app, website_role=lambda role: ctx._website_role(role),
+        current_allowed_pages=lambda: ctx._current_allowed_pages(), data_dir=ctx.DATA_DIR,
+        bot_token=ctx.BOT_TOKEN, ai_enabled=lambda: bool(ctx.CLOUDFLARE_ACCOUNT_ID and ctx.CLOUDFLARE_API_TOKEN),
+        ai_call=lambda *args, **kwargs: ctx._cf_ai(*args, **kwargs), logger=ctx.logger,
+    )
+
+
+    (ctx._smart_lists_actor, ctx.api_smart_lists, ctx.api_smart_list, ctx.api_smart_list_entries,
+     ctx.api_smart_lists_history, ctx.api_smart_lists_bulk, ctx.api_parts_catalog) = register_catalog_routes(
+        ctx.app, website_role=ctx._website_role, load_role_permissions=ctx._load_role_permissions, logger=ctx.logger,
+    )
+
+
+
+    ctx.app.extensions["kurtex_context"] = ctx
+    return ctx
+
+
+def create_app(settings=None):
+    return create_context(settings).app
+
+
+# Preserve existing module imports and monkeypatch contracts during transition.
+create_context(context=sys.modules[__name__])
