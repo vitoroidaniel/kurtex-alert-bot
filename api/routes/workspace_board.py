@@ -1452,6 +1452,14 @@ def register_workspace_routes(server):
             return jsonify({"error": "Invalid data source."}), 400
         if dataset == "simulation" and str(actor.get("role") or "").lower() != "developer":
             return jsonify({"error": "Simulation analytics are developer-only."}), 403
+        from backend.core.repair_spend_cache import cached_report
+        if (server.load_cases is server._DEFAULT_LOAD_CASES
+                and case_store._storage_dir().resolve() == _data_dir().resolve()):
+            try:
+                result = cached_report(_data_dir(), start, end, period, equipment, dataset)
+                return jsonify({**result, "stale": False})
+            except Exception:
+                logger.warning("Streaming repair analytics unavailable; using existing snapshot")
         cases = server.load_cases()
         result = build_repair_spend(cases, start, end, period, equipment, dataset)
         result["stale"] = bool(getattr(g, "case_data_stale", False))
