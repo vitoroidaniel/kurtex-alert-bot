@@ -1610,27 +1610,20 @@ def _try_fast_case_query_answer(message, history):
 
 
 
-AI_PARTS_FILE = Path(__file__).resolve().parents[1] / "data" / "parts_manual_ai.json"
-_AI_PARTS_CACHE={"mtime":None,"items":[]}
-def _read_ai_parts_manual():
+def _read_ai_parts_manual(query):
     try:
-        st=AI_PARTS_FILE.stat()
-        if _AI_PARTS_CACHE["mtime"]==st.st_mtime:
-            return _AI_PARTS_CACHE["items"]
-        data=json.loads(AI_PARTS_FILE.read_text(encoding="utf-8"))
-        items=data if isinstance(data,list) else []
-        _AI_PARTS_CACHE["mtime"]=st.st_mtime
-        _AI_PARTS_CACHE["items"]=items
-        return items
-    except Exception as e:
-        logger.warning("AI parts manual read failed: %s",e); return []
+        from backend.storage import postgres_parts_catalog
+        return postgres_parts_catalog.search(query)
+    except Exception:
+        logger.warning("PostgreSQL parts catalog unavailable")
+        return []
 
 def _ai_parts_matches(query,limit=8):
     terms=_maintenance_tokens(query) if "_maintenance_tokens" in globals() else set(re.findall(r"[a-z0-9_-]{3,}",str(query).lower()))
     generic={"truck","trailer","unit","issue","problem","repair","service","check","maintenance","part","system"}
     terms={x for x in terms if x not in generic}
     ranked=[]
-    for p in _read_ai_parts_manual():
+    for p in _read_ai_parts_manual(query):
         name=str(p.get("name") or ""); issues=" ".join(str(x) for x in (p.get("issues") or []))
         hay=" ".join([name,str(p.get("cat") or ""),str(p.get("keywords") or ""),issues,str(p.get("what") or ""),str(p.get("works") or "")]).lower()
         score=sum((5 if t in name.lower() else 3 if t in str(p.get("keywords") or "").lower() else 1) for t in terms if t in hay)
@@ -7377,6 +7370,36 @@ def api_smart_lists_bulk(list_id):
     except ValueError as exc:
         return jsonify(error=str(exc)),400
     return (jsonify(ok=True,count=len(ids),ids=ids),201) if ids is not None else (jsonify(error="List not found"),404)
+
+@app.route("/api/parts/catalog", methods=["GET","POST"])
+def api_parts_catalog():
+    from backend.storage import postgres_parts_catalog as catalog
+    from backend.storage.user_store import get_user
+    actor = session.get("user") or {}
+    if not actor.get("id"):
+        return jsonify(error="Sign in required"),401
+    stored = get_user(actor["id"])
+    if not stored:
+        return jsonify(error="Session not authorized"),403
+    role = _website_role(stored.get("role"))
+    manager = role in ("developer","super_admin")
+    if not manager and "parts_manual" not in _load_role_permissions().get(role,[]):
+        return jsonify(error="Parts Manual access required"),403
+    try:
+        if request.method == "GET":
+            return jsonify(**catalog.page(after=request.args.get("after",""),limit=request.args.get("limit",100,type=int)),can_manage=manager)
+        if not manager:
+            return jsonify(error="Manager access required"),403
+        token = session.get("workspace_csrf","")
+        if not token or not hmac.compare_digest(token,request.headers.get("X-Workspace-CSRF","")):
+            return jsonify(error="Invalid CSRF token"),403
+        return jsonify(item=catalog.save(request.get_json(silent=True),actor["id"]))
+    except ValueError as exc:
+        return jsonify(error=str(exc)),400
+    except Exception:
+        logger.warning("Parts catalog request failed")
+        return jsonify(error="Parts catalog temporarily unavailable"),503
+
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
