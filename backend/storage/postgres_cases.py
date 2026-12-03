@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 
+from backend.core.app_time import parse_timestamp
 from psycopg import sql
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
@@ -27,6 +28,7 @@ DDL = (
     """CREATE UNIQUE INDEX cases_request_unique ON cases(creator_id,request_id)
        WHERE creator_id IS NOT NULL AND request_id IS NOT NULL""",
     """CREATE INDEX cases_history_cursor ON cases(opened_at_raw DESC,id DESC)""",
+    """CREATE INDEX cases_status_cursor ON cases(status,opened_at_raw DESC,id DESC)""",
     """CREATE INDEX cases_lane_cursor ON cases(status,board_stage,opened_at_raw DESC,id DESC)""",
     """CREATE INDEX cases_agent_cursor ON cases(agent_id,opened_at_raw DESC,id DESC)""",
     """CREATE INDEX cases_unit_cursor ON cases(unit_number,opened_at_raw DESC,id DESC)""",
@@ -192,8 +194,14 @@ class CaseRepository:
             case = copy.deepcopy(row[1])
             if case.get("status") in ("done", "missed", "closed") or case.get("closed_at") or case.get("agent_id") is not None:
                 raise Conflict("Case is no longer available")
+            assigned = parse_timestamp(assigned_at)
+            opened = parse_timestamp(case.get("opened_at"))
+            if assigned is None:
+                raise ValueError("Invalid assignment timestamp")
+            response_secs = int((assigned - opened).total_seconds()) if opened else None
             case.update(agent_id=agent_id, agent_name=agent_name, agent_username=agent_username,
-                        assigned_at=assigned_at, status="assigned", reassigned=False)
+                        assigned_at=assigned_at, status="assigned", reassigned=False,
+                        response_secs=response_secs)
             revision = expected_revision + 1
             conn.execute("""UPDATE cases SET revision=%s,status=%s,agent_id=%s,payload=%s
                             WHERE id=%s""",
