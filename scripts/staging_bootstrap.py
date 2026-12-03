@@ -19,13 +19,24 @@ def main():
         raise RuntimeError("Staging requires distinct driver and report groups")
     if not os.environ.get("BOT_TOKEN") or not os.environ.get("BOT_USERNAME"):
         raise RuntimeError("BOT_TOKEN or BOT_USERNAME is missing")
+    # A core PostgreSQL startup is an explicit cutover, not a dual-write mode.
+    if os.getenv("KURTEX_CORE_STORAGE") == "postgres":
+        import json
+        from scripts.postgres_core_cutover import initialize
+        result = initialize("/app/data")
+        print("POSTGRES_CORE_READY " + json.dumps(result), flush=True)
+    elif os.getenv("KURTEX_RUNTIME_DATABASE_URL"):
+        from backend.storage.postgres_runtime import pool as runtime_pool
+        with runtime_pool().connection() as conn:
+            if conn.execute("SELECT to_regclass('kurtex_core.migration_receipt')").fetchone()[0]:
+                raise RuntimeError("Refusing SQLite fallback after PostgreSQL core cutover")
     existing = get_user(uid)
     if not (edit_role(uid, "developer") if existing else add_user(uid, "Staging Developer", "", "developer")):
         raise RuntimeError("Developer bootstrap failed")
     print("Staging developer bootstrap successful; starting Telegram polling", flush=True)
     # Normal staging startup must never create synthetic cases or agents.
     # Load-test fixtures are explicit isolated test commands, not startup hooks.
-    if os.getenv("STAGING_CLEANUP_GENERATED_CASES") == "1":
+    if os.getenv("STAGING_CLEANUP_GENERATED_CASES") == "1" and os.getenv("KURTEX_CORE_STORAGE") != "postgres":
         # Explicit staging maintenance action; backup verification must succeed
         # before any generated case rows are deleted.
         import json
