@@ -22,6 +22,11 @@ def initialize(root):
         conn.execute("CREATE SCHEMA IF NOT EXISTS kurtex_runtime")
         conn.execute("""CREATE TABLE IF NOT EXISTS kurtex_runtime.migrations (
             name text PRIMARY KEY, completed_at timestamptz NOT NULL DEFAULT now())""")
+        if not conn.execute("SELECT 1 FROM kurtex_runtime.migrations WHERE name='sso-v1'").fetchone():
+            conn.execute("""CREATE TABLE kurtex_runtime.sso_codes (
+                digest text PRIMARY KEY, expires bigint NOT NULL)""")
+            conn.execute("CREATE INDEX sso_codes_expiry ON kurtex_runtime.sso_codes(expires)")
+            conn.execute("INSERT INTO kurtex_runtime.migrations(name) VALUES ('sso-v1')")
         if conn.execute("SELECT 1 FROM kurtex_runtime.migrations WHERE name='auth-v1'").fetchone():
             return
         conn.execute("""CREATE TABLE kurtex_runtime.web_codes (
