@@ -14,7 +14,9 @@ def spending_answer(question, records):
     if not (compare or shops or overall):
         return None
     # Requests mixing unrelated analytical dimensions must go to the planner, not be partially answered.
-    if re.search(r"\b(?:unassigned|high.priority|handover|breakdowns?|driver|trailer|truck|agent|yesterday|last week|last month|historical|closed)\b",q):
+    # The requested spending breakdown is supported, unlike mechanical breakdown counts.
+    other_dimensions = re.sub(r"\b(?:spend|cost)\s+breakdowns?\b", "", q)
+    if re.search(r"\b(?:unassigned|high.priority|handover|breakdowns?|driver|trailer|truck|agent|yesterday|last week|last month|historical|closed)\b",other_dimensions):
         return None
     priced = [(Decimal(str(r["cost"])),r) for r in records if r.get("cost") is not None]
     total = sum((amt for amt,_ in priced),Decimal(0))
