@@ -164,10 +164,14 @@ def register_workspace_routes(server):
             return None, (jsonify({"error": "Access denied."}), 403)
         return {**stored, "id": user["id"], "role": role}, None
 
-    def _workspace_board_version(actor):
-        """Cheap O(1) SQLite version check; zero JSON parsing for unchanged boards."""
+    def _workspace_board_version(actor, stream=False):
+        """Authoritative version for HTTP; short-lived shared cache only for streams."""
         try:
-            ver = kurtex_db.get_version("cases_version", _data_dir())
+            if stream:
+                from backend.core.realtime_versions import stream_version
+                ver = stream_version("cases_version", _data_dir())
+            else:
+                ver = kurtex_db.get_version("cases_version", _data_dir())
             signature = f"{ver}:{actor['id']}:{actor['role']}"
             return hashlib.blake2s(signature.encode(), digest_size=12).hexdigest()
         except Exception:
@@ -1023,6 +1027,8 @@ def register_workspace_routes(server):
             "presence": snapshot(user_id, _data_dir(), include_activity=_can_view_live_activity(actor)),
         }))
         last_heartbeat = last_auth_check = last_version_check = connected_at = time.monotonic()
+        backlog = False
+        from backend.core.realtime_versions import stream_version
         try:
             while True:
                 incoming = ws.receive(timeout=0.35)
@@ -1067,16 +1073,15 @@ def register_workspace_routes(server):
                     last_auth_check = now
                 if now - last_version_check >= 0.8:
                     last_version_check = now
-                    next_version = _workspace_board_version(actor)
-                    if next_version != version:
+                    next_version = _workspace_board_version(actor, stream=True)
+                    if next_version != version or backlog:
                         version = next_version
                         events = kurtex_db.get_events_since(cursor, limit=50, data_dir=_data_dir())
+                        backlog = len(events) == 50
                         if events:
                             cursor = events[-1]["cursor"]
-                        else:
-                            cursor = kurtex_db.get_latest_event_cursor(_data_dir())
                         ws.send(json.dumps({"type": "changed", "version": version, "cursor": cursor, "events": events}))
-                next_pres_seq = kurtex_db.get_version('workspace_presence_version', _data_dir())
+                next_pres_seq = stream_version('workspace_presence_version', _data_dir())
                 if next_pres_seq != pres_seq:
                     pres_seq = next_pres_seq
                     ws.send(json.dumps({"type": "presence", "presence": snapshot(user_id, _data_dir(), include_activity=_can_view_live_activity(actor))}))
@@ -1138,6 +1143,8 @@ def register_workspace_routes(server):
             nonlocal version, cursor, pres_seq
             started = time.monotonic()
             last_ping = started
+            backlog = False
+            from backend.core.realtime_versions import stream_version
             try:
                 yield "retry: 1500\n\n"
                 yield _fmt_sse("ready", {
@@ -1147,16 +1154,15 @@ def register_workspace_routes(server):
                 })
                 while (time.monotonic() - started) < max_seconds:
                     time.sleep(0.55)
-                    next_version = _workspace_board_version(actor)
-                    if next_version != version:
+                    next_version = _workspace_board_version(actor, stream=True)
+                    if next_version != version or backlog:
                         version = next_version
                         events = kurtex_db.get_events_since(cursor, limit=50, data_dir=_data_dir())
+                        backlog = len(events) == 50
                         if events:
                             cursor = events[-1]["cursor"]
-                        else:
-                            cursor = kurtex_db.get_latest_event_cursor(_data_dir())
                         yield _fmt_sse("changed", {"version": version, "cursor": cursor, "events": events})
-                    next_pres_seq = kurtex_db.get_version('workspace_presence_version', _data_dir())
+                    next_pres_seq = stream_version('workspace_presence_version', _data_dir())
                     if next_pres_seq != pres_seq:
                         pres_seq = next_pres_seq
                         yield _fmt_sse("presence", {"presence": snapshot(user_id, _data_dir(), include_activity=_can_view_live_activity(actor))})
