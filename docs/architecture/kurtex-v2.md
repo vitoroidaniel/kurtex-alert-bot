@@ -50,3 +50,7 @@ Typical API read p95 <150 ms; case mutation p95 <300 ms; propagation p95 <500 ms
 
 ## Dashboard and Live Board completion work
 Ordinary lite history filters now stream through the paged SQLite path, including date, status, agent, source and test filters. The legacy smart-search ranking and home-attention order remain unchanged. The SQL predicate still examines JSON, and a count still scans matching records; full-text indexing and PostgreSQL cutover are separate work. Statistics cache publication requires an unchanged case version across calculation.
+
+
+### Phase 08C: bounded API contracts
+Optional history sort supports newest, oldest, unit, driver and status. Non-default sorts use offset pages; newest retains keyset cursor. `/api/case?id=...&section=notes|attachments|history|telegram_media` returns at most 100 items, total and revision; consumers pass revision on later requests to reject stale pagination. History is manager/developer restricted. This slices one existing case JSON record; it is not yet a normalized PostgreSQL query. Existing clients retain their full-detail contract.

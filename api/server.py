@@ -4256,6 +4256,10 @@ def api_cases():
             limit = max(1, min(int(request.args.get("limit", 100)), 500))
         except (TypeError, ValueError):
             limit = 100
+        sort = request.args.get("sort", "newest")
+        from backend.storage.history_pages import SORTS
+        if sort not in SORTS or (sort != "newest" and request.args.get("page_cursor")):
+            return jsonify({"error": "Unsupported history sort or cursor."}), 400
         # Indexed Done-lane page: no full-case snapshot or fleet analytics.
         if (f == "workspace_closed" and request.args.get("lite") == "1"
                 and request.args.get("include_test") == "1"
@@ -4267,7 +4271,7 @@ def api_cases():
             cursor = request.args.get("page_cursor", "")
             try:
                 result = history_page(DATA_DIR, where=DONE_WHERE, limit=limit, offset=offset,
-                                      cursor=cursor, skip_total=request.args.get("skip_total")=="1" and bool(cursor or offset))
+                                      cursor=cursor, sort=sort, skip_total=request.args.get("skip_total")=="1" and bool(cursor or offset))
             except ValueError:
                 return jsonify({"error":"Invalid history cursor."}), 400
             records = [serialize_case(normalize_case(c)) for c in result.pop("records")]
@@ -4328,13 +4332,15 @@ def api_cases():
             cursor = request.args.get("page_cursor", "")
             try:
                 result = history_page(DATA_DIR, where="1=1", limit=limit, offset=offset, cursor=cursor,
-                    skip_total=request.args.get("skip_total")=="1" and bool(cursor or offset), match=match)
+                    skip_total=request.args.get("skip_total")=="1" and bool(cursor or offset), match=match, sort=sort)
             except ValueError:
                 return jsonify({"error":"Invalid history cursor."}), 400
             records = [serialize_case(normalize_case(c)) for c in result.pop("records")]
             for record in records:
                 record["ki_tags"] = []
             return jsonify({**result, "cases":records, "offset":offset, "limit":limit})
+        if sort != "newest":
+            return jsonify({"error": "Sorting requires a supported lite history filter."}), 400
         cases = load_cases()
         if f == "workspace":
             if "cases" not in _current_allowed_pages():
@@ -4793,6 +4799,32 @@ def api_case_detail():
             if len(matches) > 1: return jsonify({"error":"Ambiguous case ID. Use the full ID."}), 409
         for c in matches:
             if c:
+                section = request.args.get("section", "")
+                if section:
+                    role = _current_viewer_role(session["user"])
+                    if "cases" not in _load_role_permissions().get(role, []):
+                        return jsonify({"error": "Access denied."}), 403
+                    from backend.storage.case_sections import section_page
+                    from backend.storage.case_store import workspace_revision
+                    revision = workspace_revision(c)
+                    expected = request.args.get("revision", "")
+                    if expected and expected != revision:
+                        return jsonify({"error": "Case changed. Reload the section.", "revision": revision}), 409
+                    if section == "history" and role not in ("developer", "super_admin"):
+                        return jsonify({"error": "Access denied."}), 403
+                    sources = {
+                        "notes": lambda: _normalize_case_notes(c.get("workspace_notes") or []),
+                        "attachments": lambda: c.get("workspace_attachments") or [],
+                        "history": lambda: c.get("workspace_history") or [],
+                        "telegram_media": lambda: _case_telegram_media(c),
+                    }
+                    if section not in sources:
+                        return jsonify({"error": "Unknown case section."}), 400
+                    try:
+                        result = section_page(sources[section](), request.args.get("offset", "0"), request.args.get("limit", "50"))
+                    except ValueError:
+                        return jsonify({"error": "Invalid section pagination."}), 400
+                    return jsonify({**result, "case_id": c["id"], "section": section, "revision": revision})
                 data = serialize_case(c)
                 data["ki_tags"] = []
                 # Live Board detail does not consume fleet-wide intelligence tags.

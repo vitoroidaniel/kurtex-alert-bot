@@ -24,7 +24,17 @@ def decode_cursor(value):
     except (ValueError,UnicodeError,TypeError,binascii.Error):
         raise ValueError("Invalid history cursor.") from None
 
-def page(data_dir, *, where, params=(), limit=100, offset=0, cursor="", skip_total=False, match=None):
+SORTS = {
+    "newest": "opened_at DESC,id DESC",
+    "oldest": "opened_at ASC,id ASC",
+    "unit": "unit_number COLLATE NOCASE ASC,id ASC",
+    "driver": "driver_name COLLATE NOCASE ASC,id ASC",
+    "status": "status ASC,id ASC",
+}
+
+def page(data_dir, *, where, params=(), limit=100, offset=0, cursor="", skip_total=False, match=None, sort="newest"):
+    if sort not in SORTS or (cursor and sort != "newest"):
+        raise ValueError("Unsupported history sort or cursor.")
     limit=max(1,min(int(limit),500))
     offset=max(0,int(offset))
     boundary=decode_cursor(cursor) if cursor else None
@@ -41,12 +51,12 @@ def page(data_dir, *, where, params=(), limit=100, offset=0, cursor="", skip_tot
                 clause+=" AND (opened_at,id) < (?,?)"
                 args.extend(boundary)
             rows=conn.execute("SELECT opened_at,id,data_json FROM cases WHERE "+clause+
-                              " ORDER BY opened_at DESC,id DESC LIMIT ? OFFSET ?",
+                              " ORDER BY "+SORTS[sort]+" LIMIT ? OFFSET ?",
                               (*args,limit+1,0 if boundary else offset)).fetchall()
             more=len(rows)>limit
             rows=rows[:limit]
             result={"records":[json.loads(r["data_json"]) for r in rows],"total":total,"has_more":more,
-                    "next_cursor":encode_cursor(rows[-1]["opened_at"],rows[-1]["id"]) if more and rows else None}
+                    "next_cursor":encode_cursor(rows[-1]["opened_at"],rows[-1]["id"]) if more and rows and sort=="newest" else None}
             conn.execute("COMMIT")
             return result
         except BaseException:
