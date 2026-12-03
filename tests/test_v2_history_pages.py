@@ -24,3 +24,45 @@ class V2HistoryPagesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             decode_cursor("not-a-valid-cursor")
         self.assertEqual(decode_cursor(encode_cursor("","a")),("","a"))
+
+
+class PostgresHistoryCursorTests(unittest.TestCase):
+    def test_cursor_uses_database_order_and_preserves_exact_total(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from backend.storage.history_pages import postgres_page
+
+        class FakeConnection:
+            def __init__(self):
+                self.queries = []
+
+            @contextmanager
+            def stream(self, query, params):
+                self.queries.append((query, tuple(params)))
+                records = [
+                    {"opened_at": "2026", "id": "z", "data_json": '{"id":"z"}'},
+                    {"opened_at": "2026", "id": "a", "data_json": '{"id":"a"}'},
+                ]
+                # Emulate a database collation where z sorts before the boundary
+                # despite Python comparing z greater than a.
+                if "(opened_at,id)<" in query:
+                    records = records[:1]
+                yield iter(records)
+
+        for skip_total in (True, False):
+            conn = FakeConnection()
+            with patch("backend.storage.history_pages.db.read_conn", return_value=_fake_read(conn)):
+                result = postgres_page(None, where="1=1", params=(), limit=1,
+                    offset=0, boundary=("2026", "a"), skip_total=skip_total,
+                    match=lambda raw: True, sort="newest")
+            self.assertEqual(result["records"], [{"id": "z"}])
+            self.assertEqual(result["total"], None if skip_total else 2)
+            self.assertFalse(result["has_more"])
+            self.assertIn("(opened_at,id)<", conn.queries[-1][0])
+
+
+from contextlib import contextmanager
+
+@contextmanager
+def _fake_read(conn):
+    yield conn
