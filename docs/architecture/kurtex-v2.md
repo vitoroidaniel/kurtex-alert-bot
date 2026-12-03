@@ -46,3 +46,7 @@ Typical API read p95 <150 ms; case mutation p95 <300 ms; propagation p95 <500 ms
 - Repair Spend streams the authoritative SQLite read transaction, retaining only report aggregates, and caches up to 24 reports for 30 seconds per process, keyed by case version, Central date and every filter. Existing authorization, calculation and fallback remain unchanged. First requests still scan all cases; PostgreSQL SQL aggregation is not live.
 - scripts.postgres_financial_reconciliation provides read-only SQL daily sums over a rehearsal projection (not equivalent to full business-rule-filtered Repair Spend). Do not expose these totals to managers as actual payment data.
 - scripts.v2_worker is an explicitly staging-only RQ worker entry point, using a dedicated private Redis queue; initial supported job is checksum verification of an immutable rehearsal object. No API enqueues jobs yet. Run it as a separate service only after configuring the start command and bucket/Redis references; never start a second Telegram bot. AI/OCR/PDF jobs and live analytics offloading remain follow-up work.
+
+
+## Dashboard and Live Board completion work
+Ordinary lite history filters now stream through the paged SQLite path, including date, status, agent, source and test filters. The legacy smart-search ranking and home-attention order remain unchanged. The SQL predicate still examines JSON, and a count still scans matching records; full-text indexing and PostgreSQL cutover are separate work. Statistics cache publication requires an unchanged case version across calculation.

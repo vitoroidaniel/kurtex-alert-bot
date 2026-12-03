@@ -3794,8 +3794,10 @@ def api_stats():
         if not getattr(g, "case_data_stale", False) and load_cases is _DEFAULT_LOAD_CASES and (DATA_DIR / "kurtex.sqlite3").exists():
             try:
                 ver_after = kurtex_db.get_version("cases_version", DATA_DIR)
-                with _stats_cache_lock:
-                    _stats_cache["entry"] = ((str(DATA_DIR.resolve()), ver_after, today), False, payload)
+                # Do not label a pre-write snapshot with a newer committed version.
+                if cache_key == (str(DATA_DIR.resolve()), ver_after, today):
+                    with _stats_cache_lock:
+                        _stats_cache["entry"] = (cache_key, False, payload)
             except Exception:
                 pass
         return jsonify(payload)
@@ -4270,33 +4272,69 @@ def api_cases():
                 return jsonify({"error":"Invalid history cursor."}), 400
             records = [serialize_case(normalize_case(c)) for c in result.pop("records")]
             return jsonify({**result,"cases":records,"offset":offset,"limit":limit})
-        # Bounded literal search; retain the existing complex and smart search paths.
-        if (f == "all" and search and request.args.get("lite") == "1"
-                and request.args.get("smart") != "1" and not date_filter
-                and not any(request.args.get(k) for k in ("agent","source","status","exclude_test","include_test"))
+        # Bounded ordinary history filters; smart search retains its relevance ranking.
+        if (f in ("all", "today", "week", "missed", "active", "reassigned", "testing", "__date__", "workspace_closed")
+                and request.args.get("lite") == "1"
+                and (not search or request.args.get("smart") != "1")
                 and load_cases is _DEFAULT_LOAD_CASES
                 and case_store._storage_dir().resolve() == DATA_DIR.resolve()):
             from backend.storage.history_pages import page as history_page
             needle = search.casefold()
-            searchable = ("unit_number","issue_text","driver_name","report_driver","group_name",
-                          "agent_name","description","comments","notes")
+            agent = request.args.get("agent", "").strip().casefold()[:120]
+            source = request.args.get("source", "").strip().lower()
+            status = request.args.get("status", "").strip().lower()
+            exclude_test = request.args.get("exclude_test") == "1"
+            include_test = request.args.get("include_test") == "1"
+            day = today_str()
+            week = week_start_str()
+            searchable = ("unit_number", "issue_text", "driver_name", "report_driver", "group_name",
+                          "agent_name", "description", "comments", "notes")
+
             def match(payload):
                 c = normalize_case(json.loads(payload))
-                if is_testing(c):
+                if f != "testing" and not (include_test and not search and f == "workspace_closed") and is_testing(c):
                     return 0
-                return int(any(needle in str(c.get(k) or "").casefold() for k in searchable)
-                           or any(needle in str(n.get("text") or "").casefold()
-                                  for n in (c.get("workspace_notes") or []) if isinstance(n,dict)))
-            cursor = request.args.get("page_cursor","")
+                if exclude_test and is_history_test_case(c):
+                    return 0
+                if f == "workspace_closed" and not (c.get("status") == "done" and not c.get("board_hidden")
+                        and any(isinstance(h, dict) and h.get("action") == "close" for h in (c.get("workspace_history") or []))):
+                    return 0
+                if agent and not any(agent in str(c.get(k) or "").casefold() for k in ("agent_name","agent_username")):
+                    return 0
+                if source in ("workspace","telegram") and ((str(c.get("source") or "telegram").lower() == "workspace") != (source == "workspace")):
+                    return 0
+                if date_filter:
+                    if case_local_date(c) != date_filter:
+                        return 0
+                elif f == "today" and case_local_date(c) != day:
+                    return 0
+                elif f == "week" and case_local_date(c) < week:
+                    return 0
+                elif f == "missed" and c.get("status") != "missed":
+                    return 0
+                elif f == "active" and c.get("status") not in ("open","assigned","reported"):
+                    return 0
+                elif f == "reassigned" and not c.get("reassigned"):
+                    return 0
+                elif f == "testing" and not is_testing(c):
+                    return 0
+                if status and str(c.get("status") or "").lower() != status:
+                    return 0
+                if needle and not (any(needle in str(c.get(k) or "").casefold() for k in searchable)
+                        or any(needle in str(n.get("text") or "").casefold() for n in (c.get("workspace_notes") or []) if isinstance(n,dict))):
+                    return 0
+                return 1
+
+            cursor = request.args.get("page_cursor", "")
             try:
-                result = history_page(DATA_DIR,where="1=1",limit=limit,offset=offset,cursor=cursor,
-                                      skip_total=request.args.get("skip_total")=="1" and bool(cursor or offset),match=match)
+                result = history_page(DATA_DIR, where="1=1", limit=limit, offset=offset, cursor=cursor,
+                    skip_total=request.args.get("skip_total")=="1" and bool(cursor or offset), match=match)
             except ValueError:
                 return jsonify({"error":"Invalid history cursor."}), 400
             records = [serialize_case(normalize_case(c)) for c in result.pop("records")]
             for record in records:
                 record["ki_tags"] = []
-            return jsonify({**result,"cases":records,"offset":offset,"limit":limit})
+            return jsonify({**result, "cases":records, "offset":offset, "limit":limit})
         cases = load_cases()
         if f == "workspace":
             if "cases" not in _current_allowed_pages():
