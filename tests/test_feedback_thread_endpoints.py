@@ -9,7 +9,10 @@ ROOT=Path(__file__).resolve().parents[1]
 class IssueCenterAPITests(unittest.TestCase):
     def test_dashboard_routes_and_permissions(self):
         source=(ROOT/'api/server.py').read_text(encoding='utf-8')
+        support=(ROOT/'api/routes/support.py').read_text(encoding='utf-8')
         ast.parse(source)
+        ast.parse(support)
+        source += '\n' + support
         for token in (
             'def api_bot_feedback_list():',
             '@app.route("/api/bot/feedback", methods=["GET", "POST"])',
