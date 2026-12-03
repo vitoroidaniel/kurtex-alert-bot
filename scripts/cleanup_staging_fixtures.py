@@ -116,6 +116,75 @@ def backup(source):
     return key
 
 
+def clean_workload_lists(conn, users):
+    """Only remove exact workload-created lists with no real author activity."""
+    targets = []
+    for lid,name,owner in conn.execute("SELECT id,name,created_by FROM lists"):
+        if name not in {"SIM Load Test 1","SIM Load Test 2","SIM Load Test 3"} or str(owner) not in users:
+            continue
+        authors = [str(r[0]) for r in conn.execute("SELECT updated_by FROM entries WHERE list_id=?",(lid,))]
+        authors += [str(r[0]) for r in conn.execute("SELECT actor FROM entry_audit WHERE list_id=?",(lid,))]
+        if all(actor in users for actor in authors):
+            targets.append(lid)
+    return targets
+
+
+def clean_workload_chats(conn, users):
+    updates = []
+    for uid,payload in conn.execute("SELECT id,chats FROM users"):
+        if str(uid) not in users:
+            continue
+        chats=json.loads(payload)
+        if not isinstance(chats,list):
+            raise ValueError("Invalid AI chat store")
+        retained=[chat for chat in chats if not (isinstance(chat,dict) and
+                  str(chat.get("title") or "").startswith("SIM workload "))]
+        if len(retained)!=len(chats):
+            updates.append((uid,retained,len(chats)-len(retained)))
+    return updates
+
+
+def cleanup_secondary(root, users):
+    """Independent transactions with independently verified backups."""
+    import sqlite3
+    from contextlib import closing
+    result = {"removed_workload_lists":0,"removed_workload_chats":0}
+    paths = [(Path(os.getenv("KURTEX_LISTS_DB") or root/"kurtex-smart-lists.sqlite3"),"lists"),
+             (root/"ai_chats.sqlite3","chats")]
+    for path,kind in paths:
+        path=path.resolve()
+        if root.resolve() not in path.parents:
+            raise ValueError("Secondary store outside staging volume")
+        if not path.is_file():
+            continue
+        with closing(sqlite3.connect(path,timeout=15,isolation_level=None)) as conn:
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                targets=clean_workload_lists(conn,users) if kind=="lists" else clean_workload_chats(conn,users)
+                if not targets:
+                    conn.execute("COMMIT")
+                    continue
+                backup(path)
+                if kind=="lists":
+                    for lid in targets:
+                        for table in ("entries","entry_audit","list_appearance"):
+                            conn.execute("DELETE FROM "+table+" WHERE list_id=?",(lid,))
+                        conn.execute("DELETE FROM lists WHERE id=?",(lid,))
+                    result["removed_workload_lists"]=len(targets)
+                else:
+                    for uid,retained,count in targets:
+                        conn.execute("UPDATE users SET chats=? WHERE id=?",(json.dumps(retained),uid))
+                        result["removed_workload_chats"]+=count
+                if conn.execute("PRAGMA foreign_key_check").fetchone() or conn.execute("PRAGMA quick_check").fetchone()[0]!="ok":
+                    raise RuntimeError("Secondary store integrity check failed")
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+    return result
+
+
 def run(*, apply=False):
     guard()
     from backend.storage import db
@@ -127,12 +196,15 @@ def run(*, apply=False):
     # Holding the main SQLite writer lock prevents another process mutating
     # records between the verified off-volume snapshot and cleanup.
     with db.write_tx(root) as conn:
-        cases,_,_=plan(conn)
-        if not cases:
-            return {"removed_cases":0,"dry_run":False}
-        key=backup(root/"kurtex.sqlite3")
-        result=clean(conn)
-    return {"dry_run":False,"backup_key":key,**result}
+        cases,users,retained=plan(conn)
+        result={"dry_run":False,"removed_cases":0,
+                "synthetic_accounts_pending_review":len(users),
+                "synthetic_accounts_with_real_case_references":len(retained)}
+        if cases:
+            key=backup(root/"kurtex.sqlite3")
+            result.update(clean(conn),backup_key=key)
+    result.update(cleanup_secondary(root,users|retained))
+    return result
 
 
 def main():
