@@ -56,6 +56,15 @@ def main():
         from backend.storage.postgres_parts_catalog import pool
         pool()
         print("PostgreSQL Parts Manual catalog initialized", flush=True)
+    if os.getenv("KURTEX_CORE_STORAGE") == "postgres":
+        if os.getenv("KURTEX_AUX_STORAGE") != "postgres" or not os.getenv("KURTEX_RUNTIME_DATABASE_URL") or not os.getenv("KURTEX_PARTS_DATABASE_URL"):
+            raise RuntimeError("PostgreSQL-only runtime requires all database stores configured")
+        import sys
+        def reject_sqlite(event, args):
+            if event == "sqlite3.connect":
+                raise RuntimeError("SQLite runtime connections are disabled after PostgreSQL cutover")
+        sys.addaudithook(reject_sqlite)
+        print("PostgreSQL-only runtime guard enabled", flush=True)
     runpy.run_module("bot", run_name="__main__")
 
 if __name__ == "__main__":
