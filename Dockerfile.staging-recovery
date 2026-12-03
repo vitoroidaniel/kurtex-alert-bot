@@ -1,0 +1,15 @@
+FROM postgres:18-bookworm
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends age python3 python3-venv \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv /opt/kurtex \
+    && /opt/kurtex/bin/pip install --no-cache-dir 'psycopg[binary]>=3.2,<4' 'boto3>=1.35,<2'
+
+WORKDIR /opt/app
+COPY backend ./backend
+COPY scripts ./scripts
+ENV PATH="/opt/kurtex/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+USER postgres
+ENTRYPOINT []
+CMD ["python", "-m", "scripts.staging_postgres_recovery", "rehearse"]

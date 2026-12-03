@@ -69,6 +69,26 @@ def register_developer(*,
             return jsonify(error="Phase 2 evidence unavailable"),503
 
 
+    @app.route("/api/developer/worker-status")
+    def api_developer_worker_status():
+        if not session.get("user"):
+            return jsonify(error="unauthorized"), 401
+        if not _developer_only():
+            return jsonify(error="forbidden"), 403
+        from scripts.v2_worker import queue_snapshot
+        try:
+            snapshot = queue_snapshot()
+        except Exception as exc:
+            logger.warning("Worker status unavailable: %s", type(exc).__name__)
+            response = jsonify(error="Worker status unavailable")
+            response.status_code = 503
+        else:
+            response = jsonify(**snapshot)
+            if not snapshot["active_workers"]:
+                response.status_code = 503
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     @app.route("/api/developer/status")
     def api_developer_status():
         if not session.get("user"): return jsonify({"error":"unauthorized"}), 401

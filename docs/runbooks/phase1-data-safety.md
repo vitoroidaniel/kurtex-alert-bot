@@ -59,3 +59,31 @@ Repeat for dashboard export. Supply private object-storage configuration through
 - [ ] CI passing on both branches
 
 Do not delete SQLite, change authoritative storage, enable dual writes or promote rehearsal tables before the migration/recovery gates pass. This utility is manual and offline; it is not yet an automated backup service. A checksum proves integrity, not independent backup security or successful application recovery.
+
+## Staging PostgreSQL rehearsal runner
+
+Build `Dockerfile.staging-recovery` and run the container as a dedicated
+Railway staging cron service. Supply `KURTEX_BACKUP_SOURCE_DSN` as a Railway
+variable reference to the staging Postgres service. The runner accepts only
+the staging project/environment IDs and the private Postgres hostname.
+The default `rehearse` command takes a consistent dump, restores it into a
+temporary loopback-only cluster, compares row fingerprints, and exits. The
+temporary cluster and archive are discarded. Console output contains counts
+and success or failure status.
+
+The `archive` mode additionally requires `KURTEX_BACKUP_AGE_RECIPIENT` and
+the private bucket variable references. Keep the age identity outside
+Railway under recovery-operator control. Never put it in service variables
+or the repository. Enable archive mode only after testing decryption on
+the independent recovery host. Archive mode uploads ciphertext and checks
+the complete ciphertext read-back before reporting success.
+
+Download an encrypted object using the recovery host's private bucket
+credentials and compare its size and SHA-256 to the success record. Decrypt
+using the retained age identity into a restricted temporary directory,
+extract the trusted archive, and run `scripts.postgres_backup_verify restore`
+against a new loopback `kurtex_restore_*` database. Reapply service roles
+and grants and verify application readiness before using a restored copy.
+
+The cron runner covers PostgreSQL. Application volumes, queued Redis work,
+and bucket objects need their own recovery evidence.
