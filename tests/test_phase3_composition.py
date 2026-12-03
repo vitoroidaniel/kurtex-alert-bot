@@ -47,6 +47,9 @@ class CompositionTests(unittest.TestCase):
             "backend/domains/case_formatting.py", "backend/domains/case_serialization.py",
         )
         allowed = set(dir(builtins)) | {"__name__", "__file__", "__package__", "__doc__", "__spec__", "__loader__"}
+        paths += tuple(str(p.relative_to(ROOT)) for p in (ROOT/"api/routes/workspace").glob("*.py"))
+        paths += ("backend/domains/board_signals.py",)
+        unresolved = {}
         for path in paths:
             module = symtable.symtable((ROOT/path).read_text(encoding="utf-8"), path, "exec")
             known = allowed | {s.get_name() for s in module.get_symbols() if s.is_imported() or s.is_assigned() or s.is_namespace()}
@@ -58,4 +61,6 @@ class CompositionTests(unittest.TestCase):
                 for child in table.get_children():
                     visit(child)
             visit(module)
-            self.assertFalse(missing, f"{path}: unresolved names {sorted(missing)}")
+            if missing:
+                unresolved[path] = sorted(missing)
+        self.assertFalse(unresolved, f"Unresolved module dependencies: {unresolved}")

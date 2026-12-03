@@ -4,6 +4,8 @@ Dependencies are explicitly injected at composition. No import of api.server.
 """
 import json
 import time
+from pathlib import Path
+from flask import current_app
 import urllib.parse, urllib.request
 from backend.core.case_snapshot import DataUnavailable
 from backend.storage import db as kurtex_db
@@ -231,7 +233,7 @@ def register_agents(*,
 
     @app.route("/favicon.ico")
     def api_favicon():
-        logo = BASE_DIR / "static" / "images" / "kurtex-logo.png"
+        logo = Path(current_app.static_folder) / "images" / "kurtex-logo.png"
         if logo.exists():
             return send_file(logo, mimetype="image/png", max_age=86400)
         return ("", 204)
