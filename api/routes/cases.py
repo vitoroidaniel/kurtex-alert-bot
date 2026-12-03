@@ -586,6 +586,8 @@ def register_cases(*,
 
 
     def _normalize_case_notes(notes):
+        if not notes:
+            return []
         from backend.storage.user_store import get_all_user_dicts
         users_by_id = {}
         users_by_username = {}
@@ -658,9 +660,9 @@ def register_cases(*,
                 if len(matches) > 1: return jsonify({"error":"Ambiguous case ID. Use the full ID."}), 409
             for c in matches:
                 if c:
+                    role = _current_viewer_role(session["user"])
                     section = request.args.get("section", "")
                     if section:
-                        role = _current_viewer_role(session["user"])
                         if "cases" not in _load_role_permissions().get(role, []):
                             return jsonify({"error": "Access denied."}), 403
                         from backend.storage.case_sections import section_page
@@ -730,17 +732,17 @@ def register_cases(*,
                         "card_color": c.get("card_color") or "",
                         "workspace_notes": _normalize_case_notes(c.get("workspace_notes") or []),
                         "workspace_attachments": c.get("workspace_attachments") or [],
-                        "workspace_history": (c.get("workspace_history") or []) if _current_viewer_role(session["user"]) in ("developer", "super_admin") else [],
-                        "can_view_history": _current_viewer_role(session["user"]) in ("developer", "super_admin"),
+                        "workspace_history": (c.get("workspace_history") or []) if role in ("developer", "super_admin") else [],
+                        "can_view_history": role in ("developer", "super_admin"),
                         "is_test": bool(c.get("is_test") or c.get("is_testing")),
                         "test_marked_by_name": c.get("test_marked_by_name") or "",
                         "test_marked_at": fmt_dt(c.get("test_marked_at")),
-                        "can_toggle_test": _current_viewer_role(session["user"]) == "developer",
+                        "can_toggle_test": role == "developer",
                         "can_manage": _workspace_can_manage(c, session["user"]),
-                        "can_comment": (not bool(c.get("is_test") or c.get("is_testing"))) or (_current_viewer_role(session["user"]) == "developer"),
+                        "can_comment": (not bool(c.get("is_test") or c.get("is_testing"))) or (role == "developer"),
                         "can_pin": _workspace_can_manage(c, session["user"]),
-                        "can_moderate": (_current_viewer_role(session["user"]) in ("developer", "super_admin")) and ((not bool(c.get("is_test") or c.get("is_testing"))) or (_current_viewer_role(session["user"]) == "developer")),
-                        "viewer_role": _current_viewer_role(session["user"]),
+                        "can_moderate": (role in ("developer", "super_admin")) and ((not bool(c.get("is_test") or c.get("is_testing"))) or (role == "developer")),
+                        "viewer_role": role,
                         "viewer_id": str(session["user"]["id"]),
                     })
                     from backend.storage.case_store import case_delete_permissions, workspace_revision

@@ -44,3 +44,18 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_postgres_core_runtime.py' -v
       - run: python -m unittest discover -s tests -p 'test_phase3_native_transactions.py' -v
       - run: python -m unittest discover -s tests -p 'test_phase3_postgres_api.py' -v
+      - name: Rehearse backup with PostgreSQL 18 client binaries
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/kurtex-pg-bin"
+          for command in pg_dump pg_restore; do
+            cat > "$RUNNER_TEMP/kurtex-pg-bin/$command" <<'SCRIPT'
+          #!/usr/bin/env bash
+          exec docker run --rm --network host --user "$(id -u):$(id -g)" \
+            --env PGPASSWORD --volume /tmp:/tmp \
+            --entrypoint "${0##*/}" postgres:18 "$@"
+          SCRIPT
+            chmod +x "$RUNNER_TEMP/kurtex-pg-bin/$command"
+          done
+          TMPDIR=/tmp PATH="$RUNNER_TEMP/kurtex-pg-bin:$PATH" \
+            python -m unittest discover -s tests -p 'test_postgres_backup_verify.py' -v

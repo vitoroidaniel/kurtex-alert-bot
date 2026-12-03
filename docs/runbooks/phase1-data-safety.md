@@ -34,7 +34,15 @@ Application-managed backup is a separate alternative, but the offline export and
 
 Repeat for dashboard export. Supply private object-storage configuration through existing KURTEX_OBJECT_* environment variables, never command arguments or Git. Retain the archive key and SHA-256 in a private recovery catalog. The utility uses the configured bucket and a unique backups/phase1 prefix; access, encryption and retention policies must be verified before storing business data. Never commit or expose bundles.
 
-3. Separately export the PostgreSQL rehearsal database using a version-compatible pg_dump and verify pg_restore in an isolated database. Preserve object inventory and queued work separately. These are not included in the local-data bundle.
+3. On an authorized private runner with version-compatible PostgreSQL client binaries, supply the source DSN as `KURTEX_BACKUP_SOURCE_DSN` and run
+
+       python -m scripts.postgres_backup_verify create /private/bundles/postgres-RUN_ID
+
+   Use an encrypted filesystem and record the manifest checksum independently in the recovery catalog. The archive and per-table fingerprints come from the same read-only snapshot. Transfer the bundle privately to a separate recovery host, verify the trusted manifest, and create an empty localhost database named `kurtex_restore_RUN_ID` (use lowercase letters, numbers, and underscores). Supply its DSN as `KURTEX_BACKUP_RESTORE_DSN` and run
+
+       python -m scripts.postgres_backup_verify restore /private/bundles/postgres-RUN_ID
+
+   The rehearsal verifies table counts and row fingerprints. Reapply service roles and grants using the recovery environment configuration before starting the app. Preserve object inventory, queued work, and external services separately.
 4. Download the archives to a new private recovery directory, compare archive SHA-256 to the trusted catalog, inspect members (only regular files, no absolute paths or parent traversal), extract with Python 3.12 tarfile data filter into a new directory, then run phase1_backup verify. Test the actual application against isolated recovered data with Telegram and external integrations disabled. Never overwrite live mounts.
 5. Baseline only against a verified offline database. Run scripts.audit_sqlite and scripts.performance_baseline; capture browser and API timings separately.
 6. Record evidence: timestamp, source revision, scope, counts, digests, backup identifiers, restore duration, failures and responsible operator. Do not record sensitive rows.

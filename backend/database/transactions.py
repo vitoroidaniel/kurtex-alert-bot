@@ -8,11 +8,14 @@ def core_transaction(*, write=False, scope=None):
     if scope is not None and (not write or not isinstance(scope, str) or not scope):
         raise ValueError("A scoped transaction requires a nonempty write scope")
     with pool().connection() as raw, raw.transaction():
+        settings = (
+            "SET LOCAL search_path TO kurtex_core, pg_catalog; "
+            "SET LOCAL statement_timeout = '30s'; "
+            "SET LOCAL lock_timeout = '10s'"
+        )
         if not write:
-            raw.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        raw.execute("SET LOCAL search_path TO kurtex_core, pg_catalog")
-        raw.execute("SET LOCAL statement_timeout = '30s'")
-        raw.execute("SET LOCAL lock_timeout = '10s'")
+            settings = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; " + settings
+        raw.execute(settings, prepare=False)
         if write and scope is None:
             raw.execute("SELECT pg_advisory_xact_lock(hashtextextended('kurtex-core-writer-v1',0))")
         elif write:

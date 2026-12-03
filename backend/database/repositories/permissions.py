@@ -18,11 +18,14 @@ class PermissionRepository:
 
     @staticmethod
     def read(cursor):
-        rows = cursor.execute("SELECT role, pages_json FROM role_permissions").fetchall()
-        flags = {}
-        for key in SEED_FLAGS:
-            flags[key] = bool(cursor.execute("SELECT value FROM meta WHERE key=%s", (key,)).fetchone())
-        return rows, flags
+        rows = cursor.execute(
+            """SELECT role, pages_json, NULL AS seed_key FROM role_permissions
+               UNION ALL
+               SELECT NULL, NULL, key FROM meta WHERE key IN (%s, %s, %s)""",
+            SEED_FLAGS,
+        ).fetchall()
+        present = {row["seed_key"] for row in rows if row["seed_key"] is not None}
+        return [row for row in rows if row["seed_key"] is None], {key: key in present for key in SEED_FLAGS}
 
     @staticmethod
     def save(cursor, permissions):

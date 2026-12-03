@@ -23,7 +23,7 @@ def pool():
             raise RuntimeError("PostgreSQL runtime DSN missing")
         # Allow a burst from 50 agents to queue while keeping database
         # connections and wait time capped.
-        candidate = ConnectionPool(dsn,min_size=1,max_size=8,timeout=5,max_waiting=64,
+        candidate = ConnectionPool(dsn,min_size=4,max_size=8,timeout=5,max_waiting=64,
             kwargs={"connect_timeout":5,"application_name":"kurtex-runtime"},open=False)
         try:
             candidate.open(wait=True,timeout=10)
