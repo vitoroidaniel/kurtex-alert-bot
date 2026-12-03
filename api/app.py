@@ -169,6 +169,7 @@ from backend.domains.case_serialization import register_case_serialization
     _resolve_case_category,
     serialize_case,
 ) = register_case_serialization(
+    _workspace_can_move=lambda *args, **kwargs: _workspace_can_move(*args, **kwargs),
     logger=logger,
     data_dir=lambda: DATA_DIR,
     fmt_dt=lambda *args, **kwargs: fmt_dt(*args, **kwargs),
@@ -574,6 +575,10 @@ from api.routes.cases import register_cases
     _normalize_case_notes,
     api_case_detail,
 ) = register_cases(
+    _workspace_actor=lambda *args, **kwargs: _workspace_actor(*args, **kwargs),
+    _workspace_actor_read=lambda *args, **kwargs: _workspace_actor_read(*args, **kwargs),
+    _workspace_can_move=lambda *args, **kwargs: _workspace_can_move(*args, **kwargs),
+    _workspace_can_manage=lambda *args, **kwargs: _workspace_can_manage(*args, **kwargs),
     app=app,
     logger=logger,
     data_dir=lambda: DATA_DIR,

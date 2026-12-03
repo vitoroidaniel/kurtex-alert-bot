@@ -8,6 +8,7 @@ from flask import session
 
 
 def register_case_serialization(*,
+    _workspace_can_move,
     logger,
     data_dir,
     fmt_dt,

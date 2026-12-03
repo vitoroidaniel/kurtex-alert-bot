@@ -27,6 +27,10 @@ from flask import send_file
 
 
 def register_cases(*,
+    _workspace_actor,
+    _workspace_actor_read,
+    _workspace_can_move,
+    _workspace_can_manage,
     app,
     logger,
     data_dir,
