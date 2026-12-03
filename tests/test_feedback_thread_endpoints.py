@@ -27,9 +27,11 @@ class IssueCenterAPITests(unittest.TestCase):
             'Resolved reports are read-only.',
             'def _cached_home_briefing(',
             'request.args.get("lite") == "1"',
-            'if "report_issue" not in data[role]',
         ):
             self.assertIn(token,source)
+        from backend.domains.authorization import PermissionService
+        for role, pages in PermissionService._required_pages({"agent": [], "super_admin": [], "developer": []}).items():
+            self.assertIn("report_issue", pages, role)
         self.assertNotIn('def _notify_feedback_reporter(',source)
         self.assertNotIn('text="Reply from Kurtex support:',source)
 

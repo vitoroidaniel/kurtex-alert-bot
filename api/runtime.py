@@ -12,7 +12,8 @@ import sys
 import time
 import uuid
 
-from flask import g, jsonify, request
+from flask import g, jsonify, request, session
+from werkzeug.exceptions import HTTPException
 
 _REQUIRED_SCHEMAS = (
     "kurtex_core.migration_receipt", "kurtex_runtime.migrations",
@@ -118,6 +119,37 @@ def register_runtime(app, settings, *, readiness=postgres_ready):
         g.kurtex_request_id = uuid.uuid4().hex
         if request.path.startswith("/api/"):
             g.kurtex_dashboard_started = time.perf_counter()
+
+    @app.before_request
+    def refresh_authenticated_identity():
+        # Public exchange endpoints authenticate using a separate signed
+        # one-time credential; ordinary API sessions must remain authorized.
+        if not settings.postgres_only or not request.path.startswith("/api/") or request.path == "/api/web/exchange":
+            return None
+        user = session.get("user")
+        if not user:
+            return None
+        from backend.storage.user_store import get_user
+        uid = user.get("id") if isinstance(user, dict) else None
+        try:
+            stored = get_user(uid) if uid is not None else None
+        except Exception:
+            app.logger.exception("Unable to verify request identity")
+            return jsonify(error="Identity service temporarily unavailable", request_id=g.kurtex_request_id), 503
+        if not stored or stored.get("role") not in ("developer", "super_admin", "manager", "admin", "agent"):
+            session.pop("user", None)
+            return jsonify(error="Account no longer authorized", request_id=g.kurtex_request_id), 403
+        if user.get("role") != stored["role"]:
+            session["user"] = {**user, "role": stored["role"]}
+
+    @app.errorhandler(HTTPException)
+    def http_error(error):
+        if not request.path.startswith("/api/"):
+            return error
+        response = error.get_response()
+        response.set_data(json.dumps({"error": error.name, "request_id": getattr(g, "kurtex_request_id", None)}))
+        response.content_type = "application/json"
+        return response
 
     @app.after_request
     def request_telemetry(response):
