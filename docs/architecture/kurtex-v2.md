@@ -54,3 +54,6 @@ Ordinary lite history filters now stream through the paged SQLite path, includin
 
 ### Phase 08C: bounded API contracts
 Optional history sort supports newest, oldest, unit, driver and status. Non-default sorts use offset pages; newest retains keyset cursor. `/api/case?id=...&section=notes|attachments|history|telegram_media` returns at most 100 items, total and revision; consumers pass revision on later requests to reject stale pagination. History is manager/developer restricted. This slices one existing case JSON record; it is not yet a normalized PostgreSQL query. Existing clients retain their full-detail contract.
+
+### Indexed search rehearsal
+`python -m scripts.build_fts_rehearsal /path/to/verified-copy.sqlite3` creates a transactional FTS5 index and update triggers on an offline copy. The optional `search_mode=indexed&lite=1` endpoint uses word-token AND semantics and existing authorization and filters; it rejects missing indexes. Literal substring and smart search remain unchanged. No index is installed on live SQLite yet. Benchmark index build time and mutation overhead, and verify supported SQLite builds before enabling.

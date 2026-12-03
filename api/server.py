@@ -4276,6 +4276,9 @@ def api_cases():
                 return jsonify({"error":"Invalid history cursor."}), 400
             records = [serialize_case(normalize_case(c)) for c in result.pop("records")]
             return jsonify({**result,"cases":records,"offset":offset,"limit":limit})
+        indexed = request.args.get("search_mode") == "indexed"
+        if indexed and (not search or request.args.get("lite") != "1" or request.args.get("smart") == "1"):
+            return jsonify({"error": "Indexed search requires a nonempty lite query without smart search."}), 400
         # Bounded ordinary history filters; smart search retains its relevance ranking.
         if (f in ("all", "today", "week", "missed", "active", "reassigned", "testing", "__date__", "workspace_closed")
                 and request.args.get("lite") == "1"
@@ -4283,7 +4286,18 @@ def api_cases():
                 and load_cases is _DEFAULT_LOAD_CASES
                 and case_store._storage_dir().resolve() == DATA_DIR.resolve()):
             from backend.storage.history_pages import page as history_page
-            needle = search.casefold()
+            where, params = "1=1", ()
+            if indexed:
+                from backend.storage.case_fts import available, query_tokens
+                with kurtex_db.read_conn(DATA_DIR) as conn:
+                    if not available(conn):
+                        return jsonify({"error": "Indexed search has not been enabled."}), 503
+                try:
+                    params = (query_tokens(search),)
+                except ValueError as exc:
+                    return jsonify({"error": str(exc)}), 400
+                where = "rowid IN (SELECT rowid FROM v2_case_fts WHERE v2_case_fts MATCH ?)"
+            needle = "" if indexed else search.casefold()
             agent = request.args.get("agent", "").strip().casefold()[:120]
             source = request.args.get("source", "").strip().lower()
             status = request.args.get("status", "").strip().lower()
@@ -4331,7 +4345,7 @@ def api_cases():
 
             cursor = request.args.get("page_cursor", "")
             try:
-                result = history_page(DATA_DIR, where="1=1", limit=limit, offset=offset, cursor=cursor,
+                result = history_page(DATA_DIR, where=where, params=params, limit=limit, offset=offset, cursor=cursor,
                     skip_total=request.args.get("skip_total")=="1" and bool(cursor or offset), match=match, sort=sort)
             except ValueError:
                 return jsonify({"error":"Invalid history cursor."}), 400
@@ -4339,8 +4353,8 @@ def api_cases():
             for record in records:
                 record["ki_tags"] = []
             return jsonify({**result, "cases":records, "offset":offset, "limit":limit})
-        if sort != "newest":
-            return jsonify({"error": "Sorting requires a supported lite history filter."}), 400
+        if indexed or sort != "newest":
+            return jsonify({"error": "Indexed search and sorting require a supported lite history filter."}), 400
         cases = load_cases()
         if f == "workspace":
             if "cases" not in _current_allowed_pages():
