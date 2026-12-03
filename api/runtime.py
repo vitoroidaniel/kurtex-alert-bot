@@ -65,7 +65,7 @@ class RuntimeSettings:
 
     def gunicorn_command(self):
         return [
-            sys.executable, "-m", "gunicorn", "api.server:app",
+            sys.executable, "-m", "gunicorn", "api.app:app",
             "--bind", f"0.0.0.0:{self.port}",
             "--worker-class", "gthread", "--workers", "1",
             "--threads", str(self.threads), "--timeout", str(self.timeout),

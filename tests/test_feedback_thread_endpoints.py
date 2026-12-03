@@ -12,7 +12,7 @@ class IssueCenterAPITests(unittest.TestCase):
         support=(ROOT/'api/routes/support.py').read_text(encoding='utf-8')
         ast.parse(source)
         ast.parse(support)
-        source += '\n' + support
+        source += '\n' + support + '\n' + (ROOT/'api/app.py').read_text(encoding='utf-8') + '\n' + (ROOT/'api/routes/intelligence.py').read_text(encoding='utf-8') + '\n' + (ROOT/'api/routes/cases.py').read_text(encoding='utf-8') + '\n' + (ROOT/'api/routes/authorization.py').read_text(encoding='utf-8')
         for token in (
             'def api_bot_feedback_list():',
             '@app.route("/api/bot/feedback", methods=["GET", "POST"])',
