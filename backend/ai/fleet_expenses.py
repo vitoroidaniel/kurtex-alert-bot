@@ -54,7 +54,7 @@ def expense_signals(rows):
             "highest_repair":max(rows,key=lambda x:x["cents"],default=None),
             "active_days":len(daily)}
 
-def summarize(cases,local_date,start,end,category_resolver=None):
+def summarize(cases,local_date,start,end,category_resolver=None,filters=None):
     rows=[]; seen=set(); undated=0
     for c in cases:
         if expense_test_case(c):continue
@@ -80,6 +80,24 @@ def summarize(cases,local_date,start,end,category_resolver=None):
             invoices.append({"name":str(a.get("name") or "Invoice"),"url":"/api/workspace/cases/"+quote(cid,safe="")+"/attachments/"+quote(str(a["id"]),safe="")})
         rows.append({"id":cid,"date":day,"unit":str(c.get("unit_number") or "Unknown"),"type":str(c.get("vehicle_type") or "Unknown").title(),"shop":str(c.get("shop_info") or "Unknown"),"issue":issue[:240],"category":category_name,"category_source":category_source,"cents":cents,"invoices":invoices})
     rows.sort(key=lambda x:x["date"],reverse=True)
+    filters = filters or {}
+    options = {k: sorted({str(x[k]) for x in rows}, key=str.casefold) for k in ("type", "category", "shop")}
+    def matches(row):
+        for key in ("type", "category", "shop"):
+            if filters.get(key) and str(row[key]).casefold() != str(filters[key]).casefold():
+                return False
+        if filters.get("search"):
+            needle = str(filters["search"]).casefold()
+            if needle not in " ".join(str(row.get(k, "")) for k in ("unit", "issue", "shop", "category", "type")).casefold():
+                return False
+        invoice = filters.get("invoice")
+        if invoice == "with" and not row["invoices"]: return False
+        if invoice == "without" and row["invoices"]: return False
+        if filters.get("min_cents") is not None and row["cents"] < filters["min_cents"]: return False
+        if filters.get("max_cents") is not None and row["cents"] > filters["max_cents"]: return False
+        return True
+    if filters:
+        rows = [row for row in rows if matches(row)]
     priced=[x for x in rows if x["cents"] is not None]
     total=sum(x["cents"] for x in priced)
     def group(key):
@@ -96,18 +114,19 @@ def summarize(cases,local_date,start,end,category_resolver=None):
         if x["unit"]=="Unknown" or x["category_source"]=="missing":continue
         v=repeated[(x["type"],x["unit"],x["category"])];v["count"]+=1;v["cents"]+=x["cents"] or 0
     repeats=sorted([dict(v,label=" · ".join(k)) for k,v in repeated.items() if v["count"]>1],key=lambda x:(-x["count"],-x["cents"]))
-    return {"rows":rows,"category_coverage":{"missing":sum(x["category_source"]=="missing" for x in rows),"categorized":sum(x["category_source"]!="missing" for x in rows)},"signals":expense_signals(priced),"total_cents":total,"priced":len(priced),"missing_amount":len(rows)-len(priced),"missing_invoice":sum(not x["invoices"] for x in priced if x["cents"]>0),"average_cents":round(total/len(priced)) if priced else None,"highest_cents":max((x["cents"] for x in priced),default=None),"undated":undated,"types":group("type"),"categories":group("category"),"units":group("unit"),"shops":group("shop"),"repeats":repeats,"trend":[{"label":k,"cents":v} for k,v in sorted(trend.items())]}
+    return {"rows":rows,"filter_options":options,"category_coverage":{"missing":sum(x["category_source"]=="missing" for x in rows),"categorized":sum(x["category_source"]!="missing" for x in rows)},"signals":expense_signals(priced),"total_cents":total,"priced":len(priced),"missing_amount":len(rows)-len(priced),"missing_invoice":sum(not x["invoices"] for x in priced if x["cents"]>0),"average_cents":round(total/len(priced)) if priced else None,"highest_cents":max((x["cents"] for x in priced),default=None),"undated":undated,"types":group("type"),"categories":group("category"),"units":group("unit"),"shops":group("shop"),"repeats":repeats,"trend":[{"label":k,"cents":v} for k,v in sorted(trend.items())]}
 
-def report(cases,local_date,start,end,category_resolver=None):
-    current=summarize(cases,local_date,start,end,category_resolver)
+def report(cases,local_date,start,end,category_resolver=None,filters=None):
+    current=summarize(cases,local_date,start,end,category_resolver,filters)
     current["period"]={"start":start,"end":end}
+    current["filters"]=filters or {}
     current["previous"]=None
     if start:
         first=date.fromisoformat(start); last=date.fromisoformat(end)
         duration=(last-first).days+1
         prev_end=first-timedelta(days=1)
         prev_start=first-timedelta(days=duration)
-        previous=summarize(cases,local_date,prev_start.isoformat(),prev_end.isoformat(),category_resolver)
+        previous=summarize(cases,local_date,prev_start.isoformat(),prev_end.isoformat(),category_resolver,filters)
         current["previous"]={k:previous[k] for k in ("total_cents","priced","average_cents","highest_cents")}
         current["previous"]["start"]=prev_start.isoformat()
         current["previous"]["end"]=prev_end.isoformat()
