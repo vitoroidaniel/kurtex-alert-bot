@@ -3741,7 +3741,25 @@ def api_fleet_expenses():
         if start and start>end:raise ValueError()
     except ValueError:return jsonify(error="Invalid date range"),400
     cases=[c for c in load_cases() if isinstance(c,dict) and not is_testing(c) and not is_history_test_case(c) and not is_test_group_name(c.get("group_name") or c.get("group") or "")]
-    return jsonify(report(cases,case_local_date,start,end,_resolve_case_category))
+    filters = {}
+    for key in ("type", "category", "shop", "search"):
+        value = request.args.get(key, "").strip()[:240]
+        if value: filters[key] = value
+    invoice = request.args.get("invoice", "").strip()
+    if invoice:
+        if invoice not in ("with", "without"): return jsonify(error="Invalid invoice filter"), 400
+        filters["invoice"] = invoice
+    for key in ("min_cents", "max_cents"):
+        value = request.args.get(key, "").strip()
+        if value:
+            try:
+                cents = int(value)
+                if cents < 0 or cents > 1000000000: raise ValueError()
+            except ValueError: return jsonify(error="Invalid amount filter"), 400
+            filters[key] = cents
+    if filters.get("min_cents", 0) > filters.get("max_cents", 1000000000):
+        return jsonify(error="Minimum amount exceeds maximum"), 400
+    return jsonify(report(cases,case_local_date,start,end,_resolve_case_category,filters))
 
 @app.route("/api/kurtex_intelligence/state",methods=["POST"])
 def api_kurtex_intelligence_state():
@@ -4132,6 +4150,20 @@ def api_cases():
         elif f == "active":   cases = [c for c in cases if c.get("status") in ("open","assigned","reported")]
         elif f == "reassigned": cases = [c for c in cases if c.get("reassigned")]
         elif f == "testing":  cases = [c for c in cases if is_testing(c)]
+        # Optional rolling date and equipment filters are applied before pagination.
+        start = request.args.get("start", "").strip()
+        end = request.args.get("end", "").strip()
+        if (start and not valid_date(start)) or (end and not valid_date(end)) or (start and end and start > end):
+            return jsonify(error="Invalid date range"), 400
+        if start or end:
+            cases = [c for c in cases if (case_local_date(c) or "") and
+                     (not start or case_local_date(c) >= start) and
+                     (not end or case_local_date(c) <= end)]
+        equipment = request.args.get("equipment", "").strip().lower()
+        if equipment:
+            if equipment not in {"truck", "trailer", "reefer"}:
+                return jsonify(error="Invalid equipment filter"), 400
+            cases = [c for c in cases if str(c.get("vehicle_type") or "").lower() == equipment]
         status_f = request.args.get("status","").strip().lower()
         if status_f:
             cases = [c for c in cases if (c.get("status") or "").lower() == status_f]
@@ -4188,6 +4220,7 @@ def api_cases():
             "cases": serialized,
             "total": total, "offset": offset, "limit": limit,
             "has_more": offset + limit < total,
+            "mobile_filters": {"start": start, "end": end, "equipment": equipment},
         })
     except DataUnavailable:
         raise
