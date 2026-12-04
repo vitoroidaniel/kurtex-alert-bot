@@ -127,3 +127,26 @@ def signed_read(case_id,filename,mime,download_name,*,thumbnail=False,inline=Tru
             "ResponseContentDisposition":disposition},ExpiresIn=180)
     except Exception:
         return None
+
+
+# Bounded worker: uploads commit locally before mirroring; saturation or restart
+# is recoverable by rerunning the non-destructive migration command.
+from concurrent.futures import ThreadPoolExecutor
+from threading import BoundedSemaphore
+_executor = ThreadPoolExecutor(max_workers=2,thread_name_prefix="attachment-mirror")
+_slots = BoundedSemaphore(24)
+
+def enqueue_mirror(case_id,path):
+    if not enabled() or not _slots.acquire(blocking=False):
+        return False
+    def work():
+        try:
+            mirror_best_effort(case_id,path)
+        finally:
+            _slots.release()
+    try:
+        _executor.submit(work)
+        return True
+    except RuntimeError:
+        _slots.release()
+        return False
