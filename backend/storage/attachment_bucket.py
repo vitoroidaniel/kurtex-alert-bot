@@ -1,0 +1,129 @@
+"""Optional S3 mirror for workspace attachments. SQLite remains authoritative.
+Local originals are retained during migration and rollout. No bucket deletion here.
+"""
+import hashlib
+import io
+import logging
+import os
+import re
+from functools import lru_cache
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+PREFIX = "workspace/v1"
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic"}
+
+def enabled():
+    return os.getenv("KURTEX_S3_ENABLED", "0") == "1"
+
+@lru_cache(maxsize=1)
+def client():
+    import boto3
+    from botocore.config import Config
+    return boto3.client("s3", endpoint_url=os.environ["KURTEX_S3_ENDPOINT"],
+        region_name=os.getenv("KURTEX_S3_REGION", "auto"),
+        aws_access_key_id=os.environ["KURTEX_S3_ACCESS_KEY"],
+        aws_secret_access_key=os.environ["KURTEX_S3_SECRET_KEY"],
+        config=Config(signature_version="s3v4", connect_timeout=4, read_timeout=15,
+                      retries={"max_attempts": 2, "mode": "standard"},
+                      s3={"addressing_style":os.getenv("KURTEX_S3_ADDRESSING","virtual-host")}))
+
+def bucket():
+    return os.environ["KURTEX_S3_BUCKET"]
+
+def key(case_id, filename):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", str(case_id)) or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9]+", str(filename)):
+        raise ValueError("Invalid attachment path")
+    return f"{PREFIX}/{case_id}/{filename}"
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+def _verified_put(object_key, data, mime):
+    s3 = client()
+    sha = digest(data)
+    s3.put_object(Bucket=bucket(), Key=object_key, Body=data, ContentType=mime,
+                  Metadata={"sha256":sha})
+    head = s3.head_object(Bucket=bucket(), Key=object_key)
+    if head["ContentLength"] != len(data) or head.get("Metadata", {}).get("sha256") != sha:
+        raise IOError("Bucket object verification failed")
+    return sha
+
+def preview_bytes(data, ext, max_edge=480):
+    from PIL import Image, ImageOps
+    ext = ext.lower()
+    if ext in IMAGE_EXT:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width * image.height > 40_000_000:
+                raise ValueError("Image exceeds preview pixel limit")
+            image = ImageOps.exif_transpose(image)
+            image.thumbnail((max_edge,max_edge))
+            out = io.BytesIO()
+            image.convert("RGB").save(out, "WEBP", quality=76, method=3)
+            return out.getvalue()
+    if ext == ".pdf":
+        import pypdfium2 as pdfium
+        doc = pdfium.PdfDocument(data)
+        try:
+            page = doc[0]
+            try:
+                w,h = page.get_size()
+                bitmap = page.render(scale=min(max_edge/max(w,h),1.5))
+                try:
+                    out=io.BytesIO()
+                    bitmap.to_pil().convert("RGB").save(out,"WEBP",quality=78)
+                    return out.getvalue()
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
+        finally:
+            doc.close()
+    return None
+
+def mirror(case_id, path, mime="application/octet-stream", *, verify_download=False):
+    """Copy bytes, confirm metadata/size, optionally verify every downloaded byte."""
+    if not enabled():
+        return False
+    path=Path(path)
+    data=path.read_bytes()
+    object_key=key(case_id,path.name)
+    sha=_verified_put(object_key,data,mime)
+    if verify_download:
+        body=client().get_object(Bucket=bucket(),Key=object_key)["Body"]
+        try:
+            h=hashlib.sha256()
+            for chunk in body.iter_chunks(256*1024):h.update(chunk)
+            if h.hexdigest()!=sha:raise IOError("Downloaded SHA256 mismatch")
+        finally:
+            body.close()
+    try:
+        preview=preview_bytes(data,path.suffix)
+        if preview:
+            _verified_put(object_key+".thumb.webp",preview,"image/webp")
+    except Exception:
+        log.warning("Attachment thumbnail generation failed",exc_info=True)
+    return True
+
+def mirror_best_effort(case_id,path,mime="application/octet-stream"):
+    if not enabled():
+        return False
+    try:
+        return mirror(case_id,path,mime)
+    except Exception:
+        log.warning("Attachment bucket unavailable; retaining local original",exc_info=True)
+        return False
+
+def signed_read(case_id,filename,mime,download_name,*,thumbnail=False,inline=True):
+    if not enabled():return None
+    object_key=key(case_id,filename)+(".thumb.webp" if thumbnail else "")
+    try:
+        s3=client()
+        s3.head_object(Bucket=bucket(),Key=object_key)
+        from urllib.parse import quote
+        disposition=("inline" if inline else "attachment")+"; filename*=UTF-8''"+quote(download_name,safe="")
+        return s3.generate_presigned_url("get_object",Params={"Bucket":bucket(),"Key":object_key,
+            "ResponseContentType":"image/webp" if thumbnail else mime,
+            "ResponseContentDisposition":disposition},ExpiresIn=180)
+    except Exception:
+        return None
