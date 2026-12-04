@@ -87,6 +87,9 @@ def mirror(case_id, path, mime="application/octet-stream", *, verify_download=Fa
         return False
     path=Path(path)
     data=path.read_bytes()
+    if mime == 'application/octet-stream':
+        import mimetypes
+        mime=mimetypes.guess_type(path.name)[0] or mime
     object_key=key(case_id,path.name)
     sha=_verified_put(object_key,data,mime)
     if verify_download:
@@ -150,3 +153,39 @@ def enqueue_mirror(case_id,path):
     except RuntimeError:
         _slots.release()
         return False
+
+
+def migrate(root, *, dry_run=True):
+    """Restart-safe copy of current and historical blobs; never delete originals."""
+    root=Path(root).resolve()
+    counts={"eligible":0,"verified":0,"failed":0}
+    for folder in root.iterdir() if root.is_dir() else ():
+        if not folder.is_dir() or folder.is_symlink():continue
+        for path in folder.iterdir():
+            if not path.is_file() or path.is_symlink():continue
+            try:
+                key(folder.name,path.name)
+            except ValueError:
+                counts["failed"]+=1
+                continue
+            counts["eligible"]+=1
+            if dry_run:continue
+            try:
+                if not enabled():raise RuntimeError("S3 storage is disabled")
+                if mirror(folder.name,path,verify_download=True):counts["verified"]+=1
+            except Exception:
+                counts["failed"]+=1
+                log.exception("Migration failed for %s/%s",folder.name,path.name)
+    return counts
+
+if __name__=="__main__":
+    import argparse
+    import json
+    parser=argparse.ArgumentParser(description="Copy and verify attachments; originals are retained")
+    parser.add_argument("--root",default="/app/data/workspace_uploads")
+    parser.add_argument("--apply",action="store_true",help="Actually copy; default is dry run")
+    args=parser.parse_args()
+    if args.apply and not enabled():parser.error("Enable S3 before applying migration")
+    result=migrate(args.root,dry_run=not args.apply)
+    print(json.dumps(result))
+    raise SystemExit(1 if result["failed"] else 0)
