@@ -41,7 +41,7 @@ from backend.storage.board_order import (
     save_issue_categories,
     save_order,
 )
-from backend.storage.board_presence import ACTIONS as PRESENCE_ACTIONS, heartbeat, remove_session, snapshot
+from backend.storage.board_presence import ACTIONS as PRESENCE_ACTIONS, heartbeat, remove_session, snapshot, workspace_scope
 from backend.storage.case_store import (
     case_delete_permissions,
     clear_live_board_cases,
@@ -1010,12 +1010,7 @@ def register_workspace_routes(server):
         u_rec = get_user(user_id) or {}
         u_name = str(u_rec.get("name") or u_rec.get("first_name") or "Teammate").strip() or "Teammate"
         ws_cur_action, ws_cur_case, ws_cur_field, ws_cur_draft = "idle", "", "", ""
-        try:
-            heartbeat(ws_session_id, user_id, u_name, "idle", "", "", _data_dir())
-            ws_has_presence = True
-            _bump_presence_seq()
-        except Exception:
-            pass
+        # A transport connection alone is not evidence of active board usage.
         pres_seq = _get_presence_seq()
         ws.send(json.dumps({
             "type": "ready",
@@ -1082,20 +1077,6 @@ def register_workspace_routes(server):
                     pres_seq = next_pres_seq
                     ws.send(json.dumps({"type": "presence", "presence": snapshot(user_id, _data_dir(), include_activity=_can_view_live_activity(actor))}))
                 if now - last_heartbeat >= 20:
-                    if ws_has_presence and ws_cur_action != "left":
-                        try:
-                            heartbeat(
-                                ws_session_id,
-                                user_id,
-                                u_name,
-                                ws_cur_action,
-                                ws_cur_case,
-                                ws_cur_field,
-                                _data_dir(),
-                                draft=ws_cur_draft,
-                            )
-                        except Exception:
-                            pass
                     ws.send(json.dumps({"type": "heartbeat"}))
                     last_heartbeat = now
         except Exception:
@@ -1124,12 +1105,15 @@ def register_workspace_routes(server):
         cursor = kurtex_db.get_latest_event_cursor(_data_dir())
         sse_session_id = str(uuid.uuid4())
         sse_has_presence = False
-        try:
-            heartbeat(sse_session_id, user_id, user_name, "idle", "", "", _data_dir())
-            sse_has_presence = True
-            _bump_presence_seq()
-        except Exception:
-            pass
+        # SSE is receive-only. New clients explicitly register via HTTP.
+        # Retain legacy stream registration until older clients refresh.
+        if request.args.get("presence") != "passive":
+            try:
+                heartbeat(sse_session_id, user_id, user_name, "idle", "", "", _data_dir())
+                sse_has_presence = True
+                _bump_presence_seq()
+            except Exception:
+                pass
         pres_seq = _get_presence_seq()
 
         def _fmt_sse(ev_name, payload):
@@ -1619,12 +1603,16 @@ def register_workspace_routes(server):
 
     @app.route("/api/workspace/presence", methods=["GET", "POST"])
     def api_workspace_presence():
-        """Return live team members, or record a short-lived authenticated session."""
+        """Authenticated, workspace-specific presence roster and heartbeat."""
         if request.method == "GET":
             actor, error = _workspace_actor_read()
             if error:
                 return error
-            return jsonify(snapshot(actor["id"], _data_dir(), include_activity=_can_view_live_activity(actor)))
+            try:
+                scope = workspace_scope(request.args.get("workspace"))
+                return jsonify(snapshot(actor["id"], _data_dir(), include_activity=_can_view_live_activity(actor), workspace=scope))
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
         actor, error = _workspace_actor()
         if error:
             return error
@@ -1632,6 +1620,7 @@ def register_workspace_routes(server):
         if not isinstance(data, dict):
             return jsonify({"error": "Invalid collaboration session."}), 400
         try:
+            scope = workspace_scope(data.get("workspace"), data.get("field", ""))
             heartbeat(
                 data.get("session_id"),
                 actor["id"],
@@ -1641,9 +1630,11 @@ def register_workspace_routes(server):
                 data.get("field", ""),
                 _data_dir(),
                 draft=data.get("draft", ""),
+                workspace=scope,
             )
-            _bump_presence_seq()
-            return jsonify(snapshot(actor["id"], _data_dir(), include_activity=_can_view_live_activity(actor)))
+            if scope == "live_board":
+                _bump_presence_seq()
+            return jsonify(snapshot(actor["id"], _data_dir(), include_activity=_can_view_live_activity(actor), workspace=scope))
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
 
