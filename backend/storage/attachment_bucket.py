@@ -26,7 +26,7 @@ def client():
         aws_secret_access_key=os.environ["KURTEX_S3_SECRET_KEY"],
         config=Config(signature_version="s3v4", connect_timeout=4, read_timeout=15,
                       retries={"max_attempts": 2, "mode": "standard"},
-                      s3={"addressing_style":os.getenv("KURTEX_S3_ADDRESSING","virtual-host")},
+                      s3={"addressing_style":{"virtual-host":"virtual","virtual_host":"virtual"}.get(os.getenv("KURTEX_S3_ADDRESSING","virtual"),os.getenv("KURTEX_S3_ADDRESSING","virtual"))},
                       request_checksum_calculation="when_required",response_checksum_validation="when_required"))
 
 def bucket():
