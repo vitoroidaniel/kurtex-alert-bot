@@ -22,7 +22,7 @@ from werkzeug.utils import secure_filename
 from backend.ai.live_shop_search import search_live_repair_shops
 from backend.core.app_time import chicago_date_str, chicago_now, chicago_timestamp, utc_now
 from backend.core.case_snapshot import normalize as normalize_case
-from backend.storage import case_store, db as kurtex_db, shift_store
+from backend.storage import case_store, db as kurtex_db, shift_store, attachment_bucket
 from backend.storage.board_order import (
     OrderConflict,
     add_custom_lane,
@@ -764,6 +764,7 @@ def register_workspace_routes(server):
             if category == "proof":
                 metadata["proof_type"] = proof_type
             workspace_attachment_write(actor, case_id, attachment=metadata)
+            attachment_bucket.enqueue_mirror(case_id, path)
             return jsonify({"ok": True, "id": attachment_id, "category": category})
         except (LookupError, PermissionError, ValueError) as exc:
             path.unlink(missing_ok=True)
@@ -841,11 +842,15 @@ def register_workspace_routes(server):
                         vpath = folder / (str(ver["blob_id"]) + str(ver.get("extension") or ""))
                         vpath.unlink(missing_ok=True)
                 return jsonify({"ok": True})
-            if not path.is_file():
-                return jsonify({"error": "File unavailable."}), 404
             ext = str(item.get("extension") or "").lower()
             inline = request.args.get("inline") == "1"
             mime = _INLINE_MIMES.get(ext, "application/octet-stream") if inline else "application/octet-stream"
+            if request.args.get("storage") in ("original", "thumbnail"):
+                thumbnail = request.args.get("storage") == "thumbnail"
+                url = attachment_bucket.signed_read(case_id,path.name,mime,item["name"],thumbnail=thumbnail,inline=inline)
+                return jsonify({"url":url,"available":bool(url),"expires_in":180 if url else 0})
+            if not path.is_file():
+                return jsonify({"error": "File unavailable."}), 404
             return send_file(path, as_attachment=not inline, download_name=item["name"], mimetype=mime)
         except PermissionError as exc:
             return jsonify({"error": str(exc)}), 403
@@ -883,6 +888,7 @@ def register_workspace_routes(server):
                     "uploaded_by_id": str(actor["id"]),
                 },
             )
+            attachment_bucket.enqueue_mirror(case_id, path)
             return jsonify({"ok": True, "attachment": updated})
         except (PermissionError, LookupError, ValueError) as exc:
             path.unlink(missing_ok=True)
@@ -907,10 +913,13 @@ def register_workspace_routes(server):
             blob_id = str(ver.get("blob_id") or ver.get("id"))
             ext = str(ver.get("extension") or item.get("extension") or "").lower()
             path = _data_dir() / "workspace_uploads" / case_id / (blob_id + ext)
-            if not path.is_file():
-                return jsonify({"error": "Version file unavailable."}), 404
             inline = request.args.get("inline") == "1"
             mime = _INLINE_MIMES.get(ext, "application/octet-stream") if inline else "application/octet-stream"
+            if request.args.get("storage") in ("original","thumbnail"):
+                url=attachment_bucket.signed_read(case_id,path.name,mime,ver.get("name") or item["name"],thumbnail=request.args.get("storage")=="thumbnail",inline=inline)
+                return jsonify({"url":url,"available":bool(url),"expires_in":180 if url else 0})
+            if not path.is_file():
+                return jsonify({"error": "Version file unavailable."}), 404
             return send_file(path, as_attachment=not inline, download_name=ver.get("name") or item["name"], mimetype=mime)
         except LookupError as exc:
             return jsonify({"error": str(exc)}), 404
