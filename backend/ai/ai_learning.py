@@ -57,6 +57,21 @@ class LearningStore:
             items=[dict(row) for row in db.execute('SELECT * FROM lessons WHERE status=? ORDER BY updated_at DESC LIMIT 20 OFFSET ?',(status,offset))]
             counts={row[0]:row[1] for row in db.execute('SELECT status,count(*) FROM lessons GROUP BY status')}
         return {'items':items,'total':total,'counts':counts,'offset':offset}
+    def feedback_list(self,kind="all",status="all",offset=0):
+        classification="CASE WHEN source_key LIKE 'rating:%' AND evidence LIKE '%Agent rating: up (not verified technical evidence)' THEN 'positive' WHEN source_key LIKE 'rating:%' THEN 'negative' ELSE 'report' END"
+        base="source_type='agent_report'"
+        where=base
+        args=[]
+        if kind!="all":
+            where+=" AND ("+classification+")=?";args.append(kind)
+        if status!="all":
+            where+=" AND status=?";args.append(status)
+        with self.connect() as db:
+            counts={r[0]:r[1] for r in db.execute("SELECT "+classification+",count(*) FROM lessons WHERE "+base+" GROUP BY 1")}
+            total=db.execute("SELECT count(*) FROM lessons WHERE "+where,args).fetchone()[0]
+            pending=db.execute("SELECT count(*) FROM lessons WHERE "+base+" AND status='pending'").fetchone()[0]
+            items=[dict(r) for r in db.execute("SELECT id,title,evidence,status,content,tags,reviewer,created_at,updated_at,source_key,("+classification+") AS kind FROM lessons WHERE "+where+" ORDER BY updated_at DESC LIMIT 20 OFFSET ?",args+[offset])]
+        return {"items":items,"counts":counts,"total":total,"pending":pending,"offset":offset}
     def review(self,ident,status,content,title,tags,reviewer):
         if status not in ('approved','rejected','pending'):raise ValueError('Invalid review action')
         if status=='approved' and len(content.strip())<30:raise ValueError('Add a verified maintenance lesson with supporting evidence before approving.')

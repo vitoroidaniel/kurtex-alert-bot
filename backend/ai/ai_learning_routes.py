@@ -12,6 +12,17 @@ def register_learning_routes(app,learning,chats,user_key,is_trainer,load_cases,i
         except ValueError:return jsonify(error='Invalid offset'),400
         return jsonify(learning.list(status,offset))
 
+    @app.route('/api/ai/feedback',methods=['GET'])
+    def feedback_overview():
+        if not session.get('user'):return jsonify(error='unauthorized'),401
+        if not is_trainer():return jsonify(error='forbidden'),403
+        kind=request.args.get('kind','all')
+        status=request.args.get('status','all')
+        if kind not in ('all','positive','negative','report') or status not in ('all','pending','approved','rejected'):return jsonify(error='Invalid filter'),400
+        try:offset=max(0,int(request.args.get('offset',0)))
+        except ValueError:return jsonify(error='Invalid offset'),400
+        return jsonify(learning.feedback_list(kind,status,offset))
+
     @app.route('/api/ai/learning/import',methods=['POST'])
     def learning_import():
         if not session.get('user'):return jsonify(error='unauthorized'),401
