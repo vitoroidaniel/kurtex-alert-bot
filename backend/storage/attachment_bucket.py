@@ -26,7 +26,8 @@ def client():
         aws_secret_access_key=os.environ["KURTEX_S3_SECRET_KEY"],
         config=Config(signature_version="s3v4", connect_timeout=4, read_timeout=15,
                       retries={"max_attempts": 2, "mode": "standard"},
-                      s3={"addressing_style":os.getenv("KURTEX_S3_ADDRESSING","virtual-host")}))
+                      s3={"addressing_style":os.getenv("KURTEX_S3_ADDRESSING","virtual-host")},
+                      request_checksum_calculation="when_required",response_checksum_validation="when_required"))
 
 def bucket():
     return os.environ["KURTEX_S3_BUCKET"]
@@ -81,6 +82,20 @@ def preview_bytes(data, ext, max_edge=480):
             doc.close()
     return None
 
+def video_thumbnail(path):
+    """Bounded local video frame extraction; never fetch external media URLs."""
+    import subprocess
+    import tempfile
+    import imageio_ffmpeg
+    with tempfile.TemporaryDirectory() as d:
+        out=Path(d)/"poster.webp"
+        subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-nostdin","-v","error",
+            "-protocol_whitelist","file,pipe","-threads","1","-i",str(path),
+            "-frames:v","1","-vf","scale=480:480:force_original_aspect_ratio=decrease",
+            "-c:v","libwebp","-quality","76","-y",str(out)],
+            timeout=20,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+        return out.read_bytes()
+
 def mirror(case_id, path, mime="application/octet-stream", *, verify_download=False):
     """Copy bytes, confirm metadata/size, optionally verify every downloaded byte."""
     if not enabled():
@@ -101,9 +116,12 @@ def mirror(case_id, path, mime="application/octet-stream", *, verify_download=Fa
         finally:
             body.close()
     try:
-        preview=preview_bytes(data,path.suffix)
+        preview=video_thumbnail(path) if path.suffix.lower() in {".mp4",".mov",".webm"} else preview_bytes(data,path.suffix)
         if preview:
             _verified_put(object_key+".thumb.webp",preview,"image/webp")
+        if path.suffix.lower() in IMAGE_EXT:
+            large=preview_bytes(data,path.suffix,max_edge=1600)
+            if large:_verified_put(object_key+".preview.webp",large,"image/webp")
     except Exception:
         log.warning("Attachment thumbnail generation failed",exc_info=True)
     return True
@@ -117,17 +135,17 @@ def mirror_best_effort(case_id,path,mime="application/octet-stream"):
         log.warning("Attachment bucket unavailable; retaining local original",exc_info=True)
         return False
 
-def signed_read(case_id,filename,mime,download_name,*,thumbnail=False,inline=True):
+def signed_read(case_id,filename,mime,download_name,*,thumbnail=False,preview=False,inline=True):
     if not enabled():return None
     try:
-        object_key=key(case_id,filename)+(".thumb.webp" if thumbnail else "")
+        object_key=key(case_id,filename)+(".thumb.webp" if thumbnail else ".preview.webp" if preview else "")
         s3=client()
         s3.head_object(Bucket=bucket(),Key=object_key)
         from urllib.parse import quote
         disposition=("inline" if inline else "attachment")+"; filename*=UTF-8''"+quote(download_name,safe="")
         return s3.generate_presigned_url("get_object",Params={"Bucket":bucket(),"Key":object_key,
-            "ResponseContentType":"image/webp" if thumbnail else mime,
-            "ResponseContentDisposition":disposition},ExpiresIn=180 if thumbnail else 900)
+            "ResponseContentType":"image/webp" if thumbnail or preview else mime,
+            "ResponseContentDisposition":disposition},ExpiresIn=180 if thumbnail or preview else 900)
     except Exception:
         return None
 
