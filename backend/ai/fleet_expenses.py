@@ -2,7 +2,7 @@
 import re
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
-from datetime import date
+from datetime import date, timedelta
 from urllib.parse import quote
 
 def amount_cents(value):
@@ -35,6 +35,7 @@ def summarize(cases,local_date,start,end):
         raw=c.get("amount")
         if raw is None or str(raw).strip()=="":raw=c.get("repair_amount")
         cents=amount_cents(raw)
+        if cents is None or cents<=0:continue
         issue=str(c.get("issue_text") or c.get("description") or "")
         invoices=[]
         for a in c.get("workspace_attachments") or []:
@@ -59,3 +60,23 @@ def summarize(cases,local_date,start,end):
         v=repeated[(x["type"],x["unit"],x["category"])];v["count"]+=1;v["cents"]+=x["cents"] or 0
     repeats=sorted([dict(v,label=" · ".join(k)) for k,v in repeated.items() if v["count"]>1],key=lambda x:(-x["count"],-x["cents"]))
     return {"rows":rows,"total_cents":total,"priced":len(priced),"missing_amount":len(rows)-len(priced),"missing_invoice":sum(not x["invoices"] for x in priced if x["cents"]>0),"average_cents":round(total/len(priced)) if priced else None,"highest_cents":max((x["cents"] for x in priced),default=None),"undated":undated,"types":group("type"),"categories":group("category"),"units":group("unit"),"shops":group("shop"),"repeats":repeats,"trend":[{"label":k,"cents":v} for k,v in sorted(trend.items())]}
+
+def report(cases,local_date,start,end):
+    current=summarize(cases,local_date,start,end)
+    current["period"]={"start":start,"end":end}
+    current["previous"]=None
+    if start:
+        first=date.fromisoformat(start); last=date.fromisoformat(end)
+        duration=(last-first).days+1
+        prev_end=first-timedelta(days=1)
+        prev_start=first-timedelta(days=duration)
+        previous=summarize(cases,local_date,prev_start.isoformat(),prev_end.isoformat())
+        current["previous"]={k:previous[k] for k in ("total_cents","priced","average_cents","highest_cents")}
+        current["previous"]["start"]=prev_start.isoformat()
+        current["previous"]["end"]=prev_end.isoformat()
+    # Explicit zero buckets distinguish no repair costs from missing chart labels.
+    if start and (date.fromisoformat(end)-date.fromisoformat(start)).days<=90:
+        values={x["label"]:x["cents"] for x in current["trend"]}
+        first=date.fromisoformat(start); last=date.fromisoformat(end)
+        current["trend"]=[{"label":(first+timedelta(days=i)).isoformat(),"cents":values.get((first+timedelta(days=i)).isoformat(),0)} for i in range((last-first).days+1)]
+    return current

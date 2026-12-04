@@ -3703,7 +3703,7 @@ def api_kurtex_intelligence():
 def api_fleet_expenses():
     if not session.get("user"):return jsonify(error="unauthorized"),401
     if "kurtex_intelligence" not in _current_allowed_pages() or "cases" not in _current_allowed_pages():return jsonify(error="forbidden"),403
-    from backend.ai.fleet_expenses import summarize
+    from backend.ai.fleet_expenses import report
     today=chicago_now().date()
     try:
         start=request.args.get("start") or ""
@@ -3713,7 +3713,7 @@ def api_fleet_expenses():
         if start and start>end:raise ValueError()
     except ValueError:return jsonify(error="Invalid date range"),400
     cases=[c for c in load_cases() if isinstance(c,dict) and not is_testing(c) and not is_history_test_case(c) and not is_test_group_name(c.get("group_name") or c.get("group") or "")]
-    return jsonify(summarize(cases,case_local_date,start,end))
+    return jsonify(report(cases,case_local_date,start,end))
 
 @app.route("/api/kurtex_intelligence/state",methods=["POST"])
 def api_kurtex_intelligence_state():
