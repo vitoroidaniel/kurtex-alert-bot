@@ -4,6 +4,7 @@ from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from datetime import date, timedelta
 from urllib.parse import quote
+from backend.core.test_case_rules import is_auto_test_report, is_test_group_name, is_pure_test_text
 
 def amount_cents(value):
     if value is None or isinstance(value,bool): return None
@@ -19,9 +20,37 @@ def category(text):
     groups=[("Tires & wheels",r"\b(tires?|tyres?|wheels?|rim|hub|bearing)\b"),("Brakes",r"\b(brakes?|abs)\b"),("Refrigeration",r"reefer|refriger|thermo king|discharge pressure"),("Electrical",r"battery|electrical|wiring|alternator|voltage"),("Air & suspension",r"air leak|air bag|suspension|air pressure"),("Cooling",r"coolant|radiator|overheat"),("Engine & fuel",r"engine|fuel|injector|dpf|def\b")]
     return next((name for name,pattern in groups if re.search(pattern,text)),"Other / unclassified")
 
+def expense_test_case(case):
+    """Exclude explicit test identities, including dummy shop fields missed by history."""
+    if is_auto_test_report(case) or is_test_group_name(case.get("group_name") or case.get("group") or ""):
+        return True
+    if any(str(case.get(k) or "").strip().casefold() in {"test","tests","testing","dummy"} for k in ("board_stage","list_name","lane","shop_info","shop","shop_name","unit_number","report_driver","driver_name")):
+        return True
+    return any(is_pure_test_text(case.get(k)) for k in ("shop_info","shop","shop_name","unit_number","report_driver","driver_name"))
+
+def expense_signals(rows):
+    daily=defaultdict(lambda:{"cents":0,"count":0})
+    units=defaultdict(lambda:{"cents":0,"count":0})
+    for row in rows:
+        day=daily[row["date"]]; day["cents"]+=row["cents"];day["count"]+=1
+        if row["type"] in ("Truck","Trailer","Reefer") and row["unit"].strip().casefold() not in ("unknown","none","n/a","-","—",""):
+            unit=units[(row["type"],row["unit"].strip().upper())];unit["cents"]+=row["cents"];unit["count"]+=1
+    peak=max(daily.items(),key=lambda x:(x[1]["cents"],x[0]),default=None)
+    equipment={}
+    for kind in ("Truck","Trailer","Reefer"):
+        matching=[(unit,stats) for (typ,unit),stats in units.items() if typ==kind]
+        if matching:
+            unit,stats=max(matching,key=lambda x:(x[1]["count"],x[1]["cents"],x[0]))
+            equipment[kind]=dict(stats,unit=unit)
+        else:equipment[kind]=None
+    return {"peak_day":dict(peak[1],date=peak[0]) if peak else None,"equipment":equipment,
+            "highest_repair":max(rows,key=lambda x:x["cents"],default=None),
+            "active_days":len(daily)}
+
 def summarize(cases,local_date,start,end):
     rows=[]; seen=set(); undated=0
     for c in cases:
+        if expense_test_case(c):continue
         cid=str(c.get("id") or c.get("full_id") or "")
         if not cid or cid in seen:continue
         seen.add(cid)
@@ -59,7 +88,7 @@ def summarize(cases,local_date,start,end):
         if x["unit"]=="Unknown":continue
         v=repeated[(x["type"],x["unit"],x["category"])];v["count"]+=1;v["cents"]+=x["cents"] or 0
     repeats=sorted([dict(v,label=" · ".join(k)) for k,v in repeated.items() if v["count"]>1],key=lambda x:(-x["count"],-x["cents"]))
-    return {"rows":rows,"total_cents":total,"priced":len(priced),"missing_amount":len(rows)-len(priced),"missing_invoice":sum(not x["invoices"] for x in priced if x["cents"]>0),"average_cents":round(total/len(priced)) if priced else None,"highest_cents":max((x["cents"] for x in priced),default=None),"undated":undated,"types":group("type"),"categories":group("category"),"units":group("unit"),"shops":group("shop"),"repeats":repeats,"trend":[{"label":k,"cents":v} for k,v in sorted(trend.items())]}
+    return {"rows":rows,"signals":expense_signals(priced),"total_cents":total,"priced":len(priced),"missing_amount":len(rows)-len(priced),"missing_invoice":sum(not x["invoices"] for x in priced if x["cents"]>0),"average_cents":round(total/len(priced)) if priced else None,"highest_cents":max((x["cents"] for x in priced),default=None),"undated":undated,"types":group("type"),"categories":group("category"),"units":group("unit"),"shops":group("shop"),"repeats":repeats,"trend":[{"label":k,"cents":v} for k,v in sorted(trend.items())]}
 
 def report(cases,local_date,start,end):
     current=summarize(cases,local_date,start,end)

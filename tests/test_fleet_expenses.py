@@ -21,3 +21,19 @@ class ExpenseTests(unittest.TestCase):
         self.assertEqual(x["previous"]["total_cents"],5000)
         self.assertEqual(x["priced"],1)
         self.assertEqual(x["trend"][0]["cents"],0)
+
+    def test_test_shop_and_peak_day(self):
+        cases=[
+            {"id":"test","amount":"1234567","shop_info":"test","date":"2026-12-01"},
+            {"id":"a","amount":"100","vehicle_type":"truck","unit_number":"T1","date":"2026-12-01"},
+            {"id":"b","amount":"200","vehicle_type":"truck","unit_number":"t1","date":"2026-12-01"},
+            {"id":"c","amount":"250","vehicle_type":"reefer","unit_number":"R1","date":"2026-12-02"},
+            {"id":"d","amount":"300","board_stage":"Test","date":"2026-12-02"},
+            {"id":"e","amount":"25","shop_info":"Diesel Diagnostic Center","issue_text":"pressure test","date":"2026-12-02"}]
+        result=report(cases,lambda c:c["date"],"2026-12-01","2026-12-02")
+        self.assertEqual(result["total_cents"],57500)
+        self.assertEqual(result["signals"]["peak_day"]["date"],"2026-12-01")
+        self.assertEqual(result["signals"]["peak_day"]["cents"],30000)
+        self.assertEqual(result["signals"]["equipment"]["Truck"]["count"],2)
+        self.assertEqual(result["signals"]["equipment"]["Reefer"]["unit"],"R1")
+        self.assertIsNone(result["signals"]["equipment"]["Trailer"])
