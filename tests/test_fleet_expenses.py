@@ -37,3 +37,14 @@ class ExpenseTests(unittest.TestCase):
         self.assertEqual(result["signals"]["equipment"]["Truck"]["count"],2)
         self.assertEqual(result["signals"]["equipment"]["Reefer"]["unit"],"R1")
         self.assertIsNone(result["signals"]["equipment"]["Trailer"])
+
+    def test_live_board_category_authority(self):
+        cases=[
+            {"id":"a","amount":"100","issue_text":"tire","issue_category":"Custom brake service","issue_category_source":"manual"},
+            {"id":"b","amount":"50","issue_text":"unknown"},
+            {"id":"c","amount":"25","issue_text":"tire"},
+        ]
+        result=report(cases,lambda c:"2026-12-01","2026-12-01","2026-12-01",lambda c:("Electrical","ai") if c["id"]=="b" else ("",""))
+        self.assertEqual({r["id"]:r["category"] for r in result["rows"]},{"a":"Custom brake service","b":"Electrical","c":"No issue category"})
+        self.assertEqual(result["category_coverage"],{"categorized":2,"missing":1})
+        self.assertEqual(sum(v["cents"] for v in result["categories"]),result["total_cents"])

@@ -3713,7 +3713,7 @@ def api_fleet_expenses():
         if start and start>end:raise ValueError()
     except ValueError:return jsonify(error="Invalid date range"),400
     cases=[c for c in load_cases() if isinstance(c,dict) and not is_testing(c) and not is_history_test_case(c) and not is_test_group_name(c.get("group_name") or c.get("group") or "")]
-    return jsonify(report(cases,case_local_date,start,end))
+    return jsonify(report(cases,case_local_date,start,end,_resolve_case_category))
 
 @app.route("/api/kurtex_intelligence/state",methods=["POST"])
 def api_kurtex_intelligence_state():

@@ -15,10 +15,17 @@ def amount_cents(value):
         return int(n*100) if 0<=n<=10000000 else None
     except InvalidOperation:return None
 
-def category(text):
-    text=text.lower()
-    groups=[("Tires & wheels",r"\b(tires?|tyres?|wheels?|rim|hub|bearing)\b"),("Brakes",r"\b(brakes?|abs)\b"),("Refrigeration",r"reefer|refriger|thermo king|discharge pressure"),("Electrical",r"battery|electrical|wiring|alternator|voltage"),("Air & suspension",r"air leak|air bag|suspension|air pressure"),("Cooling",r"coolant|radiator|overheat"),("Engine & fuel",r"engine|fuel|injector|dpf|def\b")]
-    return next((name for name,pattern in groups if re.search(pattern,text)),"Other / unclassified")
+def case_category(case, resolver=None):
+    """Use the same category as Live Board, never a separate keyword taxonomy."""
+    saved=str(case.get("issue_category") or "").strip()
+    if saved:
+        source=str(case.get("issue_category_source") or "").strip().lower()
+        return saved, source if source in ("ai","manual") else "manual"
+    if resolver:
+        name,source=resolver(case)
+        if str(name or "").strip():
+            return str(name).strip(),source or "inferred"
+    return "No issue category","missing"
 
 def expense_test_case(case):
     """Exclude explicit test identities, including dummy shop fields missed by history."""
@@ -47,7 +54,7 @@ def expense_signals(rows):
             "highest_repair":max(rows,key=lambda x:x["cents"],default=None),
             "active_days":len(daily)}
 
-def summarize(cases,local_date,start,end):
+def summarize(cases,local_date,start,end,category_resolver=None):
     rows=[]; seen=set(); undated=0
     for c in cases:
         if expense_test_case(c):continue
@@ -66,11 +73,12 @@ def summarize(cases,local_date,start,end):
         cents=amount_cents(raw)
         if cents is None or cents<=0:continue
         issue=str(c.get("issue_text") or c.get("description") or "")
+        category_name,category_source=case_category(c,category_resolver)
         invoices=[]
         for a in c.get("workspace_attachments") or []:
             if not isinstance(a,dict) or not a.get("id") or a.get("category")!="proof" or a.get("proof_type") not in ("invoice","receipt"):continue
             invoices.append({"name":str(a.get("name") or "Invoice"),"url":"/api/workspace/cases/"+quote(cid,safe="")+"/attachments/"+quote(str(a["id"]),safe="")})
-        rows.append({"id":cid,"date":day,"unit":str(c.get("unit_number") or "Unknown"),"type":str(c.get("vehicle_type") or "Unknown").title(),"shop":str(c.get("shop_info") or "Unknown"),"issue":issue[:240],"category":category(issue),"cents":cents,"invoices":invoices})
+        rows.append({"id":cid,"date":day,"unit":str(c.get("unit_number") or "Unknown"),"type":str(c.get("vehicle_type") or "Unknown").title(),"shop":str(c.get("shop_info") or "Unknown"),"issue":issue[:240],"category":category_name,"category_source":category_source,"cents":cents,"invoices":invoices})
     rows.sort(key=lambda x:x["date"],reverse=True)
     priced=[x for x in rows if x["cents"] is not None]
     total=sum(x["cents"] for x in priced)
@@ -85,13 +93,13 @@ def summarize(cases,local_date,start,end):
     for x in priced:trend[x["date"][:7] if monthly else x["date"]]+=x["cents"]
     repeated=defaultdict(lambda:{"count":0,"cents":0})
     for x in rows:
-        if x["unit"]=="Unknown":continue
+        if x["unit"]=="Unknown" or x["category_source"]=="missing":continue
         v=repeated[(x["type"],x["unit"],x["category"])];v["count"]+=1;v["cents"]+=x["cents"] or 0
     repeats=sorted([dict(v,label=" · ".join(k)) for k,v in repeated.items() if v["count"]>1],key=lambda x:(-x["count"],-x["cents"]))
-    return {"rows":rows,"signals":expense_signals(priced),"total_cents":total,"priced":len(priced),"missing_amount":len(rows)-len(priced),"missing_invoice":sum(not x["invoices"] for x in priced if x["cents"]>0),"average_cents":round(total/len(priced)) if priced else None,"highest_cents":max((x["cents"] for x in priced),default=None),"undated":undated,"types":group("type"),"categories":group("category"),"units":group("unit"),"shops":group("shop"),"repeats":repeats,"trend":[{"label":k,"cents":v} for k,v in sorted(trend.items())]}
+    return {"rows":rows,"category_coverage":{"missing":sum(x["category_source"]=="missing" for x in rows),"categorized":sum(x["category_source"]!="missing" for x in rows)},"signals":expense_signals(priced),"total_cents":total,"priced":len(priced),"missing_amount":len(rows)-len(priced),"missing_invoice":sum(not x["invoices"] for x in priced if x["cents"]>0),"average_cents":round(total/len(priced)) if priced else None,"highest_cents":max((x["cents"] for x in priced),default=None),"undated":undated,"types":group("type"),"categories":group("category"),"units":group("unit"),"shops":group("shop"),"repeats":repeats,"trend":[{"label":k,"cents":v} for k,v in sorted(trend.items())]}
 
-def report(cases,local_date,start,end):
-    current=summarize(cases,local_date,start,end)
+def report(cases,local_date,start,end,category_resolver=None):
+    current=summarize(cases,local_date,start,end,category_resolver)
     current["period"]={"start":start,"end":end}
     current["previous"]=None
     if start:
@@ -99,7 +107,7 @@ def report(cases,local_date,start,end):
         duration=(last-first).days+1
         prev_end=first-timedelta(days=1)
         prev_start=first-timedelta(days=duration)
-        previous=summarize(cases,local_date,prev_start.isoformat(),prev_end.isoformat())
+        previous=summarize(cases,local_date,prev_start.isoformat(),prev_end.isoformat(),category_resolver)
         current["previous"]={k:previous[k] for k in ("total_cents","priced","average_cents","highest_cents")}
         current["previous"]["start"]=prev_start.isoformat()
         current["previous"]["end"]=prev_end.isoformat()
