@@ -920,13 +920,14 @@ def register_workspace_routes(server):
             ext = str(item.get("extension") or "").lower()
             inline = request.args.get("inline") == "1"
             mime = _INLINE_MIMES.get(ext, "application/octet-stream") if inline else "application/octet-stream"
-            if request.args.get("storage") in ("original", "thumbnail"):
+            if request.args.get("storage") in ("original", "thumbnail", "preview"):
                 thumbnail = request.args.get("storage") == "thumbnail"
-                url = attachment_bucket.signed_read(case_id,path.name,mime,item["name"],thumbnail=thumbnail,inline=inline)
+                preview = request.args.get("storage") == "preview"
+                url = attachment_bucket.signed_read(case_id,path.name,mime,item["name"],thumbnail=thumbnail,preview=preview,inline=inline)
                 if request.args.get("redirect")=="1":
                     if url:return redirect(url,code=302)
-                    if thumbnail and ext not in attachment_bucket.IMAGE_EXT:return jsonify({"error":"Preview not yet available."}),404
-                else:return jsonify({"url":url,"available":bool(url),"expires_in":(180 if thumbnail else 900) if url else 0})
+                    if (thumbnail or preview) and ext not in attachment_bucket.IMAGE_EXT:return jsonify({"error":"Preview not yet available."}),404
+                else:return jsonify({"url":url,"available":bool(url),"expires_in":(180 if thumbnail or preview else 900) if url else 0})
             if not path.is_file():
                 return jsonify({"error": "File unavailable."}), 404
             return send_file(path, as_attachment=not inline, download_name=item["name"], mimetype=mime)
