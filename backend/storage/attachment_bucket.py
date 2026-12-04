@@ -224,6 +224,66 @@ def configure_cors(origins):
         "AllowedOrigins":origins,"AllowedMethods":["PUT","GET","HEAD"],
         "AllowedHeaders":["Content-Type","Range"],"ExposeHeaders":["ETag","Content-Length","Content-Range"],"MaxAgeSeconds":600}]})
 
+def run_maintenance(root):
+    """Run from the bot's existing singleton parent, not from request workers."""
+    if not enabled():return
+    import time
+    import sqlite3
+    from datetime import datetime, timezone, timedelta
+    root=Path(root)
+    root.mkdir(parents=True,exist_ok=True)
+    if direct_enabled():
+        try:
+            configure_cors(os.environ.get("KURTEX_S3_CORS_ORIGINS",""))
+            log.info("Attachment bucket browser CORS configured")
+        except Exception:
+            log.warning("Bucket CORS setup failed; clients will use local upload fallback",exc_info=True)
+    while True:
+        try:
+            s3=client()
+            # Verify connectivity without touching operational attachment objects.
+            probe="workspace/system/health"
+            _verified_put(probe,b"kurtex-storage-v1","text/plain")
+            log.info("Attachment bucket connection verified")
+            if os.getenv("KURTEX_S3_BACKFILL","0")=="1":
+                with sqlite3.connect(root.parent/"attachment_bucket_migration.sqlite3",timeout=10) as db:
+                    db.execute("CREATE TABLE IF NOT EXISTS verified (object_key TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, sha256 TEXT NOT NULL)")
+                    copied=skipped=failed=0
+                    for folder in root.iterdir():
+                        if not folder.is_dir() or folder.is_symlink():continue
+                        for path in folder.iterdir():
+                            if not path.is_file() or path.is_symlink():continue
+                            try:
+                                k=key(folder.name,path.name)
+                                stat=path.stat()
+                                record=db.execute("SELECT size,mtime_ns,sha256 FROM verified WHERE object_key=?",(k,)).fetchone()
+                                if record and record[:2]==(stat.st_size,stat.st_mtime_ns):
+                                    skipped+=1
+                                    continue
+                                mirror(folder.name,path,verify_download=True)
+                                if path.stat().st_mtime_ns!=stat.st_mtime_ns:continue
+                                sha=digest(path.read_bytes())
+                                db.execute("INSERT OR REPLACE INTO verified VALUES (?,?,?,?)",(k,stat.st_size,stat.st_mtime_ns,sha))
+                                db.commit()
+                                copied+=1
+                                time.sleep(.15)
+                            except (ValueError,FileNotFoundError):
+                                continue
+                            except Exception:
+                                failed+=1
+                                log.warning("Attachment migration item failed",exc_info=True)
+                                time.sleep(1)
+                    log.info("Attachment migration: copied=%s already_verified=%s failed=%s",copied,skipped,failed)
+            # Staging objects are never case-visible; expire abandoned uploads after a day.
+            cutoff=datetime.now(timezone.utc)-timedelta(days=1)
+            for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket(),Prefix="workspace/staging/"):
+                for item in page.get("Contents",[]):
+                    if item["LastModified"]<cutoff:
+                        s3.delete_object(Bucket=bucket(),Key=item["Key"])
+        except Exception:
+            log.warning("Attachment bucket maintenance failed; local storage remains available",exc_info=True)
+        time.sleep(900)
+
 if __name__=="__main__":
     import argparse
     import json
