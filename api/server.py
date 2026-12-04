@@ -6018,6 +6018,9 @@ def run_api_server():
 
 
 def start_api_thread():
+    from backend.storage import attachment_bucket
+    if attachment_bucket.enabled():
+        Thread(target=attachment_bucket.run_maintenance,args=(DATA_DIR / "workspace_uploads",),daemon=True,name="attachment-bucket-maintenance").start()
     Thread(target=run_api_server, daemon=True, name="kurtex-api").start()
     logger.info("Kurtex API started on port %s", API_PORT)
 
