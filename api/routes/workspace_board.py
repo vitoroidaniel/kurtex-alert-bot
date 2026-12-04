@@ -15,7 +15,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from threading import Lock
 
-from flask import Response, g, jsonify, request, send_file, session, stream_with_context
+from flask import Response, g, jsonify, request, send_file, session, stream_with_context, redirect
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.utils import secure_filename
 
@@ -923,7 +923,10 @@ def register_workspace_routes(server):
             if request.args.get("storage") in ("original", "thumbnail"):
                 thumbnail = request.args.get("storage") == "thumbnail"
                 url = attachment_bucket.signed_read(case_id,path.name,mime,item["name"],thumbnail=thumbnail,inline=inline)
-                return jsonify({"url":url,"available":bool(url),"expires_in":180 if url else 0})
+                if request.args.get("redirect")=="1":
+                    if url:return redirect(url,code=302)
+                    if thumbnail and ext not in attachment_bucket.IMAGE_EXT:return jsonify({"error":"Preview not yet available."}),404
+                else:return jsonify({"url":url,"available":bool(url),"expires_in":(180 if thumbnail else 900) if url else 0})
             if not path.is_file():
                 return jsonify({"error": "File unavailable."}), 404
             return send_file(path, as_attachment=not inline, download_name=item["name"], mimetype=mime)
