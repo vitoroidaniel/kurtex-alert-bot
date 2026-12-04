@@ -1,4 +1,4 @@
-"""Shared-volume ephemeral Live Board presence, with automatic 50-second expiry."""
+"""Shared ephemeral workspace presence, with automatic 50-second expiry."""
 from __future__ import annotations
 import re
 import time
@@ -35,14 +35,28 @@ def _ensure_table(conn, data_dir=None):
     _ENSURED_DIRS.add(key)
 
 
-def heartbeat(session_id, user_id, user_name, action="idle", case_id="", field="", data_dir=None, draft=""):
+def workspace_scope(workspace=None, field=""):
+    """Use the existing dashboard context namespace for legacy clients too."""
+    scope = str(workspace or ("dashboard" if str(field).startswith("dashboard:") else "live_board"))
+    if scope not in ("dashboard", "live_board"):
+        raise ValueError("Invalid presence workspace.")
+    return scope
+
+
+def heartbeat(session_id, user_id, user_name, action="idle", case_id="", field="", data_dir=None, draft="", *, workspace=None):
     if not isinstance(session_id, str) or not _UUID.fullmatch(session_id):
         raise ValueError("Invalid board session.")
     if action not in ACTIONS:
         raise ValueError("Invalid collaboration activity.")
+    scope = workspace_scope(workspace, field)
     if action == "left":
-        remove_session(session_id, data_dir=data_dir)
+        remove_session(session_id, data_dir=data_dir, user_id=user_id)
         return
+    if scope == "dashboard":
+        page = str(field or "").removeprefix("dashboard:")[:48]
+        field, case_id, draft, action = "dashboard:" + page, "", "", "idle"
+    elif str(field).startswith("dashboard:"):
+        raise ValueError("Invalid board activity context.")
     if len(str(case_id)) > 100 or len(str(field)) > 60:
         raise ValueError("Invalid collaboration context.")
     clean_draft = str(draft or "").strip()[:240]
@@ -55,30 +69,36 @@ def heartbeat(session_id, user_id, user_name, action="idle", case_id="", field="
             "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET "
             "user_id=excluded.user_id,user_name=excluded.user_name,action=excluded.action,"
             "case_id=excluded.case_id,field=excluded.field,draft=excluded.draft,"
-            "updated_at=excluded.updated_at,expires_at=excluded.expires_at",
+            "updated_at=excluded.updated_at,expires_at=excluded.expires_at "
+            "WHERE workspace_presence.user_id=excluded.user_id",
             (session_id, user_id, str(user_name)[:70], action, str(case_id), str(field), clean_draft, now, now + 50)
         )
 
 
-def remove_session(session_id, data_dir=None):
+def remove_session(session_id, data_dir=None, *, user_id=None):
     """Remove an ephemeral session immediately when a realtime socket closes."""
     if not isinstance(session_id, str) or not _UUID.fullmatch(session_id):
         return
     with db.write_tx(data_dir) as conn:
         _ensure_table(conn, data_dir)
-        conn.execute("DELETE FROM workspace_presence WHERE session_id=?", (session_id,))
+        if user_id is None:
+            conn.execute("DELETE FROM workspace_presence WHERE session_id=?", (session_id,))
+        else:
+            conn.execute("DELETE FROM workspace_presence WHERE session_id=? AND user_id=?", (session_id, user_id))
 
 
-def snapshot(current_user, data_dir=None, *, include_activity: bool = True):
+def snapshot(current_user, data_dir=None, *, include_activity: bool = True, workspace="live_board"):
+    scope = workspace_scope(workspace)
     now = time.time()
     with db.read_conn(data_dir) as conn:
         try:
             rows = conn.execute(
                 "SELECT user_id,user_name,action,case_id,field,draft,updated_at FROM workspace_presence "
-                "WHERE expires_at >= ? ORDER BY updated_at DESC LIMIT 200", (now,)
+                "WHERE expires_at >= ? AND (field LIKE ?) = ? ORDER BY updated_at DESC",
+                (now, "dashboard:%", int(scope == "dashboard"))
             ).fetchall()
         except Exception:
-            return {"online": 0, "editing": 0, "peers": [], "members": []}
+            return {"workspace": scope, "online": 0, "editing": 0, "peers": [], "members": []}
     unique = {}
     for row in rows:
         uid = int(row["user_id"])
@@ -111,6 +131,7 @@ def snapshot(current_user, data_dir=None, *, include_activity: bool = True):
     peers = [p for p in members if int(p["user_id"]) != int(current_user)]
     editing = sum(1 for p in members if p.get("action") == "editing") if include_activity else 0
     return {
+        "workspace": scope,
         "online": len(members),
         "editing": editing,
         "peers": peers,
