@@ -1971,6 +1971,13 @@ def workspace_attachment_write(
             existing = next((x for x in items if x.get("id") == remove_id), None)
             if existing and actor["role"] not in ("developer", "super_admin") and str(existing.get("uploaded_by_id")) != str(actor["id"]):
                 raise PermissionError("You can remove only your own attachments.")
+        # Idempotent completion of a previously authorized direct upload.
+        if not remove_id and isinstance(attachment, dict) and attachment.get("id"):
+            duplicate = next((x for x in items if x.get("id") == attachment["id"]), None)
+            if duplicate:
+                if str(duplicate.get("uploaded_by_id")) != str(actor.get("id")) or duplicate.get("blob_id") != attachment.get("blob_id"):
+                    raise PermissionError("Attachment ID already in use.")
+                return dict(duplicate)
         if not remove_id and (case.get("status") not in ("open", "assigned", "reported") or case.get("closed_at")):
             raise ValueError("Cannot upload to a closed case.")
         removed = None
