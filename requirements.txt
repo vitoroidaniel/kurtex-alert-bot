@@ -16,3 +16,5 @@ flask-sock==0.7.0
 gunicorn>=22,<24
 
 pypdfium2>=4.30,<6
+
+boto3>=1.35,<2
