@@ -36,18 +36,26 @@ def register_learning_routes(app,learning,chats,user_key,is_trainer,load_cases,i
     @app.route('/api/ai/chats/<chat_id>/feedback',methods=['POST'])
     @serialized
     def chat_feedback(chat_id):
+        if not session.get('user'):return jsonify(error='unauthorized'),401
         chat=next((c for c in chats.read(user_key()) if c.get('id')==chat_id),None)
         if not chat:return jsonify(error='Chat not found'),404
         data=request.get_json(silent=True) or {}
+        rating=str(data.get('rating') or '').strip().lower()
+        if rating and rating not in ('up','down'):return jsonify(error='Invalid rating'),400
         reason=str(data.get('reason') or data.get('correction') or '').strip()
         category=str(data.get('category') or 'other').strip().lower()[:40]
         allowed={'incorrect','unclear','unsafe','outdated','missing_context','other'}
         if category not in allowed:category='other'
+        if rating and not reason:reason='Agent marked this answer helpful.' if rating=='up' else 'Agent marked this answer unhelpful.'
         if not 5<=len(reason)<=12000:return jsonify(error='Describe why this answer should be reviewed in 5-12000 characters.'),400
         messages=chat.get('messages',[]);wanted=str(data.get('message_id',''))
         found=next(((i,m) for i,m in enumerate(messages) if m.get('role')=='assistant' and str(m.get('id') or i)==wanted),None)
         if not found:return jsonify(error='Answer not found. Reopen the conversation and try again.'),404
         index,message=found;question=messages[index-1].get('content','') if index else ''
         evidence='Agent question:\n'+question+'\n\nAI answer (unverified):\n'+message.get('content','')+'\n\nReport category: '+category.replace('_',' ')+'\nAgent reason (awaiting developer review):\n'+reason
-        ident=learning.capture('feedback:'+user_key()+':'+chat_id+':'+wanted,'agent_report',chat.get('title','AI answer report'),evidence)
+        if rating:
+            evidence += '\n\nAgent rating: '+rating+' (not verified technical evidence)'
+            ident=learning.capture('rating:'+user_key()+':'+chat_id+':'+wanted,'agent_report',('Helpful: ' if rating=='up' else 'Unhelpful: ')+chat.get('title','AI answer'),evidence)
+        else:
+            ident=learning.capture('feedback:'+user_key()+':'+chat_id+':'+wanted,'agent_report',chat.get('title','AI answer report'),evidence)
         return jsonify(ok=True,id=ident,status='pending'),201
