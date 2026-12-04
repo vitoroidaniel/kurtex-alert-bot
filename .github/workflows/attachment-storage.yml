@@ -1,0 +1,23 @@
+name: Attachment storage regression
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'backend/storage/attachment_bucket.py'
+      - 'backend/storage/case_store.py'
+      - 'api/routes/workspace_board.py'
+      - 'api/server.py'
+      - 'tests/test_attachment_bucket.py'
+      - '.github/workflows/attachment-storage.yml'
+  workflow_dispatch:
+jobs:
+  storage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'Pillow>=11,<13' 'boto3>=1.35,<2'
+      - run: python -m py_compile backend/storage/attachment_bucket.py backend/storage/case_store.py api/routes/workspace_board.py api/server.py
+      - run: python -m unittest discover -s tests -p test_attachment_bucket.py -v
