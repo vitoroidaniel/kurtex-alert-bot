@@ -229,6 +229,34 @@ class GlobalHistoryTests(unittest.TestCase):
         self.assertNotIn("Deleted Record (Legacy)", names)
         self.assertTrue(any(e.get("case_id") == "DEL-LEGACY-1" for e in body["events"]))
 
+    def test_presence_isolated_by_workspace_and_session(self):
+        import uuid
+        uid = self.agent_a["id"]
+        uid_b = self.agent_b["id"]
+        sid = [str(uuid.uuid4()) for _ in range(4)]
+        board_presence.heartbeat(sid[0], uid, "Alex", "idle", "", "dashboard:overview", self.data_dir, workspace="dashboard")
+        board_presence.heartbeat(sid[1], uid, "Alex", "editing", "CASE-1", "issue_text", self.data_dir, draft="draft", workspace="live_board")
+        board_presence.heartbeat(sid[2], uid, "Alex", "idle", "", "dashboard:cases", self.data_dir, workspace="dashboard")
+        board_presence.heartbeat(sid[3], uid_b, "Victor", "idle", "", "dashboard:trends", self.data_dir)
+        self._auth(self.manager)
+        dashboard = self.client.get("/api/workspace/presence?workspace=dashboard").get_json()
+        board = self.client.get("/api/workspace/presence?workspace=live_board").get_json()
+        self.assertEqual(dashboard["workspace"], "dashboard")
+        self.assertEqual(dashboard["online"], 2)
+        self.assertEqual(board["online"], 1)
+        self.assertEqual(board["peers"][0]["action"], "editing")
+        self.assertTrue(all(not p["draft"] and not p["case_id"] for p in dashboard["peers"]))
+        board_presence.heartbeat(sid[0], uid, "Alex", "left", data_dir=self.data_dir, workspace="dashboard")
+        self.assertEqual(board_presence.snapshot(self.manager["id"], self.data_dir, workspace="dashboard")["online"], 2)
+        board_presence.heartbeat(sid[1], uid, "Alex", "left", data_dir=self.data_dir, workspace="live_board")
+        self.assertEqual(board_presence.snapshot(self.manager["id"], self.data_dir)["online"], 0)
+        self.assertEqual(self.client.get("/api/workspace/presence?workspace=invalid").status_code, 400)
+        res = self.client.get("/api/workspace/stream?presence=passive&max_seconds=1.0")
+        self.assertIn('"online": 0', res.get_data(as_text=True))
+        with db.write_tx(self.data_dir) as conn:
+            conn.execute("UPDATE workspace_presence SET expires_at=0")
+        self.assertEqual(board_presence.snapshot(self.manager["id"], self.data_dir, workspace="dashboard")["online"], 0)
+
     def test_realtime_sse_stream_and_presence_cleanup(self):
         import uuid
         sid = str(uuid.uuid4())
