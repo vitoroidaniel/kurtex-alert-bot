@@ -48,3 +48,33 @@ class ExpenseTests(unittest.TestCase):
         self.assertEqual({r["id"]:r["category"] for r in result["rows"]},{"a":"Custom brake service","b":"Electrical","c":"No issue category"})
         self.assertEqual(result["category_coverage"],{"categorized":2,"missing":1})
         self.assertEqual(sum(v["cents"] for v in result["categories"]),result["total_cents"])
+
+    def test_filters_preserve_comparable_periods_and_breakdowns(self):
+        cases=[
+            {"id":"current-truck","amount":"112","date":"2026-12-02","vehicle_type":"truck","unit_number":"T1","issue_category":"Brakes","shop_info":"Shop A","workspace_attachments":[{"id":"i","category":"proof","proof_type":"invoice"}]},
+            {"id":"prior-truck","amount":"100","date":"2026-11-30","vehicle_type":"truck","unit_number":"T1","issue_category":"Brakes","shop_info":"Shop A","workspace_attachments":[{"id":"j","category":"proof","proof_type":"invoice"}]},
+            {"id":"current-reefer","amount":"900","date":"2026-12-02","vehicle_type":"reefer","unit_number":"R1","issue_category":"Cooling","shop_info":"Shop B"},
+            {"id":"current-no-invoice","amount":"300","date":"2026-12-01","vehicle_type":"truck","unit_number":"T2","issue_category":"Brakes","shop_info":"Shop A"},
+        ]
+        filters={"type":"Truck","category":"Brakes","shop":"Shop A","search":"T1","invoice":"with","min_cents":10000,"max_cents":20000}
+        result=report(cases,lambda c:c["date"],"2026-12-01","2026-12-02",filters=filters)
+        self.assertEqual(result["total_cents"],11200)
+        self.assertEqual(result["previous"]["total_cents"],10000)
+        self.assertEqual(result["priced"],1)
+        self.assertEqual(result["filters"],filters)
+        self.assertEqual(result["filter_options"]["type"],["Reefer","Truck"])
+        self.assertEqual(sum(v["cents"] for v in result["types"]),11200)
+        self.assertEqual(sum(v["cents"] for v in result["categories"]),11200)
+        self.assertEqual(sum(v["cents"] for v in result["trend"]),11200)
+        self.assertEqual(result["signals"]["peak_day"]["cents"],11200)
+
+    def test_filter_no_invoice_and_empty_result(self):
+        cases=[{"id":"a","amount":"100","date":"2026-12-01","vehicle_type":"truck","unit_number":"T1"}]
+        result=report(cases,lambda c:c["date"],"2026-12-01","2026-12-01",filters={"invoice":"without"})
+        self.assertEqual(result["priced"],1)
+        empty=report(cases,lambda c:c["date"],"2026-12-01","2026-12-01",filters={"invoice":"with"})
+        self.assertEqual(empty["total_cents"],0)
+        self.assertEqual(empty["priced"],0)
+        self.assertEqual(empty["rows"],[])
+        self.assertEqual(empty["previous"]["total_cents"],0)
+        self.assertEqual(empty["filter_options"]["type"],["Truck"])
