@@ -119,15 +119,15 @@ def mirror_best_effort(case_id,path,mime="application/octet-stream"):
 
 def signed_read(case_id,filename,mime,download_name,*,thumbnail=False,inline=True):
     if not enabled():return None
-    object_key=key(case_id,filename)+(".thumb.webp" if thumbnail else "")
     try:
+        object_key=key(case_id,filename)+(".thumb.webp" if thumbnail else "")
         s3=client()
         s3.head_object(Bucket=bucket(),Key=object_key)
         from urllib.parse import quote
         disposition=("inline" if inline else "attachment")+"; filename*=UTF-8''"+quote(download_name,safe="")
         return s3.generate_presigned_url("get_object",Params={"Bucket":bucket(),"Key":object_key,
             "ResponseContentType":"image/webp" if thumbnail else mime,
-            "ResponseContentDisposition":disposition},ExpiresIn=180)
+            "ResponseContentDisposition":disposition},ExpiresIn=180 if thumbnail else 900)
     except Exception:
         return None
 
@@ -178,6 +178,52 @@ def migrate(root, *, dry_run=True):
                 log.exception("Migration failed for %s/%s",folder.name,path.name)
     return counts
 
+
+def direct_enabled():
+    return enabled() and os.getenv("KURTEX_S3_DIRECT_UPLOAD","0")=="1"
+
+def signed_upload(upload_id,size):
+    if not direct_enabled():raise RuntimeError("Direct upload disabled")
+    if not re.fullmatch(r"[a-f0-9]{32}",upload_id):raise ValueError("Invalid upload ID")
+    return client().generate_presigned_url("put_object",Params={"Bucket":bucket(),
+        "Key":"workspace/staging/"+upload_id,"ContentLength":size},ExpiresIn=600)
+
+def fetch_staged(upload_id,size,sha,path):
+    """Verify the untrusted staging object before making it visible to SQLite.
+    A presigned PUT is replayable until expiry, so never serve staging objects."""
+    if not re.fullmatch(r"[a-f0-9]{32}",upload_id):raise ValueError("Invalid upload ID")
+    object_key="workspace/staging/"+upload_id
+    s3=client()
+    head=s3.head_object(Bucket=bucket(),Key=object_key)
+    if head["ContentLength"]!=size:raise ValueError("Uploaded size mismatch")
+    result=s3.get_object(Bucket=bucket(),Key=object_key)
+    body=result["Body"]
+    path=Path(path)
+    import tempfile
+    fd,tmp=tempfile.mkstemp(prefix=".upload-",dir=path.parent)
+    try:
+        n=0
+        h=hashlib.sha256()
+        with os.fdopen(fd,"wb") as f:
+            for chunk in body.iter_chunks(256*1024):
+                n+=len(chunk)
+                if n>size:raise ValueError("Uploaded size mismatch")
+                h.update(chunk)
+                f.write(chunk)
+        if n!=size or h.hexdigest()!=sha:raise ValueError("Uploaded checksum mismatch")
+        os.replace(tmp,path)
+    finally:
+        body.close()
+        Path(tmp).unlink(missing_ok=True)
+
+def configure_cors(origins):
+    origins=[origin.strip() for origin in origins.split(",") if origin.strip()]
+    if not origins or any(not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?",o) for o in origins):
+        raise ValueError("Use explicit HTTPS frontend origins")
+    client().put_bucket_cors(Bucket=bucket(),CORSConfiguration={"CORSRules":[{
+        "AllowedOrigins":origins,"AllowedMethods":["PUT","GET","HEAD"],
+        "AllowedHeaders":["Content-Type","Range"],"ExposeHeaders":["ETag","Content-Length","Content-Range"],"MaxAgeSeconds":600}]})
+
 if __name__=="__main__":
     import argparse
     import json
@@ -189,3 +235,4 @@ if __name__=="__main__":
     result=migrate(args.root,dry_run=not args.apply)
     print(json.dumps(result))
     raise SystemExit(1 if result["failed"] else 0)
+
