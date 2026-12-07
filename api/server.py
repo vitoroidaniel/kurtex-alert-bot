@@ -7060,6 +7060,9 @@ def api_smart_lists_bulk(list_id):
         return jsonify(error=str(exc)),400
     return (jsonify(ok=True,count=len(ids),ids=ids),201) if ids is not None else (jsonify(error="List not found"),404)
 
+from api.routes.fleet_sheets import register as register_fleet_sheets
+register_fleet_sheets(app, _smart_lists_actor)
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     run_api_server()
