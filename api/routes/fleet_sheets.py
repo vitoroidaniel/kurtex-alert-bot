@@ -26,7 +26,7 @@ def register(app, actor):
             if request.method=="GET":
                 offset=max(0,request.args.get("offset",0,type=int))
                 limit=max(1,min(200,request.args.get("limit",100,type=int)))
-                return jsonify(**store.detail(sid,offset,limit,request.args.get('q',''),request.args.get('sort',''),request.args.get('direction','asc')))
+                return jsonify(**store.detail(sid,offset,limit,request.args.get('q',''),request.args.get('sort',''),request.args.get('direction','asc'),request.args.get('filter_col','')))
             body=request.get_json(silent=True)
             if not isinstance(body,dict): return jsonify(error="Invalid request"),400
             return jsonify(store.mutate(sid,body,user["id"],user["manager"]))

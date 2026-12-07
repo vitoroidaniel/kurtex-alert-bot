@@ -10,6 +10,8 @@ class FleetSheetsTest(unittest.TestCase):
         self.env=patch.dict(os.environ,{"DATA_DIR":self.tmp.name})
         self.env.start()
         self.sid=s.create("Recall","1")
+        for i,(name,kind) in enumerate([("Unit","text"),("Driver","text"),("ETA","date"),("A","checkbox"),("B","checkbox")]):
+            self.op({"op":"column","revision":i+1,"name":name,"type":kind})
         self.meta=s.detail(self.sid,0,20)["sheet"]
         self.cols=self.meta["columns"]
     def tearDown(self):
@@ -29,7 +31,7 @@ class FleetSheetsTest(unittest.TestCase):
         self.assertEqual(s.detail(self.sid,0,10,"R130")["total"],1)
     def test_rules_comments_and_files(self):
         a,b=[c["id"] for c in self.cols if c["type"]=="checkbox"]
-        self.op({"op":"settings","revision":1,"settings":{"views":[],"rules":[{"source":a,"target":b}]}})
+        self.op({"op":"settings","revision":6,"settings":{"views":[],"rules":[{"source":a,"target":b}]}})
         self.op({"op":"row","values":{a:True}})
         r=s.detail(self.sid,0,10)["rows"][0]
         self.assertTrue(r["values"][b])
@@ -40,16 +42,16 @@ class FleetSheetsTest(unittest.TestCase):
         self.assertEqual(s.get_file(self.sid,r["id"],d["files"][0]["id"]),("test.txt",b"hello"))
     def test_manager_and_validation(self):
         with self.assertRaises(PermissionError):
-            self.op({"op":"archive","revision":1},False)
+            self.op({"op":"archive","revision":6},False)
         with self.assertRaises(ValueError):
             self.op({"op":"row","values":{self.cols[3]["id"]:"true"}})
         self.assertEqual(s.detail(self.sid,0,10)["total"],50)
     def test_calculated_columns(self):
-        self.op({"op":"column","revision":1,"name":"A","type":"number"})
-        self.op({"op":"column","revision":2,"name":"B","type":"number"})
+        self.op({"op":"column","revision":6,"name":"A","type":"number"})
+        self.op({"op":"column","revision":7,"name":"B","type":"number"})
         cols=s.detail(self.sid,0,10)["sheet"]["columns"]
         a,b=cols[-2]["id"],cols[-1]["id"]
-        self.op({"op":"column","revision":3,"name":"Total","type":"formula","formula":{"op":"sum","a":a,"b":b}})
+        self.op({"op":"column","revision":8,"name":"Total","type":"formula","formula":{"op":"sum","a":a,"b":b}})
         self.op({"op":"row","values":{a:2,b:3}})
         d=s.detail(self.sid,0,10)
         self.assertEqual(d["rows"][0]["values"][d["sheet"]["columns"][-1]["id"]],5)
@@ -65,3 +67,20 @@ class FleetSheetsTest(unittest.TestCase):
         self.assertTrue(s.detail(self.sid,0,100)["rows"][0]["styles"][c]["bold"])
         self.op({"op":"add_rows","count":50})
         self.assertEqual(s.detail(self.sid,0,100)["total"],100)
+    def test_custom_columns(self):
+        sid=s.create("Blank","1")
+        d=s.detail(sid,0,100)
+        self.assertEqual(d["sheet"]["columns"],[])
+        self.assertEqual(d["total"],50)
+        self.op({"op":"column","revision":6,"name":"First","type":"text","before":self.cols[0]["id"]})
+        d=s.detail(self.sid,0,100)
+        c=d["sheet"]["columns"][0]; r=d["rows"][0]
+        self.op({"op":"column_properties","revision":7,"column":c["id"],"name":"Renamed","description":"Description","locked":True})
+        with self.assertRaises(PermissionError):
+            self.op({"op":"cell","row":r["id"],"column":c["id"],"revision":r["revision"],"value":"locked"},False)
+        self.op({"op":"cell","row":r["id"],"column":c["id"],"revision":r["revision"],"value":"hello"})
+        self.assertEqual(s.detail(self.sid,0,100,"hello","","asc",c["id"])["total"],1)
+        self.op({"op":"delete_column","revision":8,"column":c["id"]})
+        d=s.detail(self.sid,0,100)
+        self.assertNotIn(c["id"],d["rows"][0]["stored_values"])
+        self.assertEqual(len(d["sheet"]["columns"]),5)

@@ -38,6 +38,18 @@ def init():
                     count=db.execute("SELECT COUNT(*) FROM fleet_sheet_rows WHERE sheet_id=?",(sid,)).fetchone()[0]
                     if count<50: append_blank_rows(db,sid,50-count)
                 db.execute("INSERT INTO meta(key,value) VALUES(?,?)",("fleet_sheets_seed_50_v1","1"))
+            if not db.execute("SELECT 1 FROM meta WHERE key='fleet_sheets_remove_empty_defaults_v1'").fetchone():
+                for r in db.execute("SELECT id,columns_json FROM fleet_sheets WHERE archived=0").fetchall():
+                    cols=json.loads(r["columns_json"])
+                    expected=[("Trailer No","text"),("Driver","text"),("ETA","date"),("Arrived","checkbox"),("Done","checkbox")]
+                    if [(c.get("name"),c.get("type")) for c in cols]!=expected or any(set(c)!={"id","name","type"} for c in cols): continue
+                    sid=r["id"]
+                    if db.execute("SELECT 1 FROM fleet_sheet_rows WHERE sheet_id=? AND values_json!='{}' LIMIT 1",(sid,)).fetchone(): continue
+                    if db.execute("SELECT 1 FROM fleet_sheet_cell_styles st JOIN fleet_sheet_rows rr ON rr.id=st.row_id WHERE rr.sheet_id=? LIMIT 1",(sid,)).fetchone(): continue
+                    if db.execute("SELECT 1 FROM fleet_sheet_settings WHERE sheet_id=?",(sid,)).fetchone(): continue
+                    db.execute("UPDATE fleet_sheets SET columns_json='[]',revision=revision+1 WHERE id=?",(sid,))
+                    db.execute("INSERT INTO fleet_sheet_audit(sheet_id,actor,action) VALUES(?,?,'remove_empty_defaults')",(sid,"system"))
+                db.execute("INSERT INTO meta(key,value) VALUES('fleet_sheets_remove_empty_defaults_v1','1')")
         _ready.add(path)
 
 def append_blank_rows(db,sid,count):
@@ -46,8 +58,7 @@ def append_blank_rows(db,sid,count):
     db.executemany("INSERT INTO fleet_sheet_rows(id,sheet_id,position,values_json) VALUES(?,?,?,?)",[(uuid.uuid4().hex,sid,pos+i,"{}") for i in range(count)])
 
 def columns():
-    return [{"id": uuid.uuid4().hex, "name": n, "type": t} for n,t in [
-        ("Trailer No","text"),("Driver","text"),("ETA","date"),("Arrived","checkbox"),("Done","checkbox")]]
+    return []
 
 def clean_name(value):
     if not isinstance(value,str) or not value.strip() or len(value.strip()) > 100:
@@ -104,7 +115,7 @@ def display_values(cols,values):
         if c["type"]=="formula": values[c["id"]]=formula_value(c,values)
     return values
 
-def detail(sid,offset,limit,q="",sort="",direction="asc"):
+def detail(sid,offset,limit,q="",sort="",direction="asc",filter_col=""):
     init()
     with read_conn() as db:
         db.execute("BEGIN")
@@ -113,8 +124,13 @@ def detail(sid,offset,limit,q="",sort="",direction="asc"):
         where="sheet_id=?"
         args=[sid]
         if q:
-            where+=" AND EXISTS (SELECT 1 FROM json_each(values_json) WHERE instr(lower(CAST(value AS TEXT)),lower(?))>0)"
-            args.append(q[:200])
+            if filter_col:
+                if not any(c["id"]==filter_col and c["type"]!="formula" for c in cols): raise ValueError("Invalid filter column")
+                where+=" AND instr(lower(CAST(json_extract(values_json,'$.' || ?) AS TEXT)),lower(?))>0"
+                args.extend([filter_col,q[:200]])
+            else:
+                where+=" AND EXISTS (SELECT 1 FROM json_each(values_json) WHERE instr(lower(CAST(value AS TEXT)),lower(?))>0)"
+                args.append(q[:200])
         order="position,id"
         col=next((c for c in cols if c["id"]==sort),None)
         if col and col["type"]!="formula":
@@ -173,6 +189,14 @@ def clean_style(style):
             out[k]=style[k]
     return out
 
+def column_dependencies(cols,cfg,cid):
+    return any(c.get("type")=="formula" and cid in (c["formula"]["a"],c["formula"]["b"]) for c in cols) or any(cid in (r["source"],r["target"]) for r in cfg.get("rules",[]))
+
+def protect_locked(cols,before,after,manager):
+    if manager: return
+    for c in cols:
+        if c.get("locked") and before.get(c["id"])!=after.get(c["id"]): raise PermissionError("Column is locked")
+
 def mutate(sid,body,actor,manager):
     init()
     op=body.get("op")
@@ -180,7 +204,7 @@ def mutate(sid,body,actor,manager):
     if op in ("cell","restore","delete_row","style","insert_row") and not isinstance(body.get("row"),str): raise ValueError("Invalid row ID")
     with write_tx() as db:
         s=sheet(db,sid)
-        if op in ("rename","column","archive","format","settings","reorder_column","resize_column"):
+        if op in ("rename","column","archive","format","settings","reorder_column","resize_column","column_properties","delete_column"):
             if not manager: raise PermissionError("Manager access required")
             if type(body.get("revision")) is not int or body.get("revision")!=s["revision"]: raise Conflict()
             if op=="rename":
@@ -203,6 +227,45 @@ def mutate(sid,body,actor,manager):
                     rules.append({"source":r["source"],"target":r["target"]})
                 db.execute("INSERT INTO fleet_sheet_settings(sheet_id,data_json) VALUES(?,?) ON CONFLICT(sheet_id) DO UPDATE SET data_json=excluded.data_json",(sid,json.dumps({"views":views,"rules":rules})))
                 db.execute("UPDATE fleet_sheets SET revision=revision+1 WHERE id=?",(sid,))
+            elif op in ("column_properties","delete_column"):
+                cols=json.loads(s["columns_json"])
+                cid=body.get("column")
+                c=next((c for c in cols if c["id"]==cid),None)
+                if not c: raise ValueError("Unknown column")
+                cfg=settings(db,sid)
+                if op=="delete_column":
+                    if column_dependencies(cols,cfg,cid): raise ValueError("Remove dependent formulas or automation rules first")
+                    cols=[x for x in cols if x["id"]!=cid]
+                    db.execute("UPDATE fleet_sheet_rows SET values_json=json_remove(values_json,'$.' || ?),revision=revision+1 WHERE sheet_id=? AND EXISTS (SELECT 1 FROM json_each(values_json) WHERE key=?)",(cid,sid,cid))
+                    db.execute("DELETE FROM fleet_sheet_cell_styles WHERE column_id=? AND row_id IN (SELECT id FROM fleet_sheet_rows WHERE sheet_id=?)",(cid,sid))
+                    for v in cfg.get("views",[]):
+                        if v.get("sort")==cid: v["sort"]=""
+                        if v.get("filter_col")==cid: v["filter_col"]=""; v["q"]=""
+                    db.execute("INSERT INTO fleet_sheet_settings(sheet_id,data_json) VALUES(?,?) ON CONFLICT(sheet_id) DO UPDATE SET data_json=excluded.data_json",(sid,json.dumps(cfg)))
+                else:
+                    if "name" in body: c["name"]=clean_name(body["name"])
+                    if "description" in body:
+                        desc=body["description"]
+                        if not isinstance(desc,str) or len(desc)>1000: raise ValueError("Description limit is 1000 characters")
+                        c["description"]=desc.strip()
+                    if "locked" in body:
+                        if type(body["locked"]) is not bool: raise ValueError("Invalid lock")
+                        c["locked"]=body["locked"]
+                    if "type" in body and body["type"]!=c["type"]:
+                        kind=body["type"]
+                        if kind not in ("text","number","date","checkbox","select","case") or c["type"]=="formula" or column_dependencies(cols,cfg,cid): raise ValueError("Cannot change this column type")
+                        if db.execute("SELECT 1 FROM fleet_sheet_rows WHERE sheet_id=? AND json_extract(values_json,'$.' || ?) IS NOT NULL LIMIT 1",(sid,cid)).fetchone(): raise ValueError("Clear existing values before changing column type")
+                        c["type"]=kind
+                        c.pop("options",None)
+                    if "options" in body and c["type"]=="select":
+                        opts=body["options"]
+                        if not isinstance(opts,list) or not 1<=len(opts)<=50: raise ValueError("1–50 options required")
+                        opts=list(dict.fromkeys(clean_name(v) for v in opts))
+                        for row in db.execute("SELECT DISTINCT json_extract(values_json,'$.' || ?) AS v FROM fleet_sheet_rows WHERE sheet_id=?",(cid,sid)):
+                            if row["v"] is not None and row["v"] not in opts: raise ValueError("An existing value uses a removed option")
+                        c["options"]=opts
+                    if c["type"]=="select" and not c.get("options"): raise ValueError("Dropdown requires options")
+                db.execute("UPDATE fleet_sheets SET columns_json=?,revision=revision+1 WHERE id=?",(json.dumps(cols),sid))
             elif op=="resize_column":
                 cols=json.loads(s["columns_json"])
                 c=next((c for c in cols if c["id"]==body.get("column")),None)
@@ -250,12 +313,12 @@ def mutate(sid,body,actor,manager):
                     opts=body.get("options")
                     if not isinstance(opts,list) or not 1<=len(opts)<=50: raise ValueError("1–50 options required")
                     col["options"]=list(dict.fromkeys(clean_name(v) for v in opts))
-                anchor=body.get("after")
+                anchor=body.get("before") or body.get("after")
                 if anchor is None: cols.append(col)
                 else:
                     index=next((i for i,c in enumerate(cols) if c["id"]==anchor),None)
                     if index is None: raise ValueError("Unknown column")
-                    cols.insert(index+1,col)
+                    cols.insert(index if body.get("before") else index+1,col)
                 db.execute("UPDATE fleet_sheets SET columns_json=?,revision=revision+1 WHERE id=?",(json.dumps(cols),sid))
         elif op=="add_rows":
             n=body.get("count",50)
@@ -274,7 +337,9 @@ def mutate(sid,body,actor,manager):
             if not r: raise Missing()
             if type(body.get("revision")) is not int or r["revision"]!=body["revision"]: raise Conflict()
             col=body.get("column")
-            if not any(c["id"]==col for c in json.loads(s["columns_json"])): raise ValueError("Unknown column")
+            target=next((c for c in json.loads(s["columns_json"]) if c["id"]==col),None)
+            if not target: raise ValueError("Unknown column")
+            if target.get("locked") and not manager: raise PermissionError("Column is locked")
             st=clean_style(body.get("style"))
             if st:
                 db.execute("INSERT INTO fleet_sheet_cell_styles(row_id,column_id,style_json) VALUES(?,?,?) ON CONFLICT(row_id,column_id) DO UPDATE SET style_json=excluded.style_json",(r["id"],col,json.dumps(st)))
@@ -290,19 +355,22 @@ def mutate(sid,body,actor,manager):
                 if rid not in grouped:
                     r=db.execute("SELECT * FROM fleet_sheet_rows WHERE sheet_id=? AND id=?",(sid,rid)).fetchone()
                     if not r: raise Missing()
-                    grouped[rid]=(r["revision"],json.loads(r["values_json"]))
-                rev,vals=grouped[rid]
+                    original=json.loads(r["values_json"]); grouped[rid]=(r["revision"],dict(original),original)
+                rev,vals,_=grouped[rid]
                 if type(e.get("revision")) is not int or rev!=e["revision"]: raise Conflict()
                 vals[e["column"]]=validate(lookup[e["column"]],e.get("value"))
             cfg=settings(db,sid)
-            for rid,(_,vals) in grouped.items():
-                db.execute("UPDATE fleet_sheet_rows SET values_json=?,revision=revision+1 WHERE id=?",(json.dumps(rules_apply(cfg,vals),allow_nan=False),rid))
+            for rid,(_,vals,original) in grouped.items():
+                vals=rules_apply(cfg,vals)
+                protect_locked(cols,original,vals,manager)
+                db.execute("UPDATE fleet_sheet_rows SET values_json=?,revision=revision+1 WHERE id=?",(json.dumps(vals,allow_nan=False),rid))
         elif op in ("row","import"):
             cols=json.loads(s["columns_json"])
             incoming=body.get("rows") if op=="import" else [body.get("values",{})]
             if not isinstance(incoming,list) or not 1<=len(incoming)<=2000: raise ValueError("Import 1–2000 rows at a time")
             config=settings(db,sid)
             values=[rules_apply(config,validated_values(cols,v)) for v in incoming]
+            for v in values: protect_locked(cols,{},v,manager)
             if op=="import" or (op=="row" and body.get("values")):
                 blanks=db.execute("SELECT id FROM fleet_sheet_rows r WHERE sheet_id=? AND values_json='{}' AND revision=1 AND NOT EXISTS (SELECT 1 FROM fleet_sheet_comments WHERE row_id=r.id) AND NOT EXISTS (SELECT 1 FROM fleet_sheet_files WHERE row_id=r.id) ORDER BY position,id LIMIT ?",(sid,len(values))).fetchall()
                 for r,v in zip(blanks,values):
@@ -329,6 +397,7 @@ def mutate(sid,body,actor,manager):
                     if not col: raise ValueError("Unknown column")
                     values[col["id"]]=validate(col,body.get("value"))
                     values=rules_apply(settings(db,sid),values)
+                protect_locked(cols,before,values,manager)
                 db.execute("UPDATE fleet_sheet_rows SET values_json=?,revision=revision+1 WHERE id=?",(json.dumps(values,allow_nan=False),r["id"]))
         else: raise ValueError("Unknown operation")
         audit(db,sid,actor,op)
