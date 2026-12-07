@@ -21,6 +21,7 @@ SCHEMA = (
         category TEXT NOT NULL DEFAULT 'other',
         equipment_type TEXT NOT NULL DEFAULT '',
         related_context TEXT NOT NULL DEFAULT '',
+        estimated_price TEXT NOT NULL DEFAULT '',
         location TEXT NOT NULL DEFAULT '',
         oem_numbers_json TEXT NOT NULL DEFAULT '[]',
         compatibility TEXT NOT NULL DEFAULT '',
@@ -61,6 +62,8 @@ def init() -> None:
                 db.execute("ALTER TABLE parts_manual_items ADD COLUMN equipment_type TEXT NOT NULL DEFAULT ''")
             if "related_context" not in cols:
                 db.execute("ALTER TABLE parts_manual_items ADD COLUMN related_context TEXT NOT NULL DEFAULT ''")
+            if "estimated_price" not in cols:
+                db.execute("ALTER TABLE parts_manual_items ADD COLUMN estimated_price TEXT NOT NULL DEFAULT ''")
         _INIT_PATHS.add(path)
 
 
@@ -212,6 +215,7 @@ def clean_payload(body: dict) -> dict:
         "category": cat,
         "equipment_type": eq_type,
         "related_context": _clean_multiline(body.get("related_context"), 500),
+        "estimated_price": _clean_text(body.get("estimated_price"), 60),
         "location": _clean_text(body.get("location"), 140),
         "oem_numbers": _clean_str_list(body.get("oem_numbers"), max_items=30, max_len=64),
         "compatibility": _clean_text(body.get("compatibility"), 400),
@@ -243,6 +247,7 @@ def _row_to_dict(row) -> dict:
         "category": row["category"],
         "equipment_type": row["equipment_type"] if "equipment_type" in row.keys() else "",
         "related_context": row["related_context"] if "related_context" in row.keys() else "",
+        "estimated_price": row["estimated_price"] if "estimated_price" in row.keys() else "",
         "location": row["location"],
         "oem_numbers": _jload(row["oem_numbers_json"], []),
         "compatibility": row["compatibility"],
@@ -377,16 +382,16 @@ def create_part(body: dict, actor_id: str = "", actor_name: str = "") -> dict:
         db.execute(
             """INSERT INTO parts_manual_items (
                 id, part_number, part_number_norm, name, manufacturer, category,
-                equipment_type, related_context, location,
+                equipment_type, related_context, estimated_price, location,
                 oem_numbers_json, compatibility, summary, how_it_works,
                 symptoms_json, checks_json, recommended_action,
                 specs_json, photos_json, sources_json, keywords,
                 created_by, created_by_name
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 pid, data["part_number"], data["part_number_norm"], data["name"],
                 data["manufacturer"], data["category"],
-                data["equipment_type"], data["related_context"], data["location"],
+                data["equipment_type"], data["related_context"], data["estimated_price"], data["location"],
                 json.dumps(data["oem_numbers"]), data["compatibility"],
                 data["summary"], data["how_it_works"],
                 json.dumps(data["symptoms"]), json.dumps(data["checks"]),
@@ -409,7 +414,7 @@ def update_part(part_id: str, body: dict) -> dict | None:
         db.execute(
             """UPDATE parts_manual_items SET
                 part_number=?, part_number_norm=?, name=?, manufacturer=?, category=?,
-                equipment_type=?, related_context=?, location=?,
+                equipment_type=?, related_context=?, estimated_price=?, location=?,
                 oem_numbers_json=?, compatibility=?, summary=?, how_it_works=?,
                 symptoms_json=?, checks_json=?, recommended_action=?,
                 specs_json=?, photos_json=?, sources_json=?, keywords=?,
@@ -418,7 +423,7 @@ def update_part(part_id: str, body: dict) -> dict | None:
             (
                 data["part_number"], data["part_number_norm"], data["name"],
                 data["manufacturer"], data["category"],
-                data["equipment_type"], data["related_context"], data["location"],
+                data["equipment_type"], data["related_context"], data["estimated_price"], data["location"],
                 json.dumps(data["oem_numbers"]), data["compatibility"],
                 data["summary"], data["how_it_works"],
                 json.dumps(data["symptoms"]), json.dumps(data["checks"]),

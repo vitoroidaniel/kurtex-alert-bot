@@ -168,6 +168,7 @@ class PartsManualTests(unittest.TestCase):
           "mpn": "A4721530928",
           "sku": "DDE-A4721530928",
           "description": "OEM oil pressure sensor for Detroit DD13, DD15, and DD16 heavy duty diesel engines.",
+          "offers": {"@type": "Offer", "priceCurrency": "USD", "price": "148.99"},
           "image": ["https://cdn.finditparts.com/sensor-main.jpg", "https://cdn.finditparts.com/sensor-pin.jpg"],
           "additionalProperty": [{"name": "Thread Size", "value": "M18 x 1.5"}, {"name": "Connector", "value": "3-Pin"}]
         }</script></head><body><h1>Detroit Oil Pressure Sensor</h1><p>Fits Freightliner Cascadia DD15.</p></body></html>"""
@@ -207,17 +208,19 @@ class PartsManualTests(unittest.TestCase):
             draft = body["draft"]
             self.assertEqual(draft["equipment_type"], "truck")
             self.assertIn("Unit 1204", draft["related_context"])
+            self.assertEqual(draft["estimated_price"], "$148.99")
             self.assertIn("DDE-A4721530928", draft["oem_numbers"])
             self.assertGreaterEqual(len(draft["photos"]), 2)
             self.assertEqual(draft["sources"][0]["origin"], "user")
             self.assertEqual(draft["sources"][0]["url"], "https://www.finditparts.com/products/a4721530928")
 
-            # Save and verify search matches by related_context (unit number)
+            # Save and verify search matches by related_context (unit number) and persists estimated_price
             saved = self.client.post("/api/parts-manual", json=draft)
             self.assertEqual(saved.status_code, 201)
             found = self.client.get("/api/parts-manual?q=1204").get_json()["items"]
             self.assertEqual(len(found), 1)
             self.assertEqual(found[0]["part_number"], "A4721530928")
+            self.assertEqual(found[0]["estimated_price"], "$148.99")
 
 
 if __name__ == "__main__":

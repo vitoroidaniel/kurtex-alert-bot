@@ -271,6 +271,8 @@ def search_part_web(
                 "snippet": str(item.get("snippet") or "")[:900],
                 "source": host[:80],
                 "attributes": item.get("attributes") or {},
+                "price": item.get("price"),
+                "priceRange": item.get("priceRange"),
                 "_trusted": trusted,
             })
 
@@ -321,6 +323,63 @@ def _guess_category(text: str, fallback: str = "other") -> str:
     if any(w in low for w in ("turbo", "thermostat", "radiator", "water pump", "coolant", "belt", "tensioner", "injector", "fuel filter", "oil filter", "egr", "engine", "fan clutch", "cummins", "dd15", "dd13")):
         return "engine"
     return fallback if fallback in CATEGORIES else "other"
+
+
+def _parse_price_float(raw) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return val if 1.0 <= val <= 25000.0 else None
+    txt = str(raw).replace(",", "")
+    m = re.search(r"\b(\d{1,5}(?:\.\d{1,2})?)\b", txt)
+    if not m:
+        return None
+    try:
+        val = float(m.group(1))
+        return val if 1.0 <= val <= 25000.0 else None
+    except Exception:
+        return None
+
+
+def _extract_prices_from_text(text: str) -> list[float]:
+    if not text:
+        return []
+    out: list[float] = []
+    for m in re.finditer(r"(?:US\s*)?\$\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d{1,5}(?:\.\d{1,2})?)", text):
+        prefix = text[max(0, m.start() - 32):m.start()].lower()
+        if any(skip in prefix for skip in ("shipping over", "orders over", "free shipping", "save ", "off ", "coupon", "core charge", "core deposit")):
+            continue
+        val = _parse_price_float(m.group(1))
+        if val is not None:
+            out.append(val)
+            if len(out) >= 6:
+                break
+    return out
+
+
+def _fmt_usd(val: float) -> str:
+    if abs(val - round(val)) < 0.005:
+        return f"${int(round(val)):,}"
+    return f"${val:,.2f}"
+
+
+def _summarize_prices(prices: list[float]) -> str:
+    clean = sorted({round(p, 2) for p in prices if isinstance(p, (int, float)) and 1.0 <= p <= 25000.0})
+    if not clean:
+        return ""
+    if len(clean) == 1:
+        return _fmt_usd(clean[0])
+    # Trim extreme outliers when 4+ data points are present
+    if len(clean) >= 4:
+        med = clean[len(clean) // 2]
+        filtered = [p for p in clean if 0.25 * med <= p <= 3.5 * med]
+        if filtered:
+            clean = filtered
+    lo, hi = clean[0], clean[-1]
+    if lo == hi or (hi - lo) / max(lo, 1.0) <= 0.04:
+        return _fmt_usd(lo)
+    return f"{_fmt_usd(lo)} – {_fmt_usd(hi)}"
 
 
 def _heuristic_fallback(part_number: str, name: str, manufacturer: str, category: str, notes: str, web_results: list[dict]) -> dict:
@@ -445,7 +504,10 @@ class _PartPageParser(HTMLParser):
         elif t == "meta":
             key = (amap.get("property") or amap.get("name") or "").lower()
             content = amap.get("content", "")
-            if key in ("description", "og:title", "og:description", "og:image", "og:site_name", "twitter:image", "twitter:title") and content:
+            if key in (
+                "description", "og:title", "og:description", "og:image", "og:site_name",
+                "twitter:image", "twitter:title", "product:price:amount", "og:price:amount",
+            ) and content:
                 self.meta.setdefault(key, content[:600])
         elif t == "img" and self._skip_depth == 0 and len(self.images) < 20:
             raw_src = amap.get("data-zoom-image") or amap.get("data-large-src") or amap.get("data-src") or amap.get("src") or ""
@@ -486,8 +548,25 @@ class _PartPageParser(HTMLParser):
 
 
 def _extract_product_ld(blobs: list[str], base_url: str) -> dict:
-    """Pull structured Product details (name, brand, mpn/sku, specs, images) from JSON-LD."""
-    out: dict = {"images": [], "specs": {}, "oem_numbers": []}
+    """Pull structured Product details (name, brand, mpn/sku, specs, prices, images) from JSON-LD."""
+    out: dict = {"images": [], "specs": {}, "oem_numbers": [], "prices": []}
+
+    def _collect_offers(offers):
+        if isinstance(offers, list):
+            for o in offers:
+                _collect_offers(o)
+            return
+        if not isinstance(offers, dict):
+            return
+        curr = str(offers.get("priceCurrency") or "USD").upper()
+        if curr and curr not in ("USD", "$", "US$"):
+            return
+        for k in ("price", "lowPrice", "highPrice"):
+            val = _parse_price_float(offers.get(k))
+            if val is not None and val not in out["prices"]:
+                out["prices"].append(val)
+        if "offers" in offers:
+            _collect_offers(offers["offers"])
 
     def walk(node):
         if isinstance(node, list):
@@ -532,6 +611,8 @@ def _extract_product_ld(blobs: list[str], base_url: str) -> dict:
             for prop in (node.get("additionalProperty") or []):
                 if isinstance(prop, dict) and prop.get("name") and prop.get("value") is not None:
                     out["specs"][str(prop["name"]).strip()[:60]] = str(prop["value"]).strip()[:140]
+            if node.get("offers"):
+                _collect_offers(node.get("offers"))
 
     for blob in blobs[:6]:
         try:
@@ -657,6 +738,17 @@ def parse_reference_url(url: str, timeout: float = 5.0) -> dict | None:
     if ld.get("mpn"):
         attrs.setdefault("MPN", ld["mpn"])
 
+    prices: list[float] = list(ld.get("prices") or [])
+    for mk in ("product:price:amount", "og:price:amount"):
+        pv = _parse_price_float(parser.meta.get(mk))
+        if pv is not None and pv not in prices:
+            prices.append(pv)
+    if not prices:
+        prices = _extract_prices_from_text(body_text)[:3]
+    est_price = _summarize_prices(prices)
+    if est_price:
+        attrs.setdefault("Price", est_price)
+
     return {
         "url": url,
         "source": (parser.meta.get("og:site_name") or host)[:80],
@@ -666,6 +758,7 @@ def parse_reference_url(url: str, timeout: float = 5.0) -> dict | None:
         "attributes": attrs,
         "photos": photos[:6],
         "oem_numbers": ld.get("oem_numbers") or [],
+        "prices": prices,
         "origin": "user",
     }
 
@@ -767,6 +860,7 @@ def enrich_part_with_ai(
             '  "category": "one of: air, brakes, engine, electrical, aftertreatment, reefer, trailer, other",\n'
             '  "equipment_type": "one of: truck, trailer, reefer, all",\n'
             '  "related_context": "concise summary of the truck/trailer/unit/issue this part was used for (preserve user context if given)",\n'
+            '  "estimated_price": "USD estimated price or range found in links or web search results (e.g. \'$148.99\' or \'$130 – $175\'), or empty string \'\' if not found",\n'
             '  "location": "where this part mounts on the truck/trailer/reefer",\n'
             '  "oem_numbers": ["cross-reference / alternate / superseded part numbers found in the links or web results"],\n'
             '  "compatibility": "vehicles, engines, axles, or trailers this part fits",\n'
@@ -816,6 +910,20 @@ def enrich_part_with_ai(
         draft["equipment_type"] = eq_type
     if rel_ctx and not draft.get("related_context"):
         draft["related_context"] = rel_ctx
+    # Extract grounded USD estimated price from user links and/or web search results if AI didn't supply one
+    found_prices: list[float] = []
+    for page in parsed_user_pages:
+        found_prices.extend(page.get("prices") or [])
+    for r in web_results:
+        for pk in ("price", "priceRange"):
+            if r.get(pk) is not None:
+                found_prices.extend(_extract_prices_from_text(f"${r[pk]}") if isinstance(r[pk], (int, float)) else _extract_prices_from_text(str(r[pk])))
+        for k, v in (r.get("attributes") or {}).items():
+            if "price" in str(k).lower():
+                found_prices.extend(_extract_prices_from_text(str(v)))
+        found_prices.extend(_extract_prices_from_text(r.get("snippet") or ""))
+    if not str(draft.get("estimated_price") or "").strip() and found_prices:
+        draft["estimated_price"] = _summarize_prices(found_prices)
     # Merge OEM numbers found via JSON-LD on user links
     merged_oems = list(draft.get("oem_numbers") or [])
     for page in parsed_user_pages:
