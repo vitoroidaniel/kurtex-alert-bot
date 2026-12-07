@@ -18,12 +18,26 @@ SCHEMA = (
     "CREATE INDEX IF NOT EXISTS idx_fleet_sheet_comments ON fleet_sheet_comments(sheet_id,row_id,created_at)",
     "CREATE TABLE IF NOT EXISTS fleet_sheet_files (id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL, row_id TEXT NOT NULL REFERENCES fleet_sheet_rows(id) ON DELETE CASCADE, actor TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
     "CREATE INDEX IF NOT EXISTS idx_fleet_sheet_files ON fleet_sheet_files(sheet_id,row_id)",
+    "CREATE TABLE IF NOT EXISTS fleet_sheet_sheet_files (id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL REFERENCES fleet_sheets(id), actor TEXT NOT NULL, actor_name TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL, kind TEXT NOT NULL DEFAULT 'attachment', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+    "CREATE INDEX IF NOT EXISTS idx_fleet_sheet_sheet_files ON fleet_sheet_sheet_files(sheet_id,created_at DESC)",
     "CREATE TABLE IF NOT EXISTS fleet_sheet_presence (sheet_id TEXT NOT NULL REFERENCES fleet_sheets(id), actor TEXT NOT NULL, name TEXT NOT NULL, seen INTEGER NOT NULL, PRIMARY KEY(sheet_id,actor))",
     "CREATE INDEX IF NOT EXISTS idx_fleet_sheet_presence_seen ON fleet_sheet_presence(seen)",
     "CREATE TABLE IF NOT EXISTS fleet_sheet_summary_fields (sheet_id TEXT PRIMARY KEY REFERENCES fleet_sheets(id), fields_json TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS fleet_sheet_notes (id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL REFERENCES fleet_sheets(id), actor TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
     "CREATE TABLE IF NOT EXISTS fleet_sheet_cell_styles (row_id TEXT NOT NULL REFERENCES fleet_sheet_rows(id) ON DELETE CASCADE, column_id TEXT NOT NULL, style_json TEXT NOT NULL, PRIMARY KEY(row_id,column_id))"
 )
+ALLOWED_COLORS=("default","red","green","blue","amber","purple","teal","orange","slate","rose","indigo","gray")
+ALLOWED_FONTS=("Inter","Arial","Georgia","Verdana","Trebuchet MS","monospace")
+COLUMN_TYPES=("text","number","date","checkbox","select","multiselect","formula","case","duration","symbols","link")
+MUTABLE_COLUMN_TYPES=("text","number","date","checkbox","select","multiselect","case","duration","symbols","link")
+SYMBOL_SETS={
+    "dots":("🟢","🟡","🔴","⚪"),
+    "flags":("🚩","🟢","🟡","🔵"),
+    "stars":("★","★★","★★★","★★★★","★★★★★"),
+    "arrows":("⬆️","↗️","➡️","↘️","⬇️"),
+    "priority":("High","Medium","Low","None"),
+}
+SHEET_FILE_LIMIT=50*1024*1024
 class Conflict(Exception): pass
 class Missing(Exception): pass
 
@@ -38,6 +52,9 @@ def init():
             for sql in SCHEMA: db.execute(sql)
             if not any(row[1]=='kind' for row in db.execute('PRAGMA table_info(fleet_sheet_files)')):
                 db.execute("ALTER TABLE fleet_sheet_files ADD COLUMN kind TEXT NOT NULL DEFAULT 'attachment'")
+            for tbl in ("fleet_sheet_comments","fleet_sheet_notes","fleet_sheet_files","fleet_sheet_audit"):
+                if not any(row[1]=='actor_name' for row in db.execute(f'PRAGMA table_info({tbl})')):
+                    db.execute(f"ALTER TABLE {tbl} ADD COLUMN actor_name TEXT NOT NULL DEFAULT ''")
             if not db.execute("SELECT 1 FROM meta WHERE key=?",("fleet_sheets_seed_50_v1",)).fetchone():
                 for r in db.execute("SELECT id FROM fleet_sheets WHERE archived=0").fetchall():
                     sid=r["id"]
@@ -79,8 +96,8 @@ def sheet(db, sid):
 def meta(s):
     return {"id":s["id"],"name":s["name"],"columns":json.loads(s["columns_json"]),"revision":s["revision"],"created_by":s["created_by"]}
 
-def audit(db,sid,actor,action):
-    db.execute("INSERT INTO fleet_sheet_audit(sheet_id,actor,action) VALUES(?,?,?)",(sid,actor,action))
+def audit(db,sid,actor,action,actor_name=""):
+    db.execute("INSERT INTO fleet_sheet_audit(sheet_id,actor,actor_name,action) VALUES(?,?,?,?)",(sid,actor,str(actor_name or "")[:100],action))
 
 def list_sheets():
     init()
@@ -147,11 +164,28 @@ def detail(sid,offset,limit,q="",sort="",direction="asc",filter_col=""):
         total=db.execute("SELECT COUNT(*) FROM fleet_sheet_rows WHERE "+where,args).fetchone()[0]
         cursor=db.execute("SELECT COALESCE(MAX(id),0) FROM fleet_sheet_audit WHERE sheet_id=?",(sid,)).fetchone()[0]
         styles={}
+        comment_counts={}
+        file_counts={}
         if rows:
             ids=[r["id"] for r in rows]
-            for st in db.execute("SELECT row_id,column_id,style_json FROM fleet_sheet_cell_styles WHERE row_id IN ("+",".join("?" for _ in ids)+")",ids):
+            placeholders=",".join("?" for _ in ids)
+            for st in db.execute("SELECT row_id,column_id,style_json FROM fleet_sheet_cell_styles WHERE row_id IN ("+placeholders+")",ids):
                 styles.setdefault(st["row_id"],{})[st["column_id"]]=json.loads(st["style_json"])
-        return {"sheet":meta(s),"rows":[{"id":r["id"],"revision":r["revision"],"values":display_values(cols,json.loads(r["values_json"])),"stored_values":json.loads(r["values_json"]),"styles":styles.get(r["id"],{})} for r in rows],"total":total,"cursor":cursor,"settings":settings(db,sid)}
+            for cc in db.execute("SELECT row_id,COUNT(*) AS cnt FROM fleet_sheet_comments WHERE row_id IN ("+placeholders+") GROUP BY row_id",ids):
+                comment_counts[cc["row_id"]]=cc["cnt"]
+            for fc in db.execute("SELECT row_id,COUNT(*) AS cnt FROM fleet_sheet_files WHERE row_id IN ("+placeholders+") GROUP BY row_id",ids):
+                file_counts[fc["row_id"]]=fc["cnt"]
+        return {"sheet":meta(s),"rows":[{"id":r["id"],"revision":r["revision"],"values":display_values(cols,json.loads(r["values_json"])),"stored_values":json.loads(r["values_json"]),"styles":styles.get(r["id"],{}),"comment_count":comment_counts.get(r["id"],0),"file_count":file_counts.get(r["id"],0)} for r in rows],"total":total,"cursor":cursor,"settings":settings(db,sid)}
+
+def clean_option_colors(raw,opts):
+    if raw is None: return {}
+    if not isinstance(raw,dict): raise ValueError("Invalid option colors")
+    out={}
+    opt_set=set(opts)
+    for k,v in raw.items():
+        if k in opt_set and v in ALLOWED_COLORS and v!="default":
+            out[k]=v
+    return out
 
 def validate(col,v):
     t=col["type"]
@@ -160,7 +194,23 @@ def validate(col,v):
     if t=="checkbox" and not isinstance(v,bool): raise ValueError("Expected checkbox")
     if t=="number" and (type(v) not in (int,float) or not math.isfinite(v) or abs(v)>1e100): raise ValueError("Expected finite number")
     if t=="duration" and (type(v) is not int or not 0<=v<=52560000): raise ValueError("Duration must be a nonnegative whole number of minutes")
-    if t=="symbols" and (not isinstance(v,str) or v not in ("🟢","🟡","🔴","⚪")): raise ValueError("Invalid status symbol")
+    if t=="symbols":
+        allowed=SYMBOL_SETS.get(col.get("symbol_set","dots"),SYMBOL_SETS["dots"])
+        if not isinstance(v,str) or v not in allowed: raise ValueError("Invalid status symbol")
+    if t=="multiselect":
+        if not isinstance(v,list) or len(v)>50: raise ValueError("Expected list of options")
+        opts=col.get("options",[])
+        cleaned=[]
+        for item in v:
+            if not isinstance(item,str) or item not in opts: raise ValueError("Invalid option")
+            if item not in cleaned: cleaned.append(item)
+        return cleaned if cleaned else None
+    if t=="link":
+        if not isinstance(v,str) or len(v)>2000: raise ValueError("Invalid link")
+        low=v.strip().lower()
+        if any(ch in v for ch in ("\r","\n","\x00")) or low.startswith(("javascript:","data:","vbscript:")):
+            raise ValueError("Unsafe link")
+        return v.strip() or None
     if t in ("text","date","select","case") and (not isinstance(v,str) or len(v)>10000): raise ValueError("Invalid text")
     if t=="date": date.fromisoformat(v)
     if t=="case":
@@ -181,7 +231,7 @@ def rules_apply(config,values):
 
 def clean_style(style):
     if not isinstance(style,dict): raise ValueError("Invalid cell style")
-    allowed={"color":("default","red","green","blue","amber"),"fill":("default","red","green","blue","amber"),"align":("left","center","right"),"font":("Inter","Arial","Georgia","monospace"),"number_format":("default","currency","percent")}
+    allowed={"color":ALLOWED_COLORS,"fill":ALLOWED_COLORS,"align":("left","center","right"),"valign":("top","middle","bottom"),"font":ALLOWED_FONTS,"number_format":("default","currency","percent","number")}
     out={}
     for k,choices in allowed.items():
         if k in style:
@@ -191,10 +241,30 @@ def clean_style(style):
         if k in style:
             if type(style[k]) is not bool: raise ValueError("Invalid "+k)
             out[k]=style[k]
-    for k,lo,hi in (("size",10,20),("decimals",0,4)):
+    for k,lo,hi in (("size",10,24),("decimals",0,4)):
         if k in style:
             if type(style[k]) is not int or not lo<=style[k]<=hi: raise ValueError("Invalid "+k)
             out[k]=style[k]
+    return out
+
+def clean_column_format(fmt):
+    if not isinstance(fmt,dict): raise ValueError("Invalid format")
+    color=fmt.get("color","default")
+    fill=fmt.get("fill","default")
+    align=fmt.get("align","left")
+    valign=fmt.get("valign","middle")
+    number_format=fmt.get("number_format","default")
+    if color not in ALLOWED_COLORS or fill not in ALLOWED_COLORS or align not in ("left","center","right") or valign not in ("top","middle","bottom") or number_format not in ("default","currency","percent","number"):
+        raise ValueError("Invalid format")
+    out={"color":color,"align":align,"bold":fmt.get("bold") is True,"highlight":fmt.get("highlight") is True}
+    if fill!="default": out["fill"]=fill
+    if valign!="middle": out["valign"]=valign
+    if fmt.get("italic") is True: out["italic"]=True
+    if fmt.get("wrap") is True: out["wrap"]=True
+    if number_format!="default": out["number_format"]=number_format
+    if "decimals" in fmt and fmt["decimals"] is not None:
+        if type(fmt["decimals"]) is not int or not 0<=fmt["decimals"]<=4: raise ValueError("Invalid decimals")
+        out["decimals"]=fmt["decimals"]
     return out
 
 def column_dependencies(cols,cfg,cid):
@@ -205,7 +275,7 @@ def protect_locked(cols,before,after,manager):
     for c in cols:
         if c.get("locked") and before.get(c["id"])!=after.get(c["id"]): raise PermissionError("Column is locked")
 
-def mutate(sid,body,actor,manager):
+def mutate(sid,body,actor,manager,actor_name=""):
     init()
     op=body.get("op")
     if not isinstance(op,str): raise ValueError("Invalid operation")
@@ -261,22 +331,49 @@ def mutate(sid,body,actor,manager):
                     if "locked" in body:
                         if type(body["locked"]) is not bool: raise ValueError("Invalid lock")
                         c["locked"]=body["locked"]
+                    if "format" in body and body["format"] is not None:
+                        c["format"]=clean_column_format(body["format"])
                     if "type" in body and body["type"]!=c["type"]:
                         kind=body["type"]
-                        if kind not in ("text","number","date","checkbox","select","case","duration","symbols") or c["type"]=="formula" or column_dependencies(cols,cfg,cid): raise ValueError("Cannot change this column type")
+                        if kind not in MUTABLE_COLUMN_TYPES or c["type"]=="formula" or column_dependencies(cols,cfg,cid): raise ValueError("Cannot change this column type")
                         fields=db.execute("SELECT fields_json FROM fleet_sheet_summary_fields WHERE sheet_id=?",(sid,)).fetchone()
                         if fields and any(f.get("column")==cid for f in json.loads(fields[0])): raise ValueError("Remove dependent summary fields first")
                         if db.execute("SELECT 1 FROM fleet_sheet_rows WHERE sheet_id=? AND json_extract(values_json,'$.' || ?) IS NOT NULL LIMIT 1",(sid,cid)).fetchone(): raise ValueError("Clear existing values before changing column type")
                         c["type"]=kind
                         c.pop("options",None)
-                    if "options" in body and c["type"]=="select":
+                        c.pop("option_colors",None)
+                        c.pop("symbol_set",None)
+                    if "options" in body and c["type"] in ("select","multiselect"):
                         opts=body["options"]
                         if not isinstance(opts,list) or not 1<=len(opts)<=50: raise ValueError("1–50 options required")
                         opts=list(dict.fromkeys(clean_name(v) for v in opts))
                         for row in db.execute("SELECT DISTINCT json_extract(values_json,'$.' || ?) AS v FROM fleet_sheet_rows WHERE sheet_id=?",(cid,sid)):
-                            if row["v"] is not None and row["v"] not in opts: raise ValueError("An existing value uses a removed option")
+                            val_raw=row["v"]
+                            if val_raw is None: continue
+                            if c["type"]=="multiselect":
+                                try:
+                                    arr=json.loads(val_raw) if isinstance(val_raw,str) else val_raw
+                                except Exception:
+                                    arr=[]
+                                if isinstance(arr,list) and any(item not in opts for item in arr):
+                                    raise ValueError("An existing value uses a removed option")
+                            elif val_raw not in opts:
+                                raise ValueError("An existing value uses a removed option")
                         c["options"]=opts
-                    if c["type"]=="select" and not c.get("options"): raise ValueError("Dropdown requires options")
+                    if "option_colors" in body and c["type"] in ("select","multiselect"):
+                        oc=clean_option_colors(body["option_colors"],c.get("options",[]))
+                        if oc: c["option_colors"]=oc
+                        else: c.pop("option_colors",None)
+                    if "symbol_set" in body and c["type"]=="symbols":
+                        sset=body["symbol_set"] or "dots"
+                        if sset not in SYMBOL_SETS: raise ValueError("Invalid symbol set")
+                        if sset!=c.get("symbol_set","dots"):
+                            allowed=SYMBOL_SETS[sset]
+                            for row in db.execute("SELECT DISTINCT json_extract(values_json,'$.' || ?) AS v FROM fleet_sheet_rows WHERE sheet_id=?",(cid,sid)):
+                                if row["v"] is not None and row["v"] not in allowed:
+                                    raise ValueError("Clear existing symbols before switching symbol set")
+                            c["symbol_set"]=sset
+                    if c["type"] in ("select","multiselect") and not c.get("options"): raise ValueError("Dropdown requires options")
                 db.execute("UPDATE fleet_sheets SET columns_json=?,revision=revision+1 WHERE id=?",(json.dumps(cols),sid))
             elif op=="resize_column":
                 cols=json.loads(s["columns_json"])
@@ -299,21 +396,18 @@ def mutate(sid,body,actor,manager):
                 c=next((c for c in cols if c["id"]==body.get("column")),None)
                 if not c: raise ValueError("Unknown column")
                 c["name"]=clean_name(body.get("name",c["name"]))
-                fmt=body.get("format",{})
-                if not isinstance(fmt,dict): raise ValueError("Invalid format")
-                color=fmt.get("color","default")
-                align=fmt.get("align","left")
-                if color not in ("default","red","green","blue","amber") or align not in ("left","center","right"): raise ValueError("Invalid format")
-                c["format"]={"color":color,"align":align,"bold":fmt.get("bold") is True,"highlight":fmt.get("highlight") is True}
+                c["format"]=clean_column_format(body.get("format",{}))
                 db.execute("UPDATE fleet_sheets SET columns_json=?,revision=revision+1 WHERE id=?",(json.dumps(cols),sid))
             else:
                 cols=json.loads(s["columns_json"])
                 kind=body.get("type")
-                if kind not in ("text","number","date","checkbox","select","formula","case","duration","symbols") or len(cols)>=100: raise ValueError("Invalid column type or column limit reached")
+                if kind not in COLUMN_TYPES or len(cols)>=100: raise ValueError("Invalid column type or column limit reached")
                 col={"id":uuid.uuid4().hex,"name":clean_name(body.get("name")),"type":kind}
                 desc=body.get("description","")
                 if not isinstance(desc,str) or len(desc)>1000: raise ValueError("Description limit is 1000 characters")
                 if desc.strip(): col["description"]=desc.strip()
+                if body.get("locked") is True: col["locked"]=True
+                if body.get("format"): col["format"]=clean_column_format(body.get("format"))
                 if kind=="formula":
                     f=body.get("formula")
                     if not isinstance(f,dict) or f.get("op") not in ("add","subtract","multiply","divide","sum","count","if"): raise ValueError("Invalid formula")
@@ -324,10 +418,17 @@ def mutate(sid,body,actor,manager):
                     if f["op"] not in ("if","count") and (first["type"]!="number" or second["type"]!="number"): raise ValueError("Arithmetic requires number columns")
                     if first["type"]=="formula" or second["type"]=="formula": raise ValueError("Nested formulas are not supported")
                     col["formula"]={"op":f["op"],"a":first["id"],"b":second["id"]}
-                if kind=="select":
+                if kind in ("select","multiselect"):
                     opts=body.get("options")
                     if not isinstance(opts,list) or not 1<=len(opts)<=50: raise ValueError("1–50 options required")
                     col["options"]=list(dict.fromkeys(clean_name(v) for v in opts))
+                    if body.get("option_colors"):
+                        oc=clean_option_colors(body.get("option_colors"),col["options"])
+                        if oc: col["option_colors"]=oc
+                if kind=="symbols":
+                    sset=body.get("symbol_set") or "dots"
+                    if sset not in SYMBOL_SETS: raise ValueError("Invalid symbol set")
+                    if sset!="dots": col["symbol_set"]=sset
                 anchor=body.get("before") or body.get("after")
                 if anchor is None: cols.append(col)
                 else:
@@ -415,7 +516,7 @@ def mutate(sid,body,actor,manager):
                 protect_locked(cols,before,values,manager)
                 db.execute("UPDATE fleet_sheet_rows SET values_json=?,revision=revision+1 WHERE id=?",(json.dumps(values,allow_nan=False),r["id"]))
         else: raise ValueError("Unknown operation")
-        audit(db,sid,actor,op)
+        audit(db,sid,actor,op,actor_name)
         return {"ok":True,"revision":r["revision"]+1,"values":display_values(json.loads(s["columns_json"]),values),"stored_values":values,"before":before} if op in ("cell","restore") else {"ok":True}
 
 def events(sid,after=0):
@@ -423,40 +524,82 @@ def events(sid,after=0):
     with read_conn() as db:
         sheet(db,sid)
         cursor=db.execute("SELECT COALESCE(MAX(id),0) FROM fleet_sheet_audit WHERE sheet_id=?",(sid,)).fetchone()[0]
-        rows=db.execute("SELECT id,actor,action,created_at FROM fleet_sheet_audit WHERE sheet_id=? AND id>? ORDER BY id DESC LIMIT 100",(sid,after)).fetchall()
+        rows=db.execute("SELECT id,actor,actor_name,action,created_at FROM fleet_sheet_audit WHERE sheet_id=? AND id>? ORDER BY id DESC LIMIT 100",(sid,after)).fetchall()
         return {"cursor":cursor,"events":[dict(r) for r in rows]}
 
 def row_exists(db,sid,rid):
     sheet(db,sid)
     if not db.execute("SELECT 1 FROM fleet_sheet_rows WHERE sheet_id=? AND id=?",(sid,rid)).fetchone(): raise Missing()
 
+def _row_meta_map(db,sid,cols):
+    primary_id=cols[0]["id"] if cols else None
+    out={}
+    for idx,r in enumerate(db.execute("SELECT id,values_json FROM fleet_sheet_rows WHERE sheet_id=? ORDER BY position,id",(sid,)),1):
+        preview=""
+        if primary_id:
+            try:
+                v=json.loads(r["values_json"]).get(primary_id)
+                if isinstance(v,list): preview=", ".join(str(x) for x in v)
+                elif v is not None: preview=str(v)
+            except Exception:
+                preview=""
+        out[r["id"]]=(idx,preview[:80])
+    return out
+
+def _used_file_bytes(db,sid):
+    u1=db.execute("SELECT COALESCE(SUM(size),0) FROM fleet_sheet_files WHERE sheet_id=?",(sid,)).fetchone()[0]
+    u2=db.execute("SELECT COALESCE(SUM(size),0) FROM fleet_sheet_sheet_files WHERE sheet_id=?",(sid,)).fetchone()[0]
+    return u1+u2
+
 def row_details(sid,rid):
     init()
     with read_conn() as db:
         row_exists(db,sid,rid)
-        comments=db.execute("SELECT id,actor,message,created_at FROM fleet_sheet_comments WHERE sheet_id=? AND row_id=? ORDER BY created_at DESC LIMIT 200",(sid,rid)).fetchall()
-        files=db.execute("SELECT id,actor,name,size,created_at,kind FROM fleet_sheet_files WHERE sheet_id=? AND row_id=? ORDER BY created_at DESC",(sid,rid)).fetchall()
+        comments=db.execute("SELECT id,actor,actor_name,message,created_at FROM fleet_sheet_comments WHERE sheet_id=? AND row_id=? ORDER BY created_at DESC LIMIT 200",(sid,rid)).fetchall()
+        files=db.execute("SELECT id,actor,actor_name,name,size,created_at,kind FROM fleet_sheet_files WHERE sheet_id=? AND row_id=? ORDER BY created_at DESC",(sid,rid)).fetchall()
         return {"comments":[dict(r) for r in comments],"files":[dict(r) for r in files]}
 
-def add_comment(sid,rid,actor,message):
+def add_comment(sid,rid,actor,message,actor_name=""):
     if not isinstance(message,str) or not message.strip() or len(message)>4000: raise ValueError("Comment must contain 1–4000 characters")
     init()
     with write_tx() as db:
         row_exists(db,sid,rid)
-        db.execute("INSERT INTO fleet_sheet_comments(id,sheet_id,row_id,actor,message) VALUES(?,?,?,?,?)",(uuid.uuid4().hex,sid,rid,actor,message.strip()))
-        audit(db,sid,actor,"comment")
+        db.execute("INSERT INTO fleet_sheet_comments(id,sheet_id,row_id,actor,actor_name,message) VALUES(?,?,?,?,?,?)",(uuid.uuid4().hex,sid,rid,actor,str(actor_name or "")[:100],message.strip()))
+        audit(db,sid,actor,"comment",actor_name)
 
-def add_file(sid,rid,actor,name,data,kind="attachment"):
+def delete_comment(sid,cid,actor,manager,actor_name=""):
+    init()
+    with write_tx() as db:
+        sheet(db,sid)
+        r=db.execute("SELECT id,actor FROM fleet_sheet_comments WHERE sheet_id=? AND id=?",(sid,cid)).fetchone()
+        if not r: raise Missing()
+        if not manager and str(r["actor"])!=str(actor): raise PermissionError("Only the author or a manager can delete this comment")
+        db.execute("DELETE FROM fleet_sheet_comments WHERE id=?",(cid,))
+        audit(db,sid,actor,"delete_comment",actor_name)
+
+def add_file(sid,rid,actor,name,data,kind="attachment",actor_name=""):
     if kind not in ("attachment","invoice"): raise ValueError("Invalid file category")
     name=clean_name(name)
     if not data or len(data)>2*1024*1024: raise ValueError("File limit is 2 MiB")
     init()
     with write_tx() as db:
         row_exists(db,sid,rid)
-        used=db.execute("SELECT COALESCE(SUM(size),0) FROM fleet_sheet_files WHERE sheet_id=?",(sid,)).fetchone()[0]
-        if used+len(data)>50*1024*1024: raise ValueError("Sheet attachment limit is 50 MiB")
-        db.execute("INSERT INTO fleet_sheet_files(id,sheet_id,row_id,actor,name,size,data,kind) VALUES(?,?,?,?,?,?,?,?)",(uuid.uuid4().hex,sid,rid,actor,name,len(data),data,kind))
-        audit(db,sid,actor,kind)
+        if _used_file_bytes(db,sid)+len(data)>SHEET_FILE_LIMIT: raise ValueError("Sheet attachment limit is 50 MiB")
+        db.execute("INSERT INTO fleet_sheet_files(id,sheet_id,row_id,actor,actor_name,name,size,data,kind) VALUES(?,?,?,?,?,?,?,?,?)",(uuid.uuid4().hex,sid,rid,actor,str(actor_name or "")[:100],name,len(data),data,kind))
+        audit(db,sid,actor,kind,actor_name)
+
+def add_sheet_file(sid,actor,name,data,kind="attachment",actor_name=""):
+    if kind not in ("attachment","invoice"): raise ValueError("Invalid file category")
+    name=clean_name(name)
+    if not data or len(data)>2*1024*1024: raise ValueError("File limit is 2 MiB")
+    init()
+    with write_tx() as db:
+        sheet(db,sid)
+        if _used_file_bytes(db,sid)+len(data)>SHEET_FILE_LIMIT: raise ValueError("Sheet attachment limit is 50 MiB")
+        fid=uuid.uuid4().hex
+        db.execute("INSERT INTO fleet_sheet_sheet_files(id,sheet_id,actor,actor_name,name,size,data,kind) VALUES(?,?,?,?,?,?,?,?)",(fid,sid,actor,str(actor_name or "")[:100],name,len(data),data,kind))
+        audit(db,sid,actor,"sheet_"+kind,actor_name)
+        return fid
 
 def get_file(sid,rid,fid):
     init()
@@ -465,6 +608,66 @@ def get_file(sid,rid,fid):
         r=db.execute("SELECT name,data FROM fleet_sheet_files WHERE sheet_id=? AND row_id=? AND id=?",(sid,rid,fid)).fetchone()
         if not r: raise Missing()
         return r["name"],r["data"]
+
+def get_sheet_file(sid,fid):
+    init()
+    with read_conn() as db:
+        sheet(db,sid)
+        r=db.execute("SELECT name,data FROM fleet_sheet_sheet_files WHERE sheet_id=? AND id=?",(sid,fid)).fetchone()
+        if not r: raise Missing()
+        return r["name"],r["data"]
+
+def delete_file(sid,fid,actor,manager,rid=None,actor_name=""):
+    init()
+    with write_tx() as db:
+        sheet(db,sid)
+        if rid:
+            r=db.execute("SELECT id,actor FROM fleet_sheet_files WHERE sheet_id=? AND row_id=? AND id=?",(sid,rid,fid)).fetchone()
+            if not r: raise Missing()
+            if not manager and str(r["actor"])!=str(actor): raise PermissionError("Only the uploader or a manager can delete this file")
+            db.execute("DELETE FROM fleet_sheet_files WHERE id=?",(fid,))
+        else:
+            r=db.execute("SELECT id,actor FROM fleet_sheet_sheet_files WHERE sheet_id=? AND id=?",(sid,fid)).fetchone()
+            if not r: raise Missing()
+            if not manager and str(r["actor"])!=str(actor): raise PermissionError("Only the uploader or a manager can delete this file")
+            db.execute("DELETE FROM fleet_sheet_sheet_files WHERE id=?",(fid,))
+        audit(db,sid,actor,"delete_file",actor_name)
+
+def all_files(sid,kind=None):
+    init()
+    with read_conn() as db:
+        s=sheet(db,sid)
+        cols=json.loads(s["columns_json"])
+        row_map=_row_meta_map(db,sid,cols)
+        items=[]
+        q_row="SELECT id,row_id,actor,actor_name,name,size,kind,created_at FROM fleet_sheet_files WHERE sheet_id=?"
+        q_sheet="SELECT id,actor,actor_name,name,size,kind,created_at FROM fleet_sheet_sheet_files WHERE sheet_id=?"
+        args_row=[sid]; args_sheet=[sid]
+        if kind in ("attachment","invoice"):
+            q_row+=" AND kind=?"; args_row.append(kind)
+            q_sheet+=" AND kind=?"; args_sheet.append(kind)
+        for r in db.execute(q_row,args_row):
+            idx,preview=row_map.get(r["row_id"],(0,""))
+            items.append({"id":r["id"],"scope":"row","row_id":r["row_id"],"row_index":idx,"row_preview":preview,"actor":r["actor"],"actor_name":r["actor_name"],"name":r["name"],"size":r["size"],"kind":r["kind"] or "attachment","created_at":r["created_at"]})
+        for r in db.execute(q_sheet,args_sheet):
+            items.append({"id":r["id"],"scope":"sheet","row_id":None,"row_index":0,"row_preview":"","actor":r["actor"],"actor_name":r["actor_name"],"name":r["name"],"size":r["size"],"kind":r["kind"] or "attachment","created_at":r["created_at"]})
+        items.sort(key=lambda x:(x["created_at"],x["id"]),reverse=True)
+        return {"files":items,"used_bytes":_used_file_bytes(db,sid),"limit_bytes":SHEET_FILE_LIMIT}
+
+def all_conversations(sid):
+    init()
+    with read_conn() as db:
+        s=sheet(db,sid)
+        cols=json.loads(s["columns_json"])
+        row_map=_row_meta_map(db,sid,cols)
+        items=[]
+        for r in db.execute("SELECT id,row_id,actor,actor_name,message,created_at FROM fleet_sheet_comments WHERE sheet_id=? ORDER BY created_at DESC,id DESC LIMIT 250",(sid,)):
+            idx,preview=row_map.get(r["row_id"],(0,""))
+            items.append({"id":r["id"],"scope":"row","row_id":r["row_id"],"row_index":idx,"row_preview":preview,"actor":r["actor"],"actor_name":r["actor_name"],"message":r["message"],"created_at":r["created_at"]})
+        for r in db.execute("SELECT id,actor,actor_name,message,created_at FROM fleet_sheet_notes WHERE sheet_id=? ORDER BY created_at DESC,id DESC LIMIT 250",(sid,)):
+            items.append({"id":r["id"],"scope":"sheet","row_id":None,"row_index":0,"row_preview":"","actor":r["actor"],"actor_name":r["actor_name"],"message":r["message"],"created_at":r["created_at"]})
+        items.sort(key=lambda x:(x["created_at"],x["id"]),reverse=True)
+        return {"items":items[:300]}
 
 def summary(sid):
     init()
@@ -487,7 +690,13 @@ def export_rows(sid):
         cols=json.loads(s["columns_json"])
         rows=db.execute("SELECT values_json FROM fleet_sheet_rows WHERE sheet_id=? ORDER BY position,id LIMIT 20001",(sid,)).fetchall()
         if len(rows)>20000: raise ValueError("Export limit is 20,000 rows")
-        return cols,[display_values(cols,json.loads(r[0])) for r in rows]
+        out=[]
+        for r in rows:
+            vals=display_values(cols,json.loads(r[0]))
+            for k,v in list(vals.items()):
+                if isinstance(v,list): vals[k]=", ".join(str(x) for x in v)
+            out.append(vals)
+        return cols,out
 
 def sync_cursor(sid):
     init()
@@ -509,15 +718,25 @@ def sheet_notes(sid):
     init()
     with read_conn() as db:
         sheet(db,sid)
-        return [dict(r) for r in db.execute("SELECT id,actor,message,created_at FROM fleet_sheet_notes WHERE sheet_id=? ORDER BY created_at DESC,id DESC LIMIT 200",(sid,))]
+        return [dict(r) for r in db.execute("SELECT id,actor,actor_name,message,created_at FROM fleet_sheet_notes WHERE sheet_id=? ORDER BY created_at DESC,id DESC LIMIT 200",(sid,))]
 
-def add_sheet_note(sid,actor,message):
+def add_sheet_note(sid,actor,message,actor_name=""):
     if not isinstance(message,str) or not message.strip() or len(message)>4000: raise ValueError("Note must contain 1–4000 characters")
     init()
     with write_tx() as db:
         sheet(db,sid)
-        db.execute("INSERT INTO fleet_sheet_notes(id,sheet_id,actor,message) VALUES(?,?,?,?)",(uuid.uuid4().hex,sid,actor,message.strip()))
-        audit(db,sid,actor,"sheet_note")
+        db.execute("INSERT INTO fleet_sheet_notes(id,sheet_id,actor,actor_name,message) VALUES(?,?,?,?,?)",(uuid.uuid4().hex,sid,actor,str(actor_name or "")[:100],message.strip()))
+        audit(db,sid,actor,"sheet_note",actor_name)
+
+def delete_sheet_note(sid,nid,actor,manager,actor_name=""):
+    init()
+    with write_tx() as db:
+        sheet(db,sid)
+        r=db.execute("SELECT id,actor FROM fleet_sheet_notes WHERE sheet_id=? AND id=?",(sid,nid)).fetchone()
+        if not r: raise Missing()
+        if not manager and str(r["actor"])!=str(actor): raise PermissionError("Only the author or a manager can delete this note")
+        db.execute("DELETE FROM fleet_sheet_notes WHERE id=?",(nid,))
+        audit(db,sid,actor,"delete_sheet_note",actor_name)
 
 def save_summary_fields(sid,body,actor):
     init()

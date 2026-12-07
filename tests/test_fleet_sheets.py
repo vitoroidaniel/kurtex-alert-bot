@@ -122,3 +122,55 @@ class FleetSheetsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.op({"op":"delete_column","column":self.cols[3]["id"],"revision":7})
         self.assertGreater(s.sync_cursor(self.sid),0)
+
+    def test_new_column_elements_and_rich_styles(self):
+        self.op({"op":"column","revision":6,"name":"Tags","type":"multiselect","options":["Urgent","Warranty","Tow"],"option_colors":{"Urgent":"red","Warranty":"blue"}})
+        self.op({"op":"column","revision":7,"name":"Portal","type":"link"})
+        self.op({"op":"column","revision":8,"name":"Priority","type":"symbols","symbol_set":"priority"})
+        d=s.detail(self.sid,0,10)
+        tags,portal,prio=d["sheet"]["columns"][-3:]
+        self.assertEqual(tags["option_colors"],{"Urgent":"red","Warranty":"blue"})
+        self.assertEqual(prio["symbol_set"],"priority")
+        r=d["rows"][0]
+        self.op({"op":"cell","row":r["id"],"revision":r["revision"],"column":tags["id"],"value":["Urgent","Tow","Urgent"]})
+        r=s.detail(self.sid,0,10)["rows"][0]
+        self.assertEqual(r["values"][tags["id"]],["Urgent","Tow"])
+        self.op({"op":"cell","row":r["id"],"revision":r["revision"],"column":portal["id"],"value":"https://example.com/truck"})
+        r=s.detail(self.sid,0,10)["rows"][0]
+        self.assertEqual(r["values"][portal["id"]],"https://example.com/truck")
+        with self.assertRaises(ValueError):
+            self.op({"op":"cell","row":r["id"],"revision":r["revision"],"column":portal["id"],"value":"javascript:alert(1)"})
+        self.op({"op":"cell","row":r["id"],"revision":r["revision"],"column":prio["id"],"value":"High"})
+        r=s.detail(self.sid,0,10)["rows"][0]
+        self.assertEqual(r["values"][prio["id"]],"High")
+        self.op({"op":"style","row":r["id"],"revision":r["revision"],"column":tags["id"],"style":{"color":"purple","fill":"teal","font":"Verdana","size":22,"valign":"bottom","number_format":"number"}})
+        st=s.detail(self.sid,0,10)["rows"][0]["styles"][tags["id"]]
+        self.assertEqual(st["color"],"purple")
+        self.assertEqual(st["valign"],"bottom")
+
+    def test_unified_conversations_and_sheet_files(self):
+        r=s.detail(self.sid,0,10)["rows"][0]
+        self.op({"op":"cell","row":r["id"],"revision":r["revision"],"column":self.cols[0]["id"],"value":"R128"})
+        s.add_comment(self.sid,r["id"],"1","Row comment","Alice")
+        s.add_sheet_note(self.sid,"2","Sheet wide note","Bob")
+        conv=s.all_conversations(self.sid)["items"]
+        self.assertEqual(len(conv),2)
+        self.assertEqual({c["scope"] for c in conv},{"row","sheet"})
+        row_item=next(c for c in conv if c["scope"]=="row")
+        self.assertEqual(row_item["actor_name"],"Alice")
+        self.assertEqual(row_item["row_preview"],"R128")
+        s.add_file(self.sid,r["id"],"1","row.pdf",b"abc","attachment","Alice")
+        fid=s.add_sheet_file(self.sid,"2","sheet.pdf",b"xyz","attachment","Bob")
+        files=s.all_files(self.sid,"attachment")
+        self.assertEqual(len(files["files"]),2)
+        self.assertEqual(files["used_bytes"],6)
+        self.assertEqual(s.get_sheet_file(self.sid,fid),("sheet.pdf",b"xyz"))
+        detail_row=s.detail(self.sid,0,10)["rows"][0]
+        self.assertEqual(detail_row["comment_count"],1)
+        self.assertEqual(detail_row["file_count"],1)
+        with self.assertRaises(PermissionError):
+            s.delete_file(self.sid,fid,"1",False)
+        s.delete_file(self.sid,fid,"2",False)
+        self.assertEqual(len(s.all_files(self.sid,"attachment")["files"]),1)
+        s.delete_comment(self.sid,row_item["id"],"1",False)
+        self.assertEqual(s.detail(self.sid,0,10)["rows"][0]["comment_count"],0)

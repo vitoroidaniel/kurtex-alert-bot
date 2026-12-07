@@ -29,7 +29,7 @@ def register(app, actor):
                 return jsonify(**store.detail(sid,offset,limit,request.args.get('q',''),request.args.get('sort',''),request.args.get('direction','asc'),request.args.get('filter_col','')))
             body=request.get_json(silent=True)
             if not isinstance(body,dict): return jsonify(error="Invalid request"),400
-            return jsonify(store.mutate(sid,body,user["id"],user["manager"]))
+            return jsonify(store.mutate(sid,body,user["id"],user["manager"],user.get("name","")))
         except store.Missing: return jsonify(error="Sheet or row not found"),404
         except store.Conflict: return jsonify(error="Changed by another agent. Reload and retry."),409
         except PermissionError as e: return jsonify(error=str(e)),403
@@ -84,10 +84,65 @@ def register(app, actor):
             if request.method=="GET": return jsonify(notes=store.sheet_notes(sid))
             body=request.get_json(silent=True)
             if not isinstance(body,dict): return jsonify(error="Invalid request"),400
-            store.add_sheet_note(sid,user["id"],body.get("message"))
+            store.add_sheet_note(sid,user["id"],body.get("message"),user.get("name",""))
             return jsonify(ok=True),201
         except store.Missing: return jsonify(error="Sheet not found"),404
         except ValueError as e: return jsonify(error=str(e)),400
+
+    @bp.route("/api/fleet-sheets/<sid>/notes/<nid>",methods=["DELETE"])
+    def delete_note(sid,nid):
+        user,error=actor(write=True)
+        if error: return error
+        try:
+            store.delete_sheet_note(sid,nid,user["id"],user["manager"],user.get("name",""))
+            return jsonify(ok=True)
+        except store.Missing: return jsonify(error="Note not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
+
+    @bp.route("/api/fleet-sheets/<sid>/conversations",methods=["GET"])
+    def conversations(sid):
+        user,error=actor()
+        if error: return error
+        try: return jsonify(**store.all_conversations(sid))
+        except store.Missing: return jsonify(error="Sheet not found"),404
+
+    @bp.route("/api/fleet-sheets/<sid>/comments/<cid>",methods=["DELETE"])
+    def delete_comment_route(sid,cid):
+        user,error=actor(write=True)
+        if error: return error
+        try:
+            store.delete_comment(sid,cid,user["id"],user["manager"],user.get("name",""))
+            return jsonify(ok=True)
+        except store.Missing: return jsonify(error="Comment not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
+
+    @bp.route("/api/fleet-sheets/<sid>/files",methods=["GET","POST"])
+    def sheet_files(sid):
+        user,error=actor(write=request.method=="POST")
+        if error: return error
+        try:
+            if request.method=="GET":
+                kind=request.args.get("kind") or None
+                return jsonify(**store.all_files(sid,kind))
+            file=request.files.get("file")
+            if file is None: raise ValueError("Select a file")
+            fid=store.add_sheet_file(sid,user["id"],file.filename,file.stream.read(2*1024*1024+1),request.form.get("kind","attachment"),user.get("name",""))
+            return jsonify(ok=True,id=fid),201
+        except store.Missing: return jsonify(error="Sheet not found"),404
+        except ValueError as e: return jsonify(error=str(e)),400
+
+    @bp.route("/api/fleet-sheets/<sid>/files/<fid>",methods=["GET","DELETE"])
+    def sheet_file_item(sid,fid):
+        user,error=actor(write=request.method=="DELETE")
+        if error: return error
+        try:
+            if request.method=="DELETE":
+                store.delete_file(sid,fid,user["id"],user["manager"],None,user.get("name",""))
+                return jsonify(ok=True)
+            name,data=store.get_sheet_file(sid,fid)
+            return send_file(io.BytesIO(data),as_attachment=True,download_name=name,mimetype="application/octet-stream")
+        except store.Missing: return jsonify(error="File not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
 
     @bp.route("/api/fleet-sheets/<sid>/summary-fields",methods=["PUT"])
     def summary_fields(sid):
@@ -136,12 +191,13 @@ def register(app, actor):
                             elif v is False or v==0 or str(v).lower() in ("false","no"): v=False
                             else: raise ValueError("Invalid checkbox value")
                         elif t=="date" and isinstance(v,(date,datetime)): v=v.strftime("%Y-%m-%d")
-                        elif t in ("text","select","case","symbols"): v=str(v)
+                        elif t=="multiselect": v=[x.strip() for x in str(v).split(",") if x.strip()] or None
+                        elif t in ("text","select","case","symbols","link"): v=str(v)
                         elif t=="duration" and type(v) in (int,float) and int(v)==v: v=int(v)
                         values[c["id"]]=v
                     incoming.append(values)
                 if not incoming or len(incoming)>2000: raise ValueError("Import 1–2000 rows at a time")
-                return jsonify(store.mutate(sid,{"op":"import","rows":incoming},user["id"],user["manager"])),201
+                return jsonify(store.mutate(sid,{"op":"import","rows":incoming},user["id"],user["manager"],user.get("name",""))),201
             finally: wb.close()
         except store.Missing: return jsonify(error="Sheet not found"),404
         except (ValueError,TypeError,OverflowError,zipfile.BadZipFile,KeyError): return jsonify(error="Invalid workbook or row data. Check headers and field types."),400
@@ -154,21 +210,25 @@ def register(app, actor):
             if request.method=="GET": return jsonify(**store.row_details(sid,rid))
             if "file" in request.files:
                 file=request.files["file"]
-                store.add_file(sid,rid,user["id"],file.filename,file.stream.read(2*1024*1024+1),request.form.get("kind","attachment"))
+                store.add_file(sid,rid,user["id"],file.filename,file.stream.read(2*1024*1024+1),request.form.get("kind","attachment"),user.get("name",""))
             else:
                 body=request.get_json(silent=True)
                 if not isinstance(body,dict): return jsonify(error="Invalid request"),400
-                store.add_comment(sid,rid,user["id"],body.get("message"))
+                store.add_comment(sid,rid,user["id"],body.get("message"),user.get("name",""))
             return jsonify(ok=True),201
         except store.Missing: return jsonify(error="Row not found"),404
         except ValueError as e: return jsonify(error=str(e)),400
 
-    @bp.route("/api/fleet-sheets/<sid>/rows/<rid>/files/<fid>")
+    @bp.route("/api/fleet-sheets/<sid>/rows/<rid>/files/<fid>",methods=["GET","DELETE"])
     def download(sid,rid,fid):
-        user,error=actor()
+        user,error=actor(write=request.method=="DELETE")
         if error: return error
         try:
+            if request.method=="DELETE":
+                store.delete_file(sid,fid,user["id"],user["manager"],rid,user.get("name",""))
+                return jsonify(ok=True)
             name,data=store.get_file(sid,rid,fid)
             return send_file(io.BytesIO(data),as_attachment=True,download_name=name,mimetype="application/octet-stream")
         except store.Missing: return jsonify(error="File not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
     app.register_blueprint(bp)
