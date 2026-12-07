@@ -897,8 +897,8 @@ def enrich_part_with_ai(
             '  "location": "where this part mounts on the truck/trailer/reefer",\n'
             '  "oem_numbers": ["cross-reference / alternate / superseded part numbers found in the links or web results"],\n'
             '  "compatibility": "vehicles, engines, axles, or trailers this part fits",\n'
-            '  "summary": "2-3 sentence clean executive summary synthesizing what this part is, key specs, and why/where it is used",\n'
-            '  "how_it_works": "2-3 sentence technical explanation of how it operates",\n'
+            '  "summary": "Detailed 3-5 sentence overview covering what this part is, its exact construction/materials or specs, which heavy-duty truck/trailer/reefer systems use it, why it matters for fleet uptime/safety, and key fitment or ordering notes",\n'
+            '  "how_it_works": "Detailed 3-5 sentence technical explanation of how this component operates inside the vehicle system (mechanical/pneumatic/electrical flow, interaction with adjacent parts, normal operating behavior, and what happens mechanically when it wears or fails)",\n'
             '  "symptoms": ["4 to 6 specific real-world failure symptoms"],\n'
             '  "checks": ["4 to 5 practical step-by-step field/shop inspection checks"],\n'
             '  "recommended_action": "clear replacement/repair guidance and safety warning",\n'
@@ -924,7 +924,7 @@ def enrich_part_with_ai(
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
-                max_tokens=1500,
+                max_tokens=2000,
                 temperature=0.15,
             )
             parsed = _extract_json_object(raw_ai)
