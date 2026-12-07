@@ -1,0 +1,22 @@
+name: Fleet Sheets regression
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'backend/storage/fleet_sheets_store.py'
+      - 'backend/storage/db.py'
+      - 'api/routes/fleet_sheets.py'
+      - 'api/server.py'
+      - 'tests/test_fleet_sheets.py'
+      - '.github/workflows/fleet-sheets.yml'
+  workflow_dispatch:
+jobs:
+  sheets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m py_compile backend/storage/fleet_sheets_store.py api/routes/fleet_sheets.py api/server.py
+      - run: python -m unittest discover -s tests -p test_fleet_sheets.py -v
