@@ -99,3 +99,26 @@ class FleetSheetsTest(unittest.TestCase):
             self.op({"op":"cell","row":r["id"],"revision":r["revision"],"column":a["id"],"value":-1})
         with self.assertRaises(ValueError):
             self.op({"op":"cell","row":r["id"],"revision":r["revision"],"column":b["id"],"value":"bad"})
+
+    def test_presence_notes_invoices_and_summary(self):
+        self.assertEqual(s.heartbeat(self.sid,"1","Alice"),[{"actor":"1","name":"Alice"}])
+        self.assertEqual(len(s.heartbeat(self.sid,"2","Bob")),2)
+        other=s.create("Other","1")
+        self.assertEqual(len(s.heartbeat(other,"2","Bob")),1)
+        s.add_sheet_note(self.sid,"1","Sheet-level note")
+        self.assertEqual(s.sheet_notes(self.sid)[0]["message"],"Sheet-level note")
+        self.assertEqual(s.sheet_notes(other),[])
+        row=s.detail(self.sid,0,10)["rows"][0]
+        s.add_file(self.sid,row["id"],"1","invoice.pdf",b"sample","invoice")
+        self.assertEqual(s.row_details(self.sid,row["id"])["files"][0]["kind"],"invoice")
+        self.op({"op":"cell","row":row["id"],"revision":row["revision"],"column":self.cols[3]["id"],"value":True})
+        fields=[{"id":"one","name":"Completed","mode":"checked","column":self.cols[3]["id"]},{"id":"two","name":"Project","mode":"text","value":"Recall"}]
+        s.save_summary_fields(self.sid,{"revision":6,"fields":fields},"1")
+        data=s.summary_fields(self.sid)
+        self.assertEqual(data["revision"],7)
+        self.assertEqual([f["result"] for f in data["fields"]],[1,"Recall"])
+        with self.assertRaises(s.Conflict):
+            s.save_summary_fields(self.sid,{"revision":6,"fields":[]},"2")
+        with self.assertRaises(ValueError):
+            self.op({"op":"delete_column","column":self.cols[3]["id"],"revision":7})
+        self.assertGreater(s.sync_cursor(self.sid),0)
