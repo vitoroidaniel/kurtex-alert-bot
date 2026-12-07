@@ -222,6 +222,33 @@ class PartsManualTests(unittest.TestCase):
             self.assertEqual(found[0]["part_number"], "A4721530928")
             self.assertEqual(found[0]["estimated_price"], "$148.99")
 
+    def test_price_ignores_ebay_and_uses_commercial_distributor(self):
+        fake_web = [
+            {
+                "title": "Bendix K041771BXW Slack Adjuster - eBay",
+                "url": "https://www.ebay.com/itm/999888777",
+                "snippet": "Buy now $126.49 free shipping on eBay.",
+                "source": "ebay.com",
+                "price": 126.49,
+            },
+            {
+                "title": "Bendix K041771BXW Automatic Slack Adjuster - FinditParts",
+                "url": "https://www.finditparts.com/products/k041771bxw",
+                "snippet": "Bendix K041771BXW Automatic Slack Adjuster in stock for $85.94.",
+                "source": "finditparts.com",
+                "price": 85.94,
+            },
+        ]
+        self._login("101", "super_admin", "Manager Dan")
+        with patch("backend.ai.parts_ai_lookup.search_part_web", return_value=(fake_web, "serper")), \
+             patch("backend.ai.parts_ai_lookup.search_part_images", return_value=([], "serper")), \
+             patch.object(api_server, "CLOUDFLARE_ACCOUNT_ID", ""), \
+             patch.object(api_server, "CLOUDFLARE_API_TOKEN", ""):
+            res = self.client.post("/api/parts-manual/ai-enrich", json={"part_number": "K041771BXW"})
+            self.assertEqual(res.status_code, 200)
+            draft = res.get_json()["draft"]
+            self.assertEqual(draft["estimated_price"], "$85.94")
+
 
 if __name__ == "__main__":
     unittest.main()

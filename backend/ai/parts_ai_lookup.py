@@ -31,8 +31,37 @@ TRUSTED_DOMAINS = (
     "class8truckparts.com", "heavytruckparts.net", "partshawk.com", "truckid.com",
     "jacksonsupply", "jittruckparts.com", "velvac.com", "phillipsind.com", "grote.com",
     "truck-lite.com", "firestoneip.com", "contitech", "goodyear", "bosch", "delcoremy.com",
-    "denso", "ebay.com", "amazon.com",
+    "denso", "ohiopeterbilt.com", "dieselpartsdirect.com", "truckpartsandservice.com",
 )
+
+# Marketplaces excluded from repair-shop / distributor pricing (eBay, Amazon, consumer marketplaces)
+MARKETPLACE_PRICE_BLOCKLIST = (
+    "ebay.", "amazon.", "amzn.", "walmart.", "aliexpress.", "alibaba.",
+    "temu.", "wish.", "mercari.", "offerup.", "craigslist.", "facebook.",
+    "etsy.", "bonanza.", "dhgate.", "shein.", "rakuten.", "poshmark.",
+)
+
+DISTRIBUTOR_PRICE_DOMAINS = (
+    "finditparts.com", "fleetpride.com", "jittruckparts.com", "class8truckparts.com",
+    "partshawk.com", "truckpro.com", "raneystruckparts.com", "4statetrucks.com",
+    "vanderhaags.com", "heavytruckparts.net", "truckid.com", "ohiopeterbilt.com",
+    "dieselpartsdirect.com", "meritorpartsxpress.com", "napaonline.com", "rockauto.com",
+    "paccarparts", "freightliner", "kenworth", "peterbilt", "volvotrucks", "macktrucks",
+    "thermoking", "carrier", "bendix", "cummins", "detroitdiesel", "hendrickson",
+    "automann", "paiindustries", "stemco", "donaldson", "fleetguard", "baldwinfilters",
+)
+
+
+def _is_marketplace_url(url: str) -> bool:
+    host = (urlparse(str(url or "")).hostname or "").lower()
+    return any(b in host for b in MARKETPLACE_PRICE_BLOCKLIST)
+
+
+def _is_distributor_url(url: str) -> bool:
+    if not url or _is_marketplace_url(url):
+        return False
+    host = (urlparse(str(url or "")).hostname or "").lower()
+    return any(d in host for d in DISTRIBUTOR_PRICE_DOMAINS)
 
 BAD_IMAGE_HOSTS = (
     "pinterest.", "shutterstock.", "istockphoto.", "gettyimages.", "alamy.",
@@ -235,6 +264,11 @@ def search_part_web(
     if pn:
         queries.append(f'"{pn}" {mfg} {nm} specs cross reference truck part'.strip())
         queries.append(f'{pn} {mfg} {nm} heavy duty replacement compatibility troubleshooting'.strip())
+        queries.append(
+            f'"{pn}" {mfg} price (site:finditparts.com OR site:fleetpride.com OR site:jittruckparts.com '
+            f'OR site:class8truckparts.com OR site:partshawk.com OR site:truckpro.com '
+            f'OR site:4statetrucks.com OR site:raneystruckparts.com OR site:vanderhaags.com)'
+        )
     else:
         queries.append(f'{mfg} {nm} {hint} heavy duty truck part specs OEM'.strip())
         queries.append(f'{mfg} {nm} semi truck failure symptoms diagnostic checks'.strip())
@@ -276,8 +310,8 @@ def search_part_web(
                 "_trusted": trusted,
             })
 
-    results.sort(key=lambda r: (0 if r.get("_trusted") else 1))
-    clean_res = [{k: v for k, v in r.items() if k != "_trusted"} for r in results[:10]]
+    results.sort(key=lambda r: (0 if _is_distributor_url(r.get("url") or "") else (1 if r.get("_trusted") else 2)))
+    clean_res = [{k: v for k, v in r.items() if k != "_trusted"} for r in results[:12]]
     return clean_res, "serper"
 
 
@@ -860,7 +894,6 @@ def enrich_part_with_ai(
             '  "category": "one of: air, brakes, engine, electrical, aftertreatment, reefer, trailer, other",\n'
             '  "equipment_type": "one of: truck, trailer, reefer, all",\n'
             '  "related_context": "concise summary of the truck/trailer/unit/issue this part was used for (preserve user context if given)",\n'
-            '  "estimated_price": "USD estimated price or range found in links or web search results (e.g. \'$148.99\' or \'$130 – $175\'), or empty string \'\' if not found",\n'
             '  "location": "where this part mounts on the truck/trailer/reefer",\n'
             '  "oem_numbers": ["cross-reference / alternate / superseded part numbers found in the links or web results"],\n'
             '  "compatibility": "vehicles, engines, axles, or trailers this part fits",\n'
@@ -910,20 +943,49 @@ def enrich_part_with_ai(
         draft["equipment_type"] = eq_type
     if rel_ctx and not draft.get("related_context"):
         draft["related_context"] = rel_ctx
-    # Extract grounded USD estimated price from user links and/or web search results if AI didn't supply one
-    found_prices: list[float] = []
+    # Strictly deterministic commercial distributor / repair-shop price extraction (NEVER eBay/Amazon, NEVER LLM-guessed)
+    user_shop_prices: list[float] = []
     for page in parsed_user_pages:
-        found_prices.extend(page.get("prices") or [])
+        if not _is_marketplace_url(page.get("url") or ""):
+            user_shop_prices.extend(page.get("prices") or [])
+
+    dist_prices: list[float] = []
+    other_shop_prices: list[float] = []
+    dist_urls_to_probe: list[str] = []
     for r in web_results:
+        u = r.get("url") or ""
+        if _is_marketplace_url(u):
+            continue
+        is_dist = _is_distributor_url(u)
+        r_prices: list[float] = []
         for pk in ("price", "priceRange"):
             if r.get(pk) is not None:
-                found_prices.extend(_extract_prices_from_text(f"${r[pk]}") if isinstance(r[pk], (int, float)) else _extract_prices_from_text(str(r[pk])))
+                r_prices.extend(
+                    _extract_prices_from_text(f"${r[pk]}")
+                    if isinstance(r[pk], (int, float))
+                    else _extract_prices_from_text(str(r[pk]))
+                )
         for k, v in (r.get("attributes") or {}).items():
             if "price" in str(k).lower():
-                found_prices.extend(_extract_prices_from_text(str(v)))
-        found_prices.extend(_extract_prices_from_text(r.get("snippet") or ""))
-    if not str(draft.get("estimated_price") or "").strip() and found_prices:
-        draft["estimated_price"] = _summarize_prices(found_prices)
+                r_prices.extend(_extract_prices_from_text(str(v)))
+        r_prices.extend(_extract_prices_from_text(r.get("snippet") or ""))
+        if r_prices:
+            if is_dist:
+                dist_prices.extend(r_prices)
+            else:
+                other_shop_prices.extend(r_prices)
+        elif is_dist and len(dist_urls_to_probe) < 2:
+            dist_urls_to_probe.append(u)
+
+    # If no price was in user links or Serper snippets, probe up to 2 top commercial distributor pages for exact JSON-LD Product.offers price
+    if not user_shop_prices and not dist_prices and dist_urls_to_probe:
+        with ThreadPoolExecutor(max_workers=len(dist_urls_to_probe)) as pool:
+            for probed in pool.map(lambda link: parse_reference_url(link, timeout=3.5), dist_urls_to_probe):
+                if probed and probed.get("prices"):
+                    dist_prices.extend(probed["prices"])
+
+    verified_prices = user_shop_prices or dist_prices or other_shop_prices
+    draft["estimated_price"] = _summarize_prices(verified_prices) if verified_prices else ""
     # Merge OEM numbers found via JSON-LD on user links
     merged_oems = list(draft.get("oem_numbers") or [])
     for page in parsed_user_pages:
