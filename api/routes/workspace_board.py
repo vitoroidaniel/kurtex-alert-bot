@@ -425,6 +425,12 @@ def register_workspace_routes(server):
                     })
             else:
                 action = data.get("action")
+                if action == "undo_move":
+                    token = text("undo_token", True, 64)
+                    if not re.fullmatch(r"[0-9a-f]{64}", token):
+                        raise ValueError("Invalid Undo token.")
+                    case = case_store.undo_workspace_move(actor, case_id, token)
+                    return jsonify({"ok": True, "case": server.serialize_case(case), "revision": workspace_revision(case)})
                 if action not in (
                     "close",
                     "reopen",
@@ -645,8 +651,14 @@ def register_workspace_routes(server):
                             for k, v in base_fields.items()
                             if k in allowed and isinstance(v, (str, int, float))
                         }
+            if case_id and payload.get("action") in ("move", "stage", "reassign") and data.get("request_undo") is True:
+                payload["request_undo"] = True
             case = workspace_write(actor, payload, case_id)
             resp = {"ok": True, "case": server.serialize_case(case), "revision": workspace_revision(case)}
+            record = case.get("_board_move_undo") if payload.get("request_undo") else None
+            if isinstance(record, dict) and record.get("actor") == str(actor["id"]) and record.get("expires_at", 0) > time.time():
+                resp["undo_token"] = record["token"]
+                resp["undo_ttl_ms"] = max(0, int((record["expires_at"] - time.time()) * 1000))
             if payload.get("action") == "note" and isinstance(case.get("workspace_notes"), list) and case["workspace_notes"]:
                 resp["note"] = server._normalize_case_notes([case["workspace_notes"][-1]])[0]
             return jsonify(resp)
