@@ -98,7 +98,8 @@ def meta(s):
     return {"id":s["id"],"name":s["name"],"columns":json.loads(s["columns_json"]),"revision":s["revision"],"created_by":s["created_by"]}
 
 def audit(db,sid,actor,action,actor_name=""):
-    db.execute("INSERT INTO fleet_sheet_audit(sheet_id,actor,actor_name,action) VALUES(?,?,?,?)",(sid,actor,str(actor_name or "")[:100],action))
+    cur=db.execute("INSERT INTO fleet_sheet_audit(sheet_id,actor,actor_name,action) VALUES(?,?,?,?)",(sid,actor,str(actor_name or "")[:100],action))
+    return cur.lastrowid
 
 def clean_access(raw):
     if not isinstance(raw,dict):
@@ -580,8 +581,12 @@ def mutate(sid,body,actor,manager,actor_name=""):
                 protect_locked(cols,before,values,manager)
                 db.execute("UPDATE fleet_sheet_rows SET values_json=?,revision=revision+1 WHERE id=?",(json.dumps(values,allow_nan=False),r["id"]))
         else: raise ValueError("Unknown operation")
-        audit(db,sid,actor,op,actor_name)
-        return {"ok":True,"revision":r["revision"]+1,"values":display_values(json.loads(s["columns_json"]),values),"stored_values":values,"before":before} if op in ("cell","restore") else {"ok":True}
+        new_cursor=audit(db,sid,actor,op,actor_name)
+        if op in ("cell","restore"):
+            return {"ok":True,"revision":r["revision"]+1,"cursor":new_cursor,"values":display_values(json.loads(s["columns_json"]),values),"stored_values":values,"before":before}
+        if op=="style":
+            return {"ok":True,"revision":r["revision"]+1,"cursor":new_cursor,"style":st}
+        return {"ok":True,"cursor":new_cursor}
 
 def events(sid,after=0):
     init()
