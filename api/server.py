@@ -6958,7 +6958,7 @@ def _smart_lists_actor(*, write: bool = False, manager: bool = False):
     is_manager = role in ("developer", "super_admin", "manager", "admin", "administrator", "owner")
     if manager and not is_manager:
         return None, (jsonify({"error": "Manager access required"}), 403)
-    return {"id": str(actor["id"]), "manager": is_manager}, None
+    return {"id": str(actor["id"]), "manager": is_manager, "name": str(stored.get("name") or actor.get("name") or stored.get("username") or actor.get("username") or actor["id"])}, None
 
 
 @app.route("/api/smart-lists", methods=["GET", "POST"])

@@ -41,8 +41,10 @@ def register(app, actor):
         user,error=actor()
         if error: return error
         try:
-            if request.path.endswith("/events"): return jsonify(**store.events(sid,max(0,request.args.get("after",0,type=int))))
-            if request.path.endswith("/summary"): return jsonify(columns=store.summary(sid))
+            if request.path.endswith("/events"):
+                if not user["manager"]: return jsonify(error="Manager access required"),403
+                return jsonify(**store.events(sid,max(0,request.args.get("after",0,type=int))))
+            if request.path.endswith("/summary"): return jsonify(**store.summary_fields(sid),columns=store.summary(sid))
             cols,rows=store.export_rows(sid)
             def safe(v):
                 if isinstance(v,str) and v.lstrip().startswith(("=","+","-","@")): return "'"+v
@@ -58,6 +60,46 @@ def register(app, actor):
             out=io.StringIO(newline=""); csv.writer(out).writerows(values)
             return send_file(io.BytesIO(out.getvalue().encode("utf-8-sig")),as_attachment=True,download_name="fleet-sheet.csv",mimetype="text/csv")
         except store.Missing: return jsonify(error="Sheet not found"),404
+        except ValueError as e: return jsonify(error=str(e)),400
+
+    @bp.route("/api/fleet-sheets/<sid>/sync")
+    def sync(sid):
+        user,error=actor()
+        if error: return error
+        try: return jsonify(cursor=store.sync_cursor(sid))
+        except store.Missing: return jsonify(error="Sheet not found"),404
+
+    @bp.route("/api/fleet-sheets/<sid>/presence",methods=["POST"])
+    def presence(sid):
+        user,error=actor(write=True)
+        if error: return error
+        try: return jsonify(people=store.heartbeat(sid,user["id"],user.get("name",user["id"])))
+        except store.Missing: return jsonify(error="Sheet not found"),404
+
+    @bp.route("/api/fleet-sheets/<sid>/notes",methods=["GET","POST"])
+    def notes(sid):
+        user,error=actor(write=request.method=="POST")
+        if error: return error
+        try:
+            if request.method=="GET": return jsonify(notes=store.sheet_notes(sid))
+            body=request.get_json(silent=True)
+            if not isinstance(body,dict): return jsonify(error="Invalid request"),400
+            store.add_sheet_note(sid,user["id"],body.get("message"))
+            return jsonify(ok=True),201
+        except store.Missing: return jsonify(error="Sheet not found"),404
+        except ValueError as e: return jsonify(error=str(e)),400
+
+    @bp.route("/api/fleet-sheets/<sid>/summary-fields",methods=["PUT"])
+    def summary_fields(sid):
+        user,error=actor(write=True,manager=True)
+        if error: return error
+        try:
+            body=request.get_json(silent=True)
+            if not isinstance(body,dict): return jsonify(error="Invalid request"),400
+            store.save_summary_fields(sid,body,user["id"])
+            return jsonify(**store.summary_fields(sid))
+        except store.Missing: return jsonify(error="Sheet not found"),404
+        except store.Conflict: return jsonify(error="Sheet changed. Refresh and retry."),409
         except ValueError as e: return jsonify(error=str(e)),400
 
     @bp.route("/api/fleet-sheets/<sid>/import-xlsx",methods=["POST"])
@@ -112,7 +154,7 @@ def register(app, actor):
             if request.method=="GET": return jsonify(**store.row_details(sid,rid))
             if "file" in request.files:
                 file=request.files["file"]
-                store.add_file(sid,rid,user["id"],file.filename,file.stream.read(2*1024*1024+1))
+                store.add_file(sid,rid,user["id"],file.filename,file.stream.read(2*1024*1024+1),request.form.get("kind","attachment"))
             else:
                 body=request.get_json(silent=True)
                 if not isinstance(body,dict): return jsonify(error="Invalid request"),400
