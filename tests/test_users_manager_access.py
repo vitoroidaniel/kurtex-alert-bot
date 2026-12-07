@@ -66,47 +66,40 @@ class UsersManagerAccessTests(unittest.TestCase):
             403,
         )
 
-    def test_manager_can_manage_agents_but_cannot_escalate_to_developer(self):
+    def test_manager_can_view_users_and_edit_agent_permissions_but_cannot_edit_users(self):
         self._login(200, "Max", "super_admin")
 
-        # Read directory
+        # Read directory -> OK, but can_edit_users is False for regular managers
         r_list = self.client.get("/api/developer/users")
         self.assertEqual(r_list.status_code, 200)
         self.assertFalse(r_list.get_json()["can_manage_developers"])
+        self.assertFalse(r_list.get_json()["can_edit_users"])
         self.assertGreaterEqual(len(r_list.get_json()["users"]), 3)
 
-        # Add agent -> OK
-        r_add = self.client.post(
-            "/api/developer/users",
-            json={"id": 401, "name": "Sam Agent", "username": "@samagent", "role": "agent"},
-        )
-        self.assertEqual(r_add.status_code, 200)
-
-        # Promote agent to manager -> OK
-        r_edit = self.client.patch(
-            "/api/developer/users/401",
-            json={"name": "Sam Lead", "username": "samlead", "role": "super_admin"},
-        )
-        self.assertEqual(r_edit.status_code, 200)
-        self.assertEqual(user_store.get_user(401)["role"], "super_admin")
-
-        # Cannot create developer, promote to developer, edit developer, or delete developer
+        # Regular managers cannot add, edit, or delete ANY user (agents, managers, or developers)
         self.assertEqual(
-            self.client.post("/api/developer/users", json={"id": 402, "name": "Bad Dev", "role": "developer"}).status_code,
+            self.client.post(
+                "/api/developer/users",
+                json={"id": 401, "name": "Sam Agent", "username": "@samagent", "role": "agent"},
+            ).status_code,
             403,
         )
         self.assertEqual(
-            self.client.patch("/api/developer/users/401", json={"name": "Sam", "role": "developer"}).status_code,
+            self.client.patch(
+                "/api/developer/users/300",
+                json={"name": "Alex Edited", "username": "alexedited", "role": "agent"},
+            ).status_code,
             403,
         )
         self.assertEqual(
-            self.client.patch("/api/developer/users/100", json={"name": "Hack", "role": "agent"}).status_code,
+            self.client.patch(
+                "/api/developer/users/100",
+                json={"name": "Hack", "role": "agent"},
+            ).status_code,
             403,
         )
+        self.assertEqual(self.client.delete("/api/developer/users/300").status_code, 403)
         self.assertEqual(self.client.delete("/api/developer/users/100").status_code, 403)
-
-        # Can remove non-developer user
-        self.assertEqual(self.client.delete("/api/developer/users/401").status_code, 200)
 
         # Cannot edit super_admin permissions (server preserves them), CAN edit agent permissions
         r_perm = self.client.put(
@@ -122,6 +115,29 @@ class UsersManagerAccessTests(unittest.TestCase):
         perms = r_perm.get_json()["permissions"]
         self.assertEqual(perms["agent"], ["overview", "cases", "my_profile", "report_issue"])
         self.assertIn("users", perms["super_admin"])
+
+    def test_developer_can_add_edit_and_remove_users(self):
+        self._login(100, "Daniel", "developer")
+
+        r_list = self.client.get("/api/developer/users")
+        self.assertEqual(r_list.status_code, 200)
+        self.assertTrue(r_list.get_json()["can_edit_users"])
+        self.assertTrue(r_list.get_json()["can_manage_developers"])
+
+        r_add = self.client.post(
+            "/api/developer/users",
+            json={"id": 401, "name": "Sam Agent", "username": "@samagent", "role": "agent"},
+        )
+        self.assertEqual(r_add.status_code, 200)
+
+        r_edit = self.client.patch(
+            "/api/developer/users/401",
+            json={"name": "Sam Lead", "username": "samlead", "role": "super_admin"},
+        )
+        self.assertEqual(r_edit.status_code, 200)
+        self.assertEqual(user_store.get_user(401)["role"], "super_admin")
+
+        self.assertEqual(self.client.delete("/api/developer/users/401").status_code, 200)
 
 
 if __name__ == "__main__":

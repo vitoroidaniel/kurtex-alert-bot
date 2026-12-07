@@ -3151,6 +3151,7 @@ def api_developer_users():
     if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
     if not _users_manager_only(): return jsonify({"error":"forbidden"}), 403
     from backend.storage.user_store import get_all_user_dicts, add_user, VALID_ROLES
+    is_dev = _developer_only()
     if request.method == "GET":
         from backend.storage.case_store import get_workspace_board_cases
         active_counts = {}
@@ -3164,7 +3165,9 @@ def api_developer_users():
         users = []
         for u in sorted(get_all_user_dicts(), key=lambda u: ((u.get("name") or "").lower(), str(u.get("id")))):
             users.append({**u, "active_cases": active_counts.get(str(u.get("id") or ""), 0)})
-        return jsonify({"users": users, "can_manage_developers": _developer_only()})
+        return jsonify({"users": users, "can_manage_developers": is_dev, "can_edit_users": is_dev})
+    if not is_dev:
+        return jsonify({"error":"Only developers can add or edit users."}), 403
     payload = request.get_json(silent=True) or {}
     try: user_id = int(str(payload.get("id", "")).strip())
     except Exception: return jsonify({"error":"Enter a valid Telegram user ID."}), 400
@@ -3173,22 +3176,17 @@ def api_developer_users():
     role = str(payload.get("role") or "agent").strip()
     if not name: return jsonify({"error":"Name is required."}), 400
     if role not in VALID_ROLES: return jsonify({"error":"Invalid role."}), 400
-    if role == "developer" and not _developer_only():
-        return jsonify({"error":"Only developers can create or assign developer access."}), 403
     if not add_user(user_id, name, username, role): return jsonify({"error":"Unable to save user."}), 400
     return jsonify({"ok":True})
 
 @app.route("/api/developer/users/<int:user_id>", methods=["PATCH", "DELETE"])
 def api_developer_user(user_id):
     if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
-    if not _users_manager_only(): return jsonify({"error":"forbidden"}), 403
+    if not _developer_only(): return jsonify({"error":"Only developers can edit or remove users."}), 403
     from backend.storage.user_store import get_user, edit_user, remove_user, VALID_ROLES
     from backend.storage.case_store import sync_user_display_on_cases
-    is_dev = _developer_only()
     current_id = int(session["user"].get("id") or 0)
     target_user = get_user(user_id)
-    if target_user and target_user.get("role") == "developer" and not is_dev:
-        return jsonify({"error":"Only developers can modify or remove developer accounts."}), 403
     if request.method == "DELETE":
         if user_id == current_id: return jsonify({"error":"You cannot remove your own access while signed in."}), 400
         if not remove_user(user_id): return jsonify({"error":"User not found."}), 404
@@ -3198,8 +3196,6 @@ def api_developer_user(user_id):
     name = str(payload.get("name") or (target_user or {}).get("name") or "").strip()
     username = str(payload.get("username") if "username" in payload else (target_user or {}).get("username") or "").strip().lstrip("@")
     if role not in VALID_ROLES: return jsonify({"error":"Invalid role."}), 400
-    if role == "developer" and not is_dev:
-        return jsonify({"error":"Only developers can assign the Developer role."}), 403
     if not name: return jsonify({"error":"Name is required."}), 400
     if user_id == current_id and _website_role(role) != _website_role(session["user"].get("role") or "agent"):
         return jsonify({"error":"You cannot change your own admin role while signed in."}), 400
