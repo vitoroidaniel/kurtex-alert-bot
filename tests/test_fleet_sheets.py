@@ -84,3 +84,18 @@ class FleetSheetsTest(unittest.TestCase):
         d=s.detail(self.sid,0,100)
         self.assertNotIn(c["id"],d["rows"][0]["stored_values"])
         self.assertEqual(len(d["sheet"]["columns"]),5)
+
+    def test_creation_description_duration_symbols(self):
+        self.op({"op":"column","revision":6,"name":"Duration","type":"duration","description":"Minutes spent"})
+        self.op({"op":"column","revision":7,"name":"Status","type":"symbols"})
+        d=s.detail(self.sid,0,100); a,b=d["sheet"]["columns"][-2:]
+        self.assertEqual(a["description"],"Minutes spent")
+        r=d["rows"][0]
+        self.op({"op":"paste","edits":[{"row":r["id"],"revision":r["revision"],"column":a["id"],"value":90},{"row":r["id"],"revision":r["revision"],"column":b["id"],"value":"🟢"}]})
+        r=s.detail(self.sid,0,100)["rows"][0]
+        self.assertEqual(r["values"][a["id"]],90)
+        self.assertEqual(r["values"][b["id"]],"🟢")
+        with self.assertRaises(ValueError):
+            self.op({"op":"cell","row":r["id"],"revision":r["revision"],"column":a["id"],"value":-1})
+        with self.assertRaises(ValueError):
+            self.op({"op":"cell","row":r["id"],"revision":r["revision"],"column":b["id"],"value":"bad"})

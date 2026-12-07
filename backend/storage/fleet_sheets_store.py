@@ -153,6 +153,8 @@ def validate(col,v):
     if v is None: return None
     if t=="checkbox" and not isinstance(v,bool): raise ValueError("Expected checkbox")
     if t=="number" and (type(v) not in (int,float) or not math.isfinite(v) or abs(v)>1e100): raise ValueError("Expected finite number")
+    if t=="duration" and (type(v) is not int or not 0<=v<=52560000): raise ValueError("Duration must be a nonnegative whole number of minutes")
+    if t=="symbols" and (not isinstance(v,str) or v not in ("🟢","🟡","🔴","⚪")): raise ValueError("Invalid status symbol")
     if t in ("text","date","select","case") and (not isinstance(v,str) or len(v)>10000): raise ValueError("Invalid text")
     if t=="date": date.fromisoformat(v)
     if t=="case":
@@ -253,7 +255,7 @@ def mutate(sid,body,actor,manager):
                         c["locked"]=body["locked"]
                     if "type" in body and body["type"]!=c["type"]:
                         kind=body["type"]
-                        if kind not in ("text","number","date","checkbox","select","case") or c["type"]=="formula" or column_dependencies(cols,cfg,cid): raise ValueError("Cannot change this column type")
+                        if kind not in ("text","number","date","checkbox","select","case","duration","symbols") or c["type"]=="formula" or column_dependencies(cols,cfg,cid): raise ValueError("Cannot change this column type")
                         if db.execute("SELECT 1 FROM fleet_sheet_rows WHERE sheet_id=? AND json_extract(values_json,'$.' || ?) IS NOT NULL LIMIT 1",(sid,cid)).fetchone(): raise ValueError("Clear existing values before changing column type")
                         c["type"]=kind
                         c.pop("options",None)
@@ -297,8 +299,11 @@ def mutate(sid,body,actor,manager):
             else:
                 cols=json.loads(s["columns_json"])
                 kind=body.get("type")
-                if kind not in ("text","number","date","checkbox","select","formula","case") or len(cols)>=100: raise ValueError("Invalid column type or column limit reached")
+                if kind not in ("text","number","date","checkbox","select","formula","case","duration","symbols") or len(cols)>=100: raise ValueError("Invalid column type or column limit reached")
                 col={"id":uuid.uuid4().hex,"name":clean_name(body.get("name")),"type":kind}
+                desc=body.get("description","")
+                if not isinstance(desc,str) or len(desc)>1000: raise ValueError("Description limit is 1000 characters")
+                if desc.strip(): col["description"]=desc.strip()
                 if kind=="formula":
                     f=body.get("formula")
                     if not isinstance(f,dict) or f.get("op") not in ("add","subtract","multiply","divide","sum","count","if"): raise ValueError("Invalid formula")
@@ -457,7 +462,7 @@ def summary(sid):
         cols=json.loads(s["columns_json"])
         result=[]
         for c in cols:
-            if c["type"] not in ("number","checkbox"): continue
+            if c["type"] not in ("number","checkbox","duration"): continue
             path="$."+c["id"]
             r=db.execute("SELECT COUNT(json_extract(values_json,?)),SUM(json_extract(values_json,?)),AVG(json_extract(values_json,?)) FROM fleet_sheet_rows WHERE sheet_id=?",(path,path,path,sid)).fetchone()
             result.append({"name":c["name"],"type":c["type"],"count":r[0],"sum":r[1] or 0,"avg":r[2]})

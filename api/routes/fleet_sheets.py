@@ -94,7 +94,8 @@ def register(app, actor):
                             elif v is False or v==0 or str(v).lower() in ("false","no"): v=False
                             else: raise ValueError("Invalid checkbox value")
                         elif t=="date" and isinstance(v,(date,datetime)): v=v.strftime("%Y-%m-%d")
-                        elif t in ("text","select","case"): v=str(v)
+                        elif t in ("text","select","case","symbols"): v=str(v)
+                        elif t=="duration" and type(v) in (int,float) and int(v)==v: v=int(v)
                         values[c["id"]]=v
                     incoming.append(values)
                 if not incoming or len(incoming)>2000: raise ValueError("Import 1–2000 rows at a time")
