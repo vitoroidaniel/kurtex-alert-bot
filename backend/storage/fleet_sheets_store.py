@@ -17,7 +17,8 @@ SCHEMA = (
     "CREATE TABLE IF NOT EXISTS fleet_sheet_comments (id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL, row_id TEXT NOT NULL REFERENCES fleet_sheet_rows(id) ON DELETE CASCADE, actor TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
     "CREATE INDEX IF NOT EXISTS idx_fleet_sheet_comments ON fleet_sheet_comments(sheet_id,row_id,created_at)",
     "CREATE TABLE IF NOT EXISTS fleet_sheet_files (id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL, row_id TEXT NOT NULL REFERENCES fleet_sheet_rows(id) ON DELETE CASCADE, actor TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-    "CREATE INDEX IF NOT EXISTS idx_fleet_sheet_files ON fleet_sheet_files(sheet_id,row_id)"
+    "CREATE INDEX IF NOT EXISTS idx_fleet_sheet_files ON fleet_sheet_files(sheet_id,row_id)",
+    "CREATE TABLE IF NOT EXISTS fleet_sheet_cell_styles (row_id TEXT NOT NULL REFERENCES fleet_sheet_rows(id) ON DELETE CASCADE, column_id TEXT NOT NULL, style_json TEXT NOT NULL, PRIMARY KEY(row_id,column_id))"
 )
 class Conflict(Exception): pass
 class Missing(Exception): pass
@@ -31,7 +32,18 @@ def init():
         if path in _ready: return
         with write_tx() as db:
             for sql in SCHEMA: db.execute(sql)
+            if not db.execute("SELECT 1 FROM meta WHERE key=?",("fleet_sheets_seed_50_v1",)).fetchone():
+                for r in db.execute("SELECT id FROM fleet_sheets WHERE archived=0").fetchall():
+                    sid=r["id"]
+                    count=db.execute("SELECT COUNT(*) FROM fleet_sheet_rows WHERE sheet_id=?",(sid,)).fetchone()[0]
+                    if count<50: append_blank_rows(db,sid,50-count)
+                db.execute("INSERT INTO meta(key,value) VALUES(?,?)",("fleet_sheets_seed_50_v1","1"))
         _ready.add(path)
+
+def append_blank_rows(db,sid,count):
+    pos=db.execute("SELECT COALESCE(MAX(position),0)+1 FROM fleet_sheet_rows WHERE sheet_id=?",(sid,)).fetchone()[0]
+    if pos+count-1>100000: raise ValueError("Row limit reached")
+    db.executemany("INSERT INTO fleet_sheet_rows(id,sheet_id,position,values_json) VALUES(?,?,?,?)",[(uuid.uuid4().hex,sid,pos+i,"{}") for i in range(count)])
 
 def columns():
     return [{"id": uuid.uuid4().hex, "name": n, "type": t} for n,t in [
@@ -63,6 +75,7 @@ def create(name,actor):
     sid=uuid.uuid4().hex
     with write_tx() as db:
         db.execute("INSERT INTO fleet_sheets(id,name,columns_json,created_by) VALUES(?,?,?,?)",(sid,clean_name(name),json.dumps(columns()),actor))
+        append_blank_rows(db,sid,50)
         audit(db,sid,actor,"create")
     return sid
 
@@ -111,7 +124,12 @@ def detail(sid,offset,limit,q="",sort="",direction="asc"):
         rows=db.execute("SELECT * FROM fleet_sheet_rows WHERE "+where+" ORDER BY "+order+" LIMIT ? OFFSET ?",(*args,*order_args,limit,offset)).fetchall()
         total=db.execute("SELECT COUNT(*) FROM fleet_sheet_rows WHERE "+where,args).fetchone()[0]
         cursor=db.execute("SELECT COALESCE(MAX(id),0) FROM fleet_sheet_audit WHERE sheet_id=?",(sid,)).fetchone()[0]
-        return {"sheet":meta(s),"rows":[{"id":r["id"],"revision":r["revision"],"values":display_values(cols,json.loads(r["values_json"])),"stored_values":json.loads(r["values_json"])} for r in rows],"total":total,"cursor":cursor,"settings":settings(db,sid)}
+        styles={}
+        if rows:
+            ids=[r["id"] for r in rows]
+            for st in db.execute("SELECT row_id,column_id,style_json FROM fleet_sheet_cell_styles WHERE row_id IN ("+",".join("?" for _ in ids)+")",ids):
+                styles.setdefault(st["row_id"],{})[st["column_id"]]=json.loads(st["style_json"])
+        return {"sheet":meta(s),"rows":[{"id":r["id"],"revision":r["revision"],"values":display_values(cols,json.loads(r["values_json"])),"stored_values":json.loads(r["values_json"]),"styles":styles.get(r["id"],{})} for r in rows],"total":total,"cursor":cursor,"settings":settings(db,sid)}
 
 def validate(col,v):
     t=col["type"]
@@ -137,14 +155,32 @@ def rules_apply(config,values):
         if values.get(rule["source"]) is True: values[rule["target"]]=True
     return values
 
+def clean_style(style):
+    if not isinstance(style,dict): raise ValueError("Invalid cell style")
+    allowed={"color":("default","red","green","blue","amber"),"fill":("default","red","green","blue","amber"),"align":("left","center","right"),"font":("Inter","Arial","Georgia","monospace"),"number_format":("default","currency","percent")}
+    out={}
+    for k,choices in allowed.items():
+        if k in style:
+            if style[k] not in choices: raise ValueError("Invalid "+k)
+            out[k]=style[k]
+    for k in ("bold","italic","underline","strike","wrap"):
+        if k in style:
+            if type(style[k]) is not bool: raise ValueError("Invalid "+k)
+            out[k]=style[k]
+    for k,lo,hi in (("size",10,20),("decimals",0,4)):
+        if k in style:
+            if type(style[k]) is not int or not lo<=style[k]<=hi: raise ValueError("Invalid "+k)
+            out[k]=style[k]
+    return out
+
 def mutate(sid,body,actor,manager):
     init()
     op=body.get("op")
     if not isinstance(op,str): raise ValueError("Invalid operation")
-    if op in ("cell","restore","delete_row") and not isinstance(body.get("row"),str): raise ValueError("Invalid row ID")
+    if op in ("cell","restore","delete_row","style","insert_row") and not isinstance(body.get("row"),str): raise ValueError("Invalid row ID")
     with write_tx() as db:
         s=sheet(db,sid)
-        if op in ("rename","column","archive","format","settings","reorder_column"):
+        if op in ("rename","column","archive","format","settings","reorder_column","resize_column"):
             if not manager: raise PermissionError("Manager access required")
             if type(body.get("revision")) is not int or body.get("revision")!=s["revision"]: raise Conflict()
             if op=="rename":
@@ -167,6 +203,13 @@ def mutate(sid,body,actor,manager):
                     rules.append({"source":r["source"],"target":r["target"]})
                 db.execute("INSERT INTO fleet_sheet_settings(sheet_id,data_json) VALUES(?,?) ON CONFLICT(sheet_id) DO UPDATE SET data_json=excluded.data_json",(sid,json.dumps({"views":views,"rules":rules})))
                 db.execute("UPDATE fleet_sheets SET revision=revision+1 WHERE id=?",(sid,))
+            elif op=="resize_column":
+                cols=json.loads(s["columns_json"])
+                c=next((c for c in cols if c["id"]==body.get("column")),None)
+                w=body.get("width")
+                if not c or type(w) is not int or not 75<=w<=600: raise ValueError("Invalid width")
+                c["width"]=w
+                db.execute("UPDATE fleet_sheets SET columns_json=?,revision=revision+1 WHERE id=?",(json.dumps(cols),sid))
             elif op=="reorder_column":
                 cols=json.loads(s["columns_json"])
                 target=next((i for i,c in enumerate(cols) if c["id"]==body.get("column")),None)
@@ -207,14 +250,64 @@ def mutate(sid,body,actor,manager):
                     opts=body.get("options")
                     if not isinstance(opts,list) or not 1<=len(opts)<=50: raise ValueError("1–50 options required")
                     col["options"]=list(dict.fromkeys(clean_name(v) for v in opts))
-                cols.append(col)
+                anchor=body.get("after")
+                if anchor is None: cols.append(col)
+                else:
+                    index=next((i for i,c in enumerate(cols) if c["id"]==anchor),None)
+                    if index is None: raise ValueError("Unknown column")
+                    cols.insert(index+1,col)
                 db.execute("UPDATE fleet_sheets SET columns_json=?,revision=revision+1 WHERE id=?",(json.dumps(cols),sid))
+        elif op=="add_rows":
+            n=body.get("count",50)
+            if type(n) is not int or not 1<=n<=500: raise ValueError("Add 1–500 rows")
+            append_blank_rows(db,sid,n)
+        elif op=="insert_row":
+            r=db.execute("SELECT * FROM fleet_sheet_rows WHERE sheet_id=? AND id=?",(sid,body.get("row"))).fetchone()
+            if not r: raise Missing()
+            if r["revision"]!=body.get("revision"): raise Conflict()
+            pos=r["position"]+(1 if body.get("below") is True else 0)
+            if db.execute("SELECT COALESCE(MAX(position),0) FROM fleet_sheet_rows WHERE sheet_id=?",(sid,)).fetchone()[0]>=100000: raise ValueError("Row limit reached")
+            db.execute("UPDATE fleet_sheet_rows SET position=position+1 WHERE sheet_id=? AND position>=?",(sid,pos))
+            db.execute("INSERT INTO fleet_sheet_rows(id,sheet_id,position,values_json) VALUES(?,?,?,?)",(uuid.uuid4().hex,sid,pos,"{}"))
+        elif op=="style":
+            r=db.execute("SELECT * FROM fleet_sheet_rows WHERE sheet_id=? AND id=?",(sid,body.get("row"))).fetchone()
+            if not r: raise Missing()
+            if type(body.get("revision")) is not int or r["revision"]!=body["revision"]: raise Conflict()
+            col=body.get("column")
+            if not any(c["id"]==col for c in json.loads(s["columns_json"])): raise ValueError("Unknown column")
+            st=clean_style(body.get("style"))
+            if st:
+                db.execute("INSERT INTO fleet_sheet_cell_styles(row_id,column_id,style_json) VALUES(?,?,?) ON CONFLICT(row_id,column_id) DO UPDATE SET style_json=excluded.style_json",(r["id"],col,json.dumps(st)))
+            else: db.execute("DELETE FROM fleet_sheet_cell_styles WHERE row_id=? AND column_id=?",(r["id"],col))
+            db.execute("UPDATE fleet_sheet_rows SET revision=revision+1 WHERE id=?",(r["id"],))
+        elif op=="paste":
+            edits=body.get("edits")
+            if not isinstance(edits,list) or not 1<=len(edits)<=1000: raise ValueError("Paste 1–1000 cells at a time")
+            cols=json.loads(s["columns_json"]); lookup={c["id"]:c for c in cols}; grouped={}
+            for e in edits:
+                if not isinstance(e,dict) or not isinstance(e.get("row"),str) or not isinstance(e.get("column"),str) or e["column"] not in lookup: raise ValueError("Invalid cell")
+                rid=e["row"]
+                if rid not in grouped:
+                    r=db.execute("SELECT * FROM fleet_sheet_rows WHERE sheet_id=? AND id=?",(sid,rid)).fetchone()
+                    if not r: raise Missing()
+                    grouped[rid]=(r["revision"],json.loads(r["values_json"]))
+                rev,vals=grouped[rid]
+                if type(e.get("revision")) is not int or rev!=e["revision"]: raise Conflict()
+                vals[e["column"]]=validate(lookup[e["column"]],e.get("value"))
+            cfg=settings(db,sid)
+            for rid,(_,vals) in grouped.items():
+                db.execute("UPDATE fleet_sheet_rows SET values_json=?,revision=revision+1 WHERE id=?",(json.dumps(rules_apply(cfg,vals),allow_nan=False),rid))
         elif op in ("row","import"):
             cols=json.loads(s["columns_json"])
             incoming=body.get("rows") if op=="import" else [body.get("values",{})]
             if not isinstance(incoming,list) or not 1<=len(incoming)<=2000: raise ValueError("Import 1–2000 rows at a time")
             config=settings(db,sid)
             values=[rules_apply(config,validated_values(cols,v)) for v in incoming]
+            if op=="import" or (op=="row" and body.get("values")):
+                blanks=db.execute("SELECT id FROM fleet_sheet_rows r WHERE sheet_id=? AND values_json='{}' AND revision=1 AND NOT EXISTS (SELECT 1 FROM fleet_sheet_comments WHERE row_id=r.id) AND NOT EXISTS (SELECT 1 FROM fleet_sheet_files WHERE row_id=r.id) ORDER BY position,id LIMIT ?",(sid,len(values))).fetchall()
+                for r,v in zip(blanks,values):
+                    db.execute("UPDATE fleet_sheet_rows SET values_json=?,revision=revision+1 WHERE id=?",(json.dumps(v,allow_nan=False),r["id"]))
+                values=values[len(blanks):]
             pos=db.execute("SELECT COALESCE(MAX(position),0)+1 FROM fleet_sheet_rows WHERE sheet_id=?",(sid,)).fetchone()[0]
             if pos+len(values)-1>100000: raise ValueError("Row limit reached")
             db.executemany("INSERT INTO fleet_sheet_rows(id,sheet_id,position,values_json) VALUES(?,?,?,?)",[(uuid.uuid4().hex,sid,pos+i,json.dumps(v,allow_nan=False)) for i,v in enumerate(values)])

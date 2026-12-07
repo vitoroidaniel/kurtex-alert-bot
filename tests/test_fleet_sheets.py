@@ -23,9 +23,9 @@ class FleetSheetsTest(unittest.TestCase):
         d=s.detail(self.sid,0,10,"R129")
         self.assertEqual(d["total"],1)
         r=d["rows"][0]
-        self.op({"op":"cell","row":r["id"],"column":col,"value":"R130","revision":1})
+        self.op({"op":"cell","row":r["id"],"column":col,"value":"R130","revision":r["revision"]})
         with self.assertRaises(s.Conflict):
-            self.op({"op":"cell","row":r["id"],"column":col,"value":"R131","revision":1})
+            self.op({"op":"cell","row":r["id"],"column":col,"value":"R131","revision":r["revision"]})
         self.assertEqual(s.detail(self.sid,0,10,"R130")["total"],1)
     def test_rules_comments_and_files(self):
         a,b=[c["id"] for c in self.cols if c["type"]=="checkbox"]
@@ -43,7 +43,7 @@ class FleetSheetsTest(unittest.TestCase):
             self.op({"op":"archive","revision":1},False)
         with self.assertRaises(ValueError):
             self.op({"op":"row","values":{self.cols[3]["id"]:"true"}})
-        self.assertEqual(s.detail(self.sid,0,10)["total"],0)
+        self.assertEqual(s.detail(self.sid,0,10)["total"],50)
     def test_calculated_columns(self):
         self.op({"op":"column","revision":1,"name":"A","type":"number"})
         self.op({"op":"column","revision":2,"name":"B","type":"number"})
@@ -54,3 +54,14 @@ class FleetSheetsTest(unittest.TestCase):
         d=s.detail(self.sid,0,10)
         self.assertEqual(d["rows"][0]["values"][d["sheet"]["columns"][-1]["id"]],5)
         self.assertNotIn(d["sheet"]["columns"][-1]["id"],d["rows"][0]["stored_values"])
+    def test_blank_rows_and_paste(self):
+        d=s.detail(self.sid,0,100)
+        self.assertEqual(d["total"],50)
+        self.assertTrue(all(not r["stored_values"] for r in d["rows"]))
+        r=d["rows"][0]; c=self.cols[0]["id"]
+        self.op({"op":"paste","edits":[{"row":r["id"],"column":c,"revision":r["revision"],"value":"R128"}]})
+        r=s.detail(self.sid,0,100)["rows"][0]
+        self.op({"op":"style","row":r["id"],"column":c,"revision":r["revision"],"style":{"bold":True,"fill":"green"}})
+        self.assertTrue(s.detail(self.sid,0,100)["rows"][0]["styles"][c]["bold"])
+        self.op({"op":"add_rows","count":50})
+        self.assertEqual(s.detail(self.sid,0,100)["total"],100)
