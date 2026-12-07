@@ -8,12 +8,20 @@ from backend.storage import fleet_sheets_store as store
 
 def register(app, actor):
     bp=Blueprint("fleet_sheets",__name__)
+
+    def _require_access(sid,user,need="read"):
+        lvl=store.effective_access(sid,user["id"],user["manager"])
+        if lvl=="none": raise PermissionError("You do not have access to this sheet")
+        if need=="write" and lvl=="read": raise PermissionError("You have read-only access to this sheet")
+        if need=="full" and lvl in ("read","limited"): raise PermissionError("Your access level does not allow this action")
+        return lvl
+
     @bp.route("/api/fleet-sheets",methods=["GET","POST"])
     def collection():
         user,error=actor(write=request.method=="POST",manager=request.method=="POST")
         if error: return error
         if request.method=="GET":
-            return jsonify(sheets=store.list_sheets(),can_manage=user["manager"])
+            return jsonify(sheets=store.list_sheets(user["id"],user["manager"]),can_manage=user["manager"])
         body=request.get_json(silent=True)
         if not isinstance(body,dict): return jsonify(error="Invalid request"),400
         try: return jsonify(id=store.create(body.get("name"),user["id"])),201
@@ -24,16 +32,51 @@ def register(app, actor):
         if error: return error
         try:
             if request.method=="GET":
+                lvl=_require_access(sid,user,"read")
                 offset=max(0,request.args.get("offset",0,type=int))
                 limit=max(1,min(200,request.args.get("limit",100,type=int)))
-                return jsonify(**store.detail(sid,offset,limit,request.args.get('q',''),request.args.get('sort',''),request.args.get('direction','asc'),request.args.get('filter_col','')))
+                payload=store.detail(sid,offset,limit,request.args.get('q',''),request.args.get('sort',''),request.args.get('direction','asc'),request.args.get('filter_col',''))
+                payload["access_level"]=lvl
+                if user["manager"]:
+                    payload["access"]=store.get_access(sid)["access"]
+                return jsonify(**payload)
             body=request.get_json(silent=True)
             if not isinstance(body,dict): return jsonify(error="Invalid request"),400
+            op=body.get("op","")
+            need="full" if op in ("row","add_rows","insert_row","paste","import") else "write"
+            _require_access(sid,user,need)
             return jsonify(store.mutate(sid,body,user["id"],user["manager"],user.get("name","")))
         except store.Missing: return jsonify(error="Sheet or row not found"),404
         except store.Conflict: return jsonify(error="Changed by another agent. Reload and retry."),409
         except PermissionError as e: return jsonify(error=str(e)),403
         except (ValueError,OverflowError) as e: return jsonify(error=str(e)),400
+
+    @bp.route("/api/fleet-sheets/<sid>/access",methods=["GET","PUT"])
+    def sheet_access(sid):
+        user,error=actor(write=request.method=="PUT",manager=request.method=="PUT")
+        if error: return error
+        try:
+            if request.method=="GET":
+                lvl=_require_access(sid,user,"read")
+                out={"access_level":lvl,"can_manage_access":user["manager"]}
+                if user["manager"]:
+                    out["access"]=store.get_access(sid)["access"]
+                    try:
+                        from backend.storage.user_store import get_all_user_dicts
+                        out["users"]=[
+                            {"id":str(u["id"]),"name":u.get("name") or f"User {u['id']}","username":u.get("username") or "","role":u.get("role") or "agent"}
+                            for u in sorted(get_all_user_dicts(),key=lambda x:((x.get("name") or "").lower(),str(x.get("id"))))
+                        ]
+                    except Exception:
+                        out["users"]=[]
+                return jsonify(**out)
+            body=request.get_json(silent=True)
+            if not isinstance(body,dict): return jsonify(error="Invalid request"),400
+            acc=store.save_access(sid,body,user["id"],user.get("name",""))
+            return jsonify(ok=True,access=acc)
+        except store.Missing: return jsonify(error="Sheet not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
+        except ValueError as e: return jsonify(error=str(e)),400
     @bp.route("/api/fleet-sheets/<sid>/events")
     @bp.route("/api/fleet-sheets/<sid>/summary")
     @bp.route("/api/fleet-sheets/<sid>/export")
@@ -41,6 +84,7 @@ def register(app, actor):
         user,error=actor()
         if error: return error
         try:
+            _require_access(sid,user,"read")
             if request.path.endswith("/events"):
                 if not user["manager"]: return jsonify(error="Manager access required"),403
                 return jsonify(**store.events(sid,max(0,request.args.get("after",0,type=int))))
@@ -60,33 +104,42 @@ def register(app, actor):
             out=io.StringIO(newline=""); csv.writer(out).writerows(values)
             return send_file(io.BytesIO(out.getvalue().encode("utf-8-sig")),as_attachment=True,download_name="fleet-sheet.csv",mimetype="text/csv")
         except store.Missing: return jsonify(error="Sheet not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
         except ValueError as e: return jsonify(error=str(e)),400
 
     @bp.route("/api/fleet-sheets/<sid>/sync")
     def sync(sid):
         user,error=actor()
         if error: return error
-        try: return jsonify(cursor=store.sync_cursor(sid))
+        try:
+            _require_access(sid,user,"read")
+            return jsonify(cursor=store.sync_cursor(sid))
         except store.Missing: return jsonify(error="Sheet not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
 
     @bp.route("/api/fleet-sheets/<sid>/presence",methods=["POST"])
     def presence(sid):
         user,error=actor(write=True)
         if error: return error
-        try: return jsonify(people=store.heartbeat(sid,user["id"],user.get("name",user["id"])))
+        try:
+            _require_access(sid,user,"read")
+            return jsonify(people=store.heartbeat(sid,user["id"],user.get("name",user["id"])))
         except store.Missing: return jsonify(error="Sheet not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
 
     @bp.route("/api/fleet-sheets/<sid>/notes",methods=["GET","POST"])
     def notes(sid):
         user,error=actor(write=request.method=="POST")
         if error: return error
         try:
+            _require_access(sid,user,"write" if request.method=="POST" else "read")
             if request.method=="GET": return jsonify(notes=store.sheet_notes(sid))
             body=request.get_json(silent=True)
             if not isinstance(body,dict): return jsonify(error="Invalid request"),400
             store.add_sheet_note(sid,user["id"],body.get("message"),user.get("name",""))
             return jsonify(ok=True),201
         except store.Missing: return jsonify(error="Sheet not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
         except ValueError as e: return jsonify(error=str(e)),400
 
     @bp.route("/api/fleet-sheets/<sid>/notes/<nid>",methods=["DELETE"])
@@ -94,6 +147,7 @@ def register(app, actor):
         user,error=actor(write=True)
         if error: return error
         try:
+            _require_access(sid,user,"write")
             store.delete_sheet_note(sid,nid,user["id"],user["manager"],user.get("name",""))
             return jsonify(ok=True)
         except store.Missing: return jsonify(error="Note not found"),404
@@ -103,14 +157,18 @@ def register(app, actor):
     def conversations(sid):
         user,error=actor()
         if error: return error
-        try: return jsonify(**store.all_conversations(sid))
+        try:
+            _require_access(sid,user,"read")
+            return jsonify(**store.all_conversations(sid))
         except store.Missing: return jsonify(error="Sheet not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
 
     @bp.route("/api/fleet-sheets/<sid>/comments/<cid>",methods=["DELETE"])
     def delete_comment_route(sid,cid):
         user,error=actor(write=True)
         if error: return error
         try:
+            _require_access(sid,user,"write")
             store.delete_comment(sid,cid,user["id"],user["manager"],user.get("name",""))
             return jsonify(ok=True)
         except store.Missing: return jsonify(error="Comment not found"),404
@@ -121,6 +179,7 @@ def register(app, actor):
         user,error=actor(write=request.method=="POST")
         if error: return error
         try:
+            _require_access(sid,user,"write" if request.method=="POST" else "read")
             if request.method=="GET":
                 kind=request.args.get("kind") or None
                 return jsonify(**store.all_files(sid,kind))
@@ -129,6 +188,7 @@ def register(app, actor):
             fid=store.add_sheet_file(sid,user["id"],file.filename,file.stream.read(2*1024*1024+1),request.form.get("kind","attachment"),user.get("name",""))
             return jsonify(ok=True,id=fid),201
         except store.Missing: return jsonify(error="Sheet not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
         except ValueError as e: return jsonify(error=str(e)),400
 
     @bp.route("/api/fleet-sheets/<sid>/files/<fid>",methods=["GET","DELETE"])
@@ -136,6 +196,7 @@ def register(app, actor):
         user,error=actor(write=request.method=="DELETE")
         if error: return error
         try:
+            _require_access(sid,user,"write" if request.method=="DELETE" else "read")
             if request.method=="DELETE":
                 store.delete_file(sid,fid,user["id"],user["manager"],None,user.get("name",""))
                 return jsonify(ok=True)
@@ -162,6 +223,7 @@ def register(app, actor):
         user,error=actor(write=True)
         if error: return error
         try:
+            _require_access(sid,user,"full")
             upload=request.files.get("file")
             if upload is None: raise ValueError("Select an Excel file")
             data=upload.stream.read(4*1024*1024+1)
@@ -200,6 +262,7 @@ def register(app, actor):
                 return jsonify(store.mutate(sid,{"op":"import","rows":incoming},user["id"],user["manager"],user.get("name",""))),201
             finally: wb.close()
         except store.Missing: return jsonify(error="Sheet not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
         except (ValueError,TypeError,OverflowError,zipfile.BadZipFile,KeyError): return jsonify(error="Invalid workbook or row data. Check headers and field types."),400
 
     @bp.route("/api/fleet-sheets/<sid>/rows/<rid>",methods=["GET","POST"])
@@ -207,6 +270,7 @@ def register(app, actor):
         user,error=actor(write=request.method=="POST")
         if error: return error
         try:
+            _require_access(sid,user,"write" if request.method=="POST" else "read")
             if request.method=="GET": return jsonify(**store.row_details(sid,rid))
             if "file" in request.files:
                 file=request.files["file"]
@@ -217,6 +281,7 @@ def register(app, actor):
                 store.add_comment(sid,rid,user["id"],body.get("message"),user.get("name",""))
             return jsonify(ok=True),201
         except store.Missing: return jsonify(error="Row not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
         except ValueError as e: return jsonify(error=str(e)),400
 
     @bp.route("/api/fleet-sheets/<sid>/rows/<rid>/files/<fid>",methods=["GET","DELETE"])
@@ -224,6 +289,7 @@ def register(app, actor):
         user,error=actor(write=request.method=="DELETE")
         if error: return error
         try:
+            _require_access(sid,user,"write" if request.method=="DELETE" else "read")
             if request.method=="DELETE":
                 store.delete_file(sid,fid,user["id"],user["manager"],rid,user.get("name",""))
                 return jsonify(ok=True)

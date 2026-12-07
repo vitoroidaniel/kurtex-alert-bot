@@ -66,7 +66,7 @@ class UsersManagerAccessTests(unittest.TestCase):
             403,
         )
 
-    def test_manager_can_view_users_and_edit_agent_permissions_but_cannot_edit_users(self):
+    def test_manager_can_add_and_remove_non_devs_but_cannot_edit_users(self):
         self._login(200, "Max", "super_admin")
 
         # Read directory -> OK, but can_edit_users is False for regular managers
@@ -76,18 +76,24 @@ class UsersManagerAccessTests(unittest.TestCase):
         self.assertFalse(r_list.get_json()["can_edit_users"])
         self.assertGreaterEqual(len(r_list.get_json()["users"]), 3)
 
-        # Regular managers cannot add, edit, or delete ANY user (agents, managers, or developers)
+        # Managers CAN add agents/managers
+        r_add = self.client.post(
+            "/api/developer/users",
+            json={"id": 401, "name": "Sam Agent", "username": "@samagent", "role": "agent"},
+        )
+        self.assertEqual(r_add.status_code, 200)
+
+        # Cannot create developer
         self.assertEqual(
-            self.client.post(
-                "/api/developer/users",
-                json={"id": 401, "name": "Sam Agent", "username": "@samagent", "role": "agent"},
-            ).status_code,
+            self.client.post("/api/developer/users", json={"id": 402, "name": "Bad Dev", "role": "developer"}).status_code,
             403,
         )
+
+        # Regular managers CANNOT edit ANY user (agents, managers, or developers)
         self.assertEqual(
             self.client.patch(
-                "/api/developer/users/300",
-                json={"name": "Alex Edited", "username": "alexedited", "role": "agent"},
+                "/api/developer/users/401",
+                json={"name": "Sam Edited", "username": "samedited", "role": "agent"},
             ).status_code,
             403,
         )
@@ -98,8 +104,10 @@ class UsersManagerAccessTests(unittest.TestCase):
             ).status_code,
             403,
         )
-        self.assertEqual(self.client.delete("/api/developer/users/300").status_code, 403)
+
+        # Cannot remove developer, CAN remove non-developer user
         self.assertEqual(self.client.delete("/api/developer/users/100").status_code, 403)
+        self.assertEqual(self.client.delete("/api/developer/users/401").status_code, 200)
 
         # Cannot edit super_admin permissions (server preserves them), CAN edit agent permissions
         r_perm = self.client.put(

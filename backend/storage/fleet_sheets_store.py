@@ -37,6 +37,7 @@ SYMBOL_SETS={
     "arrows":("⬆️","↗️","➡️","↘️","⬇️"),
     "priority":("High","Medium","Low","None"),
 }
+ACCESS_LEVELS=("full","limited","read","none")
 SHEET_FILE_LIMIT=50*1024*1024
 class Conflict(Exception): pass
 class Missing(Exception): pass
@@ -99,10 +100,70 @@ def meta(s):
 def audit(db,sid,actor,action,actor_name=""):
     db.execute("INSERT INTO fleet_sheet_audit(sheet_id,actor,actor_name,action) VALUES(?,?,?,?)",(sid,actor,str(actor_name or "")[:100],action))
 
-def list_sheets():
+def clean_access(raw):
+    if not isinstance(raw,dict):
+        return {"default_level":"full","members":{}}
+    default_level=raw.get("default_level","full")
+    if default_level not in ACCESS_LEVELS:
+        raise ValueError("Invalid default access level")
+    raw_members=raw.get("members",{})
+    if not isinstance(raw_members,dict) or len(raw_members)>500:
+        raise ValueError("Invalid member access list")
+    members={}
+    for k,v in raw_members.items():
+        uid=str(k).strip()
+        if not uid or len(uid)>64: continue
+        if v not in ACCESS_LEVELS: raise ValueError("Invalid member access level")
+        members[uid]=v
+    return {"default_level":default_level,"members":members}
+
+def _access_from_settings(cfg):
+    try:
+        return clean_access(cfg.get("access"))
+    except ValueError:
+        return {"default_level":"full","members":{}}
+
+def effective_access(sid,actor_id,is_manager=False):
     init()
     with read_conn() as db:
-        return [meta(s) for s in db.execute("SELECT * FROM fleet_sheets WHERE archived=0 ORDER BY name,id")]
+        sheet(db,sid)
+        if is_manager: return "admin"
+        acc=_access_from_settings(settings(db,sid))
+        return acc["members"].get(str(actor_id),acc["default_level"])
+
+def get_access(sid):
+    init()
+    with read_conn() as db:
+        sh=sheet(db,sid)
+        return {"access":_access_from_settings(settings(db,sid)),"revision":sh["revision"]}
+
+def save_access(sid,body,actor,actor_name=""):
+    init()
+    acc=clean_access(body)
+    with write_tx() as db:
+        sheet(db,sid)
+        cfg=settings(db,sid)
+        cfg["access"]=acc
+        db.execute("INSERT INTO fleet_sheet_settings(sheet_id,data_json) VALUES(?,?) ON CONFLICT(sheet_id) DO UPDATE SET data_json=excluded.data_json",(sid,json.dumps(cfg)))
+        db.execute("UPDATE fleet_sheets SET revision=revision+1 WHERE id=?",(sid,))
+        audit(db,sid,actor,"access_update",actor_name)
+    return acc
+
+def list_sheets(actor_id=None,is_manager=True):
+    init()
+    with read_conn() as db:
+        rows=db.execute("SELECT * FROM fleet_sheets WHERE archived=0 ORDER BY name,id").fetchall()
+        if is_manager or actor_id is None:
+            return [{**meta(s),"access_level":"admin"} for s in rows]
+        settings_map={r["sheet_id"]:json.loads(r["data_json"]) for r in db.execute("SELECT sheet_id,data_json FROM fleet_sheet_settings")}
+        out=[]
+        uid=str(actor_id)
+        for s in rows:
+            acc=_access_from_settings(settings_map.get(s["id"],{}))
+            lvl=acc["members"].get(uid,acc["default_level"])
+            if lvl!="none":
+                out.append({**meta(s),"access_level":lvl})
+        return out
 
 def create(name,actor):
     init()
@@ -303,7 +364,10 @@ def mutate(sid,body,actor,manager,actor_name=""):
                 for r in cfg["rules"]:
                     if not isinstance(r,dict) or not isinstance(r.get("source"),str) or not isinstance(r.get("target"),str) or r.get("source") not in checks or r.get("target") not in checks or r["source"]==r["target"]: raise ValueError("Rules require distinct checkbox columns")
                     rules.append({"source":r["source"],"target":r["target"]})
-                db.execute("INSERT INTO fleet_sheet_settings(sheet_id,data_json) VALUES(?,?) ON CONFLICT(sheet_id) DO UPDATE SET data_json=excluded.data_json",(sid,json.dumps({"views":views,"rules":rules})))
+                prev_cfg=settings(db,sid)
+                next_cfg={"views":views,"rules":rules}
+                if "access" in prev_cfg: next_cfg["access"]=prev_cfg["access"]
+                db.execute("INSERT INTO fleet_sheet_settings(sheet_id,data_json) VALUES(?,?) ON CONFLICT(sheet_id) DO UPDATE SET data_json=excluded.data_json",(sid,json.dumps(next_cfg)))
                 db.execute("UPDATE fleet_sheets SET revision=revision+1 WHERE id=?",(sid,))
             elif op in ("column_properties","delete_column"):
                 cols=json.loads(s["columns_json"])

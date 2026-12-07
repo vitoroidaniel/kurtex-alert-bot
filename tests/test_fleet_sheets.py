@@ -174,3 +174,20 @@ class FleetSheetsTest(unittest.TestCase):
         self.assertEqual(len(s.all_files(self.sid,"attachment")["files"]),1)
         s.delete_comment(self.sid,row_item["id"],"1",False)
         self.assertEqual(s.detail(self.sid,0,10)["rows"][0]["comment_count"],0)
+
+    def test_sheet_access_permissions(self):
+        self.assertEqual(s.effective_access(self.sid,"300",False),"full")
+        s.save_access(self.sid,{"default_level":"read","members":{"301":"limited","302":"none","303":"full"}},"1","Admin")
+        self.assertEqual(s.effective_access(self.sid,"1",True),"admin")
+        self.assertEqual(s.effective_access(self.sid,"300",False),"read")
+        self.assertEqual(s.effective_access(self.sid,"301",False),"limited")
+        self.assertEqual(s.effective_access(self.sid,"302",False),"none")
+        self.assertEqual(s.effective_access(self.sid,"303",False),"full")
+        # Agent with "none" doesn't see the sheet in list_sheets
+        self.assertEqual([x["id"] for x in s.list_sheets("302",False)],[])
+        self.assertEqual(s.list_sheets("300",False)[0]["access_level"],"read")
+        # Updating views/rules preserves access settings
+        rev=s.detail(self.sid,0,1)["sheet"]["revision"]
+        self.op({"op":"settings","revision":rev,"settings":{"views":[{"name":"All","q":"","sort":"","direction":"asc"}],"rules":[]}})
+        self.assertEqual(s.get_access(self.sid)["access"]["default_level"],"read")
+        self.assertEqual(s.get_access(self.sid)["access"]["members"]["301"],"limited")
