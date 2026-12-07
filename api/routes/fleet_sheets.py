@@ -1,6 +1,8 @@
 """Authenticated Sheets API; uses existing role and CSRF checks."""
 import csv
 import io
+import zipfile
+from datetime import date, datetime
 from flask import Blueprint, jsonify, request, send_file
 from backend.storage import fleet_sheets_store as store
 
@@ -57,6 +59,49 @@ def register(app, actor):
             return send_file(io.BytesIO(out.getvalue().encode("utf-8-sig")),as_attachment=True,download_name="fleet-sheet.csv",mimetype="text/csv")
         except store.Missing: return jsonify(error="Sheet not found"),404
         except ValueError as e: return jsonify(error=str(e)),400
+
+    @bp.route("/api/fleet-sheets/<sid>/import-xlsx",methods=["POST"])
+    def import_xlsx(sid):
+        user,error=actor(write=True)
+        if error: return error
+        try:
+            upload=request.files.get("file")
+            if upload is None: raise ValueError("Select an Excel file")
+            data=upload.stream.read(4*1024*1024+1)
+            if len(data)>4*1024*1024: raise ValueError("Excel limit is 4 MiB")
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                if len(archive.infolist())>1000 or sum(x.file_size for x in archive.infolist())>32*1024*1024: raise ValueError("Workbook is too large")
+            from openpyxl import load_workbook
+            wb=load_workbook(io.BytesIO(data),read_only=True,data_only=True)
+            try:
+                ws=wb.active
+                ws.reset_dimensions()
+                cols=store.detail(sid,0,1)["sheet"]["columns"]
+                it=ws.iter_rows(max_row=2002,max_col=100,values_only=True)
+                headers=next(it,())
+                lookup={c["name"].strip().casefold():c for c in cols if c["type"]!="formula"}
+                matched=[lookup.get(str(h or "").strip().casefold()) for h in headers]
+                if not any(matched): raise ValueError("Excel headers must match existing column names")
+                incoming=[]
+                for row in it:
+                    if not any(v is not None for v in row): continue
+                    values={}
+                    for c,v in zip(matched,row):
+                        if c is None or v is None: continue
+                        t=c["type"]
+                        if t=="checkbox":
+                            if v is True or v==1 or str(v).lower() in ("true","yes"): v=True
+                            elif v is False or v==0 or str(v).lower() in ("false","no"): v=False
+                            else: raise ValueError("Invalid checkbox value")
+                        elif t=="date" and isinstance(v,(date,datetime)): v=v.strftime("%Y-%m-%d")
+                        elif t in ("text","select","case"): v=str(v)
+                        values[c["id"]]=v
+                    incoming.append(values)
+                if not incoming or len(incoming)>2000: raise ValueError("Import 1–2000 rows at a time")
+                return jsonify(store.mutate(sid,{"op":"import","rows":incoming},user["id"],user["manager"])),201
+            finally: wb.close()
+        except store.Missing: return jsonify(error="Sheet not found"),404
+        except (ValueError,TypeError,OverflowError,zipfile.BadZipFile,KeyError): return jsonify(error="Invalid workbook or row data. Check headers and field types."),400
 
     @bp.route("/api/fleet-sheets/<sid>/rows/<rid>",methods=["GET","POST"])
     def row_detail(sid,rid):

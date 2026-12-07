@@ -2,7 +2,6 @@
 import json
 import math
 import uuid
-import re
 import threading
 from backend.storage.db import db_path_for
 from datetime import date
@@ -71,6 +70,27 @@ def settings(db,sid):
     r=db.execute("SELECT data_json FROM fleet_sheet_settings WHERE sheet_id=?",(sid,)).fetchone()
     return json.loads(r[0]) if r else {"views":[],"rules":[]}
 
+def formula_value(c,values):
+    f=c["formula"]
+    a,b=values.get(f["a"]),values.get(f["b"])
+    op=f["op"]
+    if op=="count": return int(a is not None)+int(b is not None)
+    if op=="if": return b if a is True else 0
+    if op=="sum": return (a or 0)+(b or 0)
+    if a is None or b is None: return None
+    if op=="add": result=a+b
+    elif op=="subtract": result=a-b
+    elif op=="multiply": result=a*b
+    elif op=="divide": result=a/b if b else None
+    else: return None
+    return result if result is None or math.isfinite(result) else None
+
+def display_values(cols,values):
+    values=dict(values)
+    for c in cols:
+        if c["type"]=="formula": values[c["id"]]=formula_value(c,values)
+    return values
+
 def detail(sid,offset,limit,q="",sort="",direction="asc"):
     init()
     with read_conn() as db:
@@ -84,22 +104,25 @@ def detail(sid,offset,limit,q="",sort="",direction="asc"):
             args.append(q[:200])
         order="position,id"
         col=next((c for c in cols if c["id"]==sort),None)
-        if col:
+        if col and col["type"]!="formula":
             order="json_extract(values_json, '$.' || ?) "+("DESC" if direction=="desc" else "ASC")+",position,id"
             order_args=[col["id"]]
         else: order_args=[]
         rows=db.execute("SELECT * FROM fleet_sheet_rows WHERE "+where+" ORDER BY "+order+" LIMIT ? OFFSET ?",(*args,*order_args,limit,offset)).fetchall()
         total=db.execute("SELECT COUNT(*) FROM fleet_sheet_rows WHERE "+where,args).fetchone()[0]
         cursor=db.execute("SELECT COALESCE(MAX(id),0) FROM fleet_sheet_audit WHERE sheet_id=?",(sid,)).fetchone()[0]
-        return {"sheet":meta(s),"rows":[{"id":r["id"],"revision":r["revision"],"values":json.loads(r["values_json"])} for r in rows],"total":total,"cursor":cursor,"settings":settings(db,sid)}
+        return {"sheet":meta(s),"rows":[{"id":r["id"],"revision":r["revision"],"values":display_values(cols,json.loads(r["values_json"])),"stored_values":json.loads(r["values_json"])} for r in rows],"total":total,"cursor":cursor,"settings":settings(db,sid)}
 
 def validate(col,v):
-    if v is None: return None
     t=col["type"]
+    if t=="formula": raise ValueError("Calculated columns are read-only")
+    if v is None: return None
     if t=="checkbox" and not isinstance(v,bool): raise ValueError("Expected checkbox")
-    if t=="number" and (type(v) not in (int,float) or not math.isfinite(v)): raise ValueError("Expected finite number")
-    if t in ("text","date","select") and (not isinstance(v,str) or len(v)>10000): raise ValueError("Invalid text")
+    if t=="number" and (type(v) not in (int,float) or not math.isfinite(v) or abs(v)>1e100): raise ValueError("Expected finite number")
+    if t in ("text","date","select","case") and (not isinstance(v,str) or len(v)>10000): raise ValueError("Invalid text")
     if t=="date": date.fromisoformat(v)
+    if t=="case":
+        if not v or len(v)>128 or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for ch in v): raise ValueError("Invalid case ID")
     if t=="select" and v not in col.get("options",[]): raise ValueError("Invalid option")
     return v
 
@@ -117,11 +140,13 @@ def rules_apply(config,values):
 def mutate(sid,body,actor,manager):
     init()
     op=body.get("op")
+    if not isinstance(op,str): raise ValueError("Invalid operation")
+    if op in ("cell","restore","delete_row") and not isinstance(body.get("row"),str): raise ValueError("Invalid row ID")
     with write_tx() as db:
         s=sheet(db,sid)
-        if op in ("rename","column","archive","format","settings"):
+        if op in ("rename","column","archive","format","settings","reorder_column"):
             if not manager: raise PermissionError("Manager access required")
-            if body.get("revision")!=s["revision"]: raise Conflict()
+            if type(body.get("revision")) is not int or body.get("revision")!=s["revision"]: raise Conflict()
             if op=="rename":
                 db.execute("UPDATE fleet_sheets SET name=?,revision=revision+1 WHERE id=?",(clean_name(body.get("name")),sid))
             elif op=="archive":
@@ -134,14 +159,23 @@ def mutate(sid,body,actor,manager):
                 if not isinstance(cfg,dict) or not isinstance(cfg.get("views"),list) or not isinstance(cfg.get("rules"),list) or len(cfg["views"])>20 or len(cfg["rules"])>20: raise ValueError("Invalid settings")
                 views=[]
                 for v in cfg["views"]:
-                    if not isinstance(v,dict) or not isinstance(v.get("q",""),str) or v.get("sort","") not in ids|{""}: raise ValueError("Invalid view")
+                    if not isinstance(v,dict) or not isinstance(v.get("q",""),str) or not isinstance(v.get("sort",""),str) or v.get("sort","") not in ids|{""}: raise ValueError("Invalid view")
                     views.append({"name":clean_name(v.get("name")),"q":v.get("q","")[:200],"sort":v.get("sort",""),"direction":"desc" if v.get("direction")=="desc" else "asc"})
                 rules=[]
                 for r in cfg["rules"]:
-                    if not isinstance(r,dict) or r.get("source") not in checks or r.get("target") not in checks or r["source"]==r["target"]: raise ValueError("Rules require distinct checkbox columns")
+                    if not isinstance(r,dict) or not isinstance(r.get("source"),str) or not isinstance(r.get("target"),str) or r.get("source") not in checks or r.get("target") not in checks or r["source"]==r["target"]: raise ValueError("Rules require distinct checkbox columns")
                     rules.append({"source":r["source"],"target":r["target"]})
                 db.execute("INSERT INTO fleet_sheet_settings(sheet_id,data_json) VALUES(?,?) ON CONFLICT(sheet_id) DO UPDATE SET data_json=excluded.data_json",(sid,json.dumps({"views":views,"rules":rules})))
                 db.execute("UPDATE fleet_sheets SET revision=revision+1 WHERE id=?",(sid,))
+            elif op=="reorder_column":
+                cols=json.loads(s["columns_json"])
+                target=next((i for i,c in enumerate(cols) if c["id"]==body.get("column")),None)
+                delta=body.get("delta")
+                if target is None or type(delta) is not int or delta not in (-1,1): raise ValueError("Invalid column move")
+                dest=target+delta
+                if not 0<=dest<len(cols): raise ValueError("Column is already at the edge")
+                cols[target],cols[dest]=cols[dest],cols[target]
+                db.execute("UPDATE fleet_sheets SET columns_json=?,revision=revision+1 WHERE id=?",(json.dumps(cols),sid))
             elif op=="format":
                 cols=json.loads(s["columns_json"])
                 c=next((c for c in cols if c["id"]==body.get("column")),None)
@@ -157,8 +191,18 @@ def mutate(sid,body,actor,manager):
             else:
                 cols=json.loads(s["columns_json"])
                 kind=body.get("type")
-                if kind not in ("text","number","date","checkbox","select") or len(cols)>=100: raise ValueError("Invalid column type or column limit reached")
+                if kind not in ("text","number","date","checkbox","select","formula","case") or len(cols)>=100: raise ValueError("Invalid column type or column limit reached")
                 col={"id":uuid.uuid4().hex,"name":clean_name(body.get("name")),"type":kind}
+                if kind=="formula":
+                    f=body.get("formula")
+                    if not isinstance(f,dict) or f.get("op") not in ("add","subtract","multiply","divide","sum","count","if"): raise ValueError("Invalid formula")
+                    first=next((c for c in cols if c["id"]==f.get("a")),None)
+                    second=next((c for c in cols if c["id"]==f.get("b")),None)
+                    if not first or not second: raise ValueError("Select two existing source columns")
+                    if f["op"]=="if" and (first["type"]!="checkbox" or second["type"]!="number"): raise ValueError("IF requires checkbox and number")
+                    if f["op"] not in ("if","count") and (first["type"]!="number" or second["type"]!="number"): raise ValueError("Arithmetic requires number columns")
+                    if first["type"]=="formula" or second["type"]=="formula": raise ValueError("Nested formulas are not supported")
+                    col["formula"]={"op":f["op"],"a":first["id"],"b":second["id"]}
                 if kind=="select":
                     opts=body.get("options")
                     if not isinstance(opts,list) or not 1<=len(opts)<=50: raise ValueError("1–50 options required")
@@ -177,7 +221,7 @@ def mutate(sid,body,actor,manager):
         elif op in ("cell","restore","delete_row"):
             r=db.execute("SELECT * FROM fleet_sheet_rows WHERE sheet_id=? AND id=?",(sid,body.get("row"))).fetchone()
             if not r: raise Missing()
-            if body.get("revision")!=r["revision"]: raise Conflict()
+            if type(body.get("revision")) is not int or body.get("revision")!=r["revision"]: raise Conflict()
             if op=="delete_row":
                 if not manager: raise PermissionError("Manager access required")
                 db.execute("DELETE FROM fleet_sheet_rows WHERE id=?",(r["id"],))
@@ -195,7 +239,7 @@ def mutate(sid,body,actor,manager):
                 db.execute("UPDATE fleet_sheet_rows SET values_json=?,revision=revision+1 WHERE id=?",(json.dumps(values,allow_nan=False),r["id"]))
         else: raise ValueError("Unknown operation")
         audit(db,sid,actor,op)
-        return {"ok":True,"revision":r["revision"]+1,"values":values,"before":before} if op in ("cell","restore") else {"ok":True}
+        return {"ok":True,"revision":r["revision"]+1,"values":display_values(json.loads(s["columns_json"]),values),"stored_values":values,"before":before} if op in ("cell","restore") else {"ok":True}
 
 def events(sid,after=0):
     init()
@@ -265,4 +309,4 @@ def export_rows(sid):
         cols=json.loads(s["columns_json"])
         rows=db.execute("SELECT values_json FROM fleet_sheet_rows WHERE sheet_id=? ORDER BY position,id LIMIT 20001",(sid,)).fetchall()
         if len(rows)>20000: raise ValueError("Export limit is 20,000 rows")
-        return cols,[json.loads(r[0]) for r in rows]
+        return cols,[display_values(cols,json.loads(r[0])) for r in rows]
