@@ -9,6 +9,7 @@ import uuid
 from backend.storage.db import db_path_for, read_conn, write_tx
 
 CATEGORIES = ("air", "brakes", "engine", "electrical", "aftertreatment", "reefer", "trailer", "other")
+EQUIPMENT_TYPES = ("", "truck", "trailer", "reefer", "all")
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS parts_manual_items (
@@ -18,6 +19,8 @@ SCHEMA = (
         name TEXT NOT NULL,
         manufacturer TEXT NOT NULL DEFAULT '',
         category TEXT NOT NULL DEFAULT 'other',
+        equipment_type TEXT NOT NULL DEFAULT '',
+        related_context TEXT NOT NULL DEFAULT '',
         location TEXT NOT NULL DEFAULT '',
         oem_numbers_json TEXT NOT NULL DEFAULT '[]',
         compatibility TEXT NOT NULL DEFAULT '',
@@ -53,6 +56,11 @@ def init() -> None:
         with write_tx() as db:
             for stmt in SCHEMA:
                 db.execute(stmt)
+            cols = {r[1] for r in db.execute("PRAGMA table_info(parts_manual_items)").fetchall()}
+            if "equipment_type" not in cols:
+                db.execute("ALTER TABLE parts_manual_items ADD COLUMN equipment_type TEXT NOT NULL DEFAULT ''")
+            if "related_context" not in cols:
+                db.execute("ALTER TABLE parts_manual_items ADD COLUMN related_context TEXT NOT NULL DEFAULT ''")
         _INIT_PATHS.add(path)
 
 
@@ -157,18 +165,26 @@ def _clean_sources(raw) -> list[dict]:
     out: list[dict] = []
     seen: set[str] = set()
     for item in raw:
-        if not isinstance(item, dict):
-            continue
-        url = _safe_http_url(item.get("url") or item.get("link") or "")
-        if not url or url in seen:
-            continue
-        seen.add(url)
-        out.append({
-            "title": _clean_text(item.get("title") or url, 160),
-            "url": url,
-            "source": _clean_text(item.get("source"), 80),
-        })
-        if len(out) >= 8:
+        if isinstance(item, str):
+            url = _safe_http_url(item)
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            out.append({"title": url[:160], "url": url, "source": "", "origin": "user"})
+        elif isinstance(item, dict):
+            url = _safe_http_url(item.get("url") or item.get("link") or "")
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            entry = {
+                "title": _clean_text(item.get("title") or url, 160),
+                "url": url,
+                "source": _clean_text(item.get("source"), 80),
+            }
+            if item.get("origin") in ("user", "web"):
+                entry["origin"] = item["origin"]
+            out.append(entry)
+        if len(out) >= 10:
             break
     return out
 
@@ -185,12 +201,17 @@ def clean_payload(body: dict) -> dict:
     cat = _clean_text(body.get("category"), 30).lower()
     if cat not in CATEGORIES:
         cat = "other"
+    eq_type = _clean_text(body.get("equipment_type"), 20).lower()
+    if eq_type not in EQUIPMENT_TYPES:
+        eq_type = ""
     return {
         "part_number": part_number,
         "part_number_norm": normalize_part_number(part_number),
         "name": name,
         "manufacturer": _clean_text(body.get("manufacturer"), 80),
         "category": cat,
+        "equipment_type": eq_type,
+        "related_context": _clean_multiline(body.get("related_context"), 500),
         "location": _clean_text(body.get("location"), 140),
         "oem_numbers": _clean_str_list(body.get("oem_numbers"), max_items=30, max_len=64),
         "compatibility": _clean_text(body.get("compatibility"), 400),
@@ -220,6 +241,8 @@ def _row_to_dict(row) -> dict:
         "name": row["name"],
         "manufacturer": row["manufacturer"],
         "category": row["category"],
+        "equipment_type": row["equipment_type"] if "equipment_type" in row.keys() else "",
+        "related_context": row["related_context"] if "related_context" in row.keys() else "",
         "location": row["location"],
         "oem_numbers": _jload(row["oem_numbers_json"], []),
         "compatibility": row["compatibility"],
@@ -268,6 +291,8 @@ def _score_part(part: dict, query: str) -> float:
     name_l = (part.get("name") or "").lower()
     mfg_l = (part.get("manufacturer") or "").lower()
     loc_l = (part.get("location") or "").lower()
+    eq_l = (part.get("equipment_type") or "").lower()
+    rel_l = (part.get("related_context") or "").lower()
     compat_l = (part.get("compatibility") or "").lower()
     kw_l = (part.get("keywords") or "").lower()
     summary_l = (part.get("summary") or "").lower()
@@ -278,15 +303,15 @@ def _score_part(part: dict, query: str) -> float:
         score += 70.0
     if q in mfg_l:
         score += 45.0
-    if q in compat_l or q in kw_l:
+    if q in compat_l or q in kw_l or q in rel_l:
         score += 35.0
-    if q in symptoms_l or q in summary_l or q in loc_l or q in specs_l:
+    if q in symptoms_l or q in summary_l or q in loc_l or q in specs_l or q in eq_l:
         score += 25.0
 
     hay = " ".join([
         part.get("part_number", ""),
         " ".join(part.get("oem_numbers") or []),
-        name_l, mfg_l, loc_l, compat_l, kw_l, summary_l, symptoms_l, specs_l,
+        name_l, mfg_l, loc_l, eq_l, rel_l, compat_l, kw_l, summary_l, symptoms_l, specs_l,
     ]).lower()
     hay_tokens = set(re.findall(r"[a-z0-9]{2,}", hay))
     q_tokens = [t for t in re.findall(r"[a-z0-9]{2,}", q) if t not in {"the", "for", "and", "part", "truck"}]
@@ -351,15 +376,17 @@ def create_part(body: dict, actor_id: str = "", actor_name: str = "") -> dict:
     with write_tx() as db:
         db.execute(
             """INSERT INTO parts_manual_items (
-                id, part_number, part_number_norm, name, manufacturer, category, location,
+                id, part_number, part_number_norm, name, manufacturer, category,
+                equipment_type, related_context, location,
                 oem_numbers_json, compatibility, summary, how_it_works,
                 symptoms_json, checks_json, recommended_action,
                 specs_json, photos_json, sources_json, keywords,
                 created_by, created_by_name
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 pid, data["part_number"], data["part_number_norm"], data["name"],
-                data["manufacturer"], data["category"], data["location"],
+                data["manufacturer"], data["category"],
+                data["equipment_type"], data["related_context"], data["location"],
                 json.dumps(data["oem_numbers"]), data["compatibility"],
                 data["summary"], data["how_it_works"],
                 json.dumps(data["symptoms"]), json.dumps(data["checks"]),
@@ -381,7 +408,8 @@ def update_part(part_id: str, body: dict) -> dict | None:
     with write_tx() as db:
         db.execute(
             """UPDATE parts_manual_items SET
-                part_number=?, part_number_norm=?, name=?, manufacturer=?, category=?, location=?,
+                part_number=?, part_number_norm=?, name=?, manufacturer=?, category=?,
+                equipment_type=?, related_context=?, location=?,
                 oem_numbers_json=?, compatibility=?, summary=?, how_it_works=?,
                 symptoms_json=?, checks_json=?, recommended_action=?,
                 specs_json=?, photos_json=?, sources_json=?, keywords=?,
@@ -389,7 +417,8 @@ def update_part(part_id: str, body: dict) -> dict | None:
                WHERE id=?""",
             (
                 data["part_number"], data["part_number_norm"], data["name"],
-                data["manufacturer"], data["category"], data["location"],
+                data["manufacturer"], data["category"],
+                data["equipment_type"], data["related_context"], data["location"],
                 json.dumps(data["oem_numbers"]), data["compatibility"],
                 data["summary"], data["how_it_works"],
                 json.dumps(data["symptoms"]), json.dumps(data["checks"]),

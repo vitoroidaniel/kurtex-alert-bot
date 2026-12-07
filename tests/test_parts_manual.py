@@ -148,6 +148,77 @@ class PartsManualTests(unittest.TestCase):
             self.assertIn("800405", body["draft"]["oem_numbers"])
             self.assertEqual(len(body["draft"]["photos"]), 3)
 
+    def test_user_link_parsing_ssrf_guard_and_equipment_context(self):
+        from backend.ai import parts_ai_lookup as pal
+        # SSRF guard blocks loopback and metadata IPs
+        self.assertFalse(pal._safe_public_url("http://127.0.0.1/admin"))
+        self.assertFalse(pal._safe_public_url("http://169.254.169.254/latest/meta-data/"))
+        self.assertFalse(pal._safe_public_url("file:///etc/passwd"))
+
+        # HTML + JSON-LD Product page parser extracts specs, OEMs, and product photos
+        sample_html = """<!doctype html><html><head>
+        <title>Detroit DD15 Oil Pressure Sensor A4721530928 - FinditParts</title>
+        <meta property="og:site_name" content="FinditParts">
+        <meta property="og:image" content="https://cdn.finditparts.com/og-sensor.jpg">
+        <script type="application/ld+json">{
+          "@context": "https://schema.org",
+          "@type": "Product",
+          "name": "Detroit Diesel Oil Pressure Sensor A4721530928",
+          "brand": {"@type": "Brand", "name": "Detroit Diesel"},
+          "mpn": "A4721530928",
+          "sku": "DDE-A4721530928",
+          "description": "OEM oil pressure sensor for Detroit DD13, DD15, and DD16 heavy duty diesel engines.",
+          "image": ["https://cdn.finditparts.com/sensor-main.jpg", "https://cdn.finditparts.com/sensor-pin.jpg"],
+          "additionalProperty": [{"name": "Thread Size", "value": "M18 x 1.5"}, {"name": "Connector", "value": "3-Pin"}]
+        }</script></head><body><h1>Detroit Oil Pressure Sensor</h1><p>Fits Freightliner Cascadia DD15.</p></body></html>"""
+
+        class _FakeResp:
+            def __init__(self, payload: bytes):
+                self._payload = payload
+                self.headers = {"Content-Type": "text/html; charset=utf-8"}
+            def read(self, n=-1):
+                return self._payload[:n] if n > 0 else self._payload
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        class _FakeOpener:
+            def open(self, req, timeout=5.0):
+                return _FakeResp(sample_html.encode("utf-8"))
+
+        self._login("101", "super_admin", "Manager Dan")
+        with patch.object(pal, "_safe_public_url", return_value=True), \
+             patch("urllib.request.build_opener", return_value=_FakeOpener()), \
+             patch("backend.ai.parts_ai_lookup.search_part_web", return_value=([], "serper")), \
+             patch("backend.ai.parts_ai_lookup.search_part_images", return_value=([], "serper")), \
+             patch.object(api_server, "CLOUDFLARE_ACCOUNT_ID", ""), \
+             patch.object(api_server, "CLOUDFLARE_API_TOKEN", ""):
+            res = self.client.post("/api/parts-manual/ai-enrich", json={
+                "part_number": "A4721530928",
+                "equipment_type": "truck",
+                "related_context": "2021 Freightliner Cascadia DD15 · Unit 1204 · Oil pressure sensor fault",
+                "source_urls": "https://www.finditparts.com/products/a4721530928",
+            })
+            self.assertEqual(res.status_code, 200)
+            body = res.get_json()
+            self.assertEqual(body["links_submitted"], 1)
+            self.assertEqual(body["links_parsed"], 1)
+            draft = body["draft"]
+            self.assertEqual(draft["equipment_type"], "truck")
+            self.assertIn("Unit 1204", draft["related_context"])
+            self.assertIn("DDE-A4721530928", draft["oem_numbers"])
+            self.assertGreaterEqual(len(draft["photos"]), 2)
+            self.assertEqual(draft["sources"][0]["origin"], "user")
+            self.assertEqual(draft["sources"][0]["url"], "https://www.finditparts.com/products/a4721530928")
+
+            # Save and verify search matches by related_context (unit number)
+            saved = self.client.post("/api/parts-manual", json=draft)
+            self.assertEqual(saved.status_code, 201)
+            found = self.client.get("/api/parts-manual?q=1204").get_json()["items"]
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0]["part_number"], "A4721530928")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3487,7 +3487,10 @@ def api_parts_manual_ai_enrich():
             name=body.get("name") or "",
             manufacturer=body.get("manufacturer") or "",
             category=body.get("category") or "",
+            equipment_type=body.get("equipment_type") or "",
+            related_context=body.get("related_context") or "",
             notes=body.get("notes") or "",
+            source_urls=body.get("source_urls") or "",
             ai_fn=ai_callable,
         )
         return jsonify({"ok": True, **result})
@@ -3534,16 +3537,20 @@ def api_parts_manual_refresh_ai(part_id):
         return jsonify({"ok": False, "error": "Part not found"}), 404
     ai_callable = _parts_manual_ai_call if (CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN) else None
     try:
+        saved_user_urls = [s["url"] for s in (existing.get("sources") or []) if s.get("url") and s.get("origin") == "user"]
         res = enrich_part_with_ai(
             part_number=existing.get("part_number") or "",
             name=existing.get("name") or "",
             manufacturer=existing.get("manufacturer") or "",
             category=existing.get("category") or "",
+            equipment_type=existing.get("equipment_type") or "",
+            related_context=existing.get("related_context") or "",
             notes=existing.get("compatibility") or "",
+            source_urls=saved_user_urls,
             ai_fn=ai_callable,
         )
         updated = pm_store.update_part(part_id, res["draft"])
-        return jsonify({"ok": True, "item": updated, "ai_used": res["ai_used"], "photo_count": res["photo_count"], "web_hits": res["web_hits"]})
+        return jsonify({"ok": True, "item": updated, "ai_used": res["ai_used"], "photo_count": res["photo_count"], "web_hits": res["web_hits"], "links_parsed": res["links_parsed"]})
     except Exception as exc:
         logger.exception("Parts AI refresh failed")
         return jsonify({"ok": False, "error": str(exc) or "AI refresh failed"}), 500
