@@ -1,0 +1,153 @@
+import json
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from api import server as api_server
+from backend.storage import db as kurtex_db
+from backend.storage import parts_manual_store as pm_store
+
+
+class PartsManualTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self._old_data_dir = os.environ.get("DATA_DIR")
+        os.environ["DATA_DIR"] = self.tmp.name
+        kurtex_db.close_all_connections()
+        pm_store._INIT_PATHS.clear()
+        api_server.app.config["TESTING"] = True
+        self.client = api_server.app.test_client()
+
+    def tearDown(self):
+        kurtex_db.close_all_connections()
+        pm_store._INIT_PATHS.clear()
+        if self._old_data_dir is None:
+            os.environ.pop("DATA_DIR", None)
+        else:
+            os.environ["DATA_DIR"] = self._old_data_dir
+        self.tmp.cleanup()
+
+    def _login(self, uid="101", role="super_admin", name="Manager Dan"):
+        with self.client.session_transaction() as sess:
+            sess["user"] = {"id": int(uid), "name": name, "role": role, "username": "dan"}
+
+    def test_starts_empty_and_supports_crud_and_fuzzy_search(self):
+        self._login("101", "super_admin", "Manager Dan")
+        r = self.client.get("/api/parts-manual")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()["items"], [])
+
+        created = self.client.post("/api/parts-manual", json={
+            "part_number": "W01-358-9781",
+            "name": "Firestone Air Spring 9781",
+            "manufacturer": "Firestone",
+            "category": "air",
+            "location": "Drive axle suspension",
+            "oem_numbers": ["1R12-603", "AS9781", "C81-1013"],
+            "compatibility": "Freightliner Cascadia, Kenworth T680",
+            "summary": "Heavy-duty rolling lobe air spring for rear drive suspension.",
+            "how_it_works": "Supports axle load and maintains ride height with compressed air.",
+            "symptoms": ["Leaning chassis", "Audible air leak"],
+            "checks": ["Compare ride height left vs right", "Soap-test fittings"],
+            "recommended_action": "Replace damaged air spring and verify ride height.",
+            "specs": [{"label": "Extended Height", "value": "23.0 in"}, {"label": "Type", "value": "Rolling Lobe"}],
+            "photos": [
+                {"image_url": "https://example.com/air1.jpg", "source_url": "https://finditparts.com/9781", "title": "Firestone 9781"},
+                {"image_url": "https://example.com/air2.jpg", "source_url": "https://fleetpride.com/9781", "title": "Side view"},
+            ],
+            "keywords": "airbag suspension bellows",
+        })
+        self.assertEqual(created.status_code, 201)
+        part = created.get_json()["item"]
+        pid = part["id"]
+        self.assertEqual(part["part_number"], "W01-358-9781")
+        self.assertEqual(len(part["photos"]), 2)
+
+        # Normalized part number lookup (no dashes)
+        s1 = self.client.get("/api/parts-manual?q=w013589781").get_json()["items"]
+        self.assertEqual([x["id"] for x in s1], [pid])
+
+        # Cross-reference OEM number lookup
+        s2 = self.client.get("/api/parts-manual?q=1r12603").get_json()["items"]
+        self.assertEqual([x["id"] for x in s2], [pid])
+
+        # Typo-tolerant lookup ("fireston" / "bellowz")
+        s3 = self.client.get("/api/parts-manual?q=fireston").get_json()["items"]
+        self.assertEqual([x["id"] for x in s3], [pid])
+
+        # Category filter excludes mismatch
+        s4 = self.client.get("/api/parts-manual?category=reefer").get_json()["items"]
+        self.assertEqual(s4, [])
+
+        # Regular user cannot delete manager's part, but can add & delete own part
+        self._login("202", "agent", "Agent Sam")
+        del_denied = self.client.delete(f"/api/parts-manual/{pid}")
+        self.assertEqual(del_denied.status_code, 403)
+
+        own = self.client.post("/api/parts-manual", json={
+            "part_number": "286171",
+            "name": "Bendix AD-9 Purge Valve Kit",
+            "manufacturer": "Bendix",
+            "category": "air",
+        })
+        self.assertEqual(own.status_code, 201)
+        own_id = own.get_json()["item"]["id"]
+        self.assertEqual(self.client.delete(f"/api/parts-manual/{own_id}").status_code, 200)
+
+        # Manager can update & delete
+        self._login("101", "super_admin", "Manager Dan")
+        upd = self.client.put(f"/api/parts-manual/{pid}", json={"location": "Rear drive axle"})
+        self.assertEqual(upd.status_code, 200)
+        self.assertEqual(upd.get_json()["item"]["location"], "Rear drive axle")
+        self.assertEqual(self.client.delete(f"/api/parts-manual/{pid}").status_code, 200)
+
+    def test_ai_enrich_combines_web_images_and_structured_ai_output(self):
+        self._login("101", "super_admin", "Manager Dan")
+        fake_web = ([{
+            "title": "Bendix 5004050X AD-9 Purge Valve Kit - FinditParts",
+            "url": "https://www.finditparts.com/products/bendix-5004050x",
+            "snippet": "OEM Bendix 5004050X purge valve kit with heater for AD-9 air dryers. Replaces 800405, 109686.",
+            "source": "finditparts.com",
+            "attributes": {"Voltage": "12V"},
+        }], "serper")
+        fake_imgs = ([
+            {"image_url": "https://cdn.finditparts.com/5004050x-1.jpg", "thumbnail_url": "https://cdn.finditparts.com/5004050x-1.jpg", "source_url": "https://www.finditparts.com/products/bendix-5004050x", "title": "Bendix 5004050X Front", "source": "FinditParts"},
+            {"image_url": "https://cdn.fleetpride.com/5004050x-2.jpg", "thumbnail_url": "https://cdn.fleetpride.com/5004050x-2.jpg", "source_url": "https://www.fleetpride.com/parts/5004050x", "title": "Bendix 5004050X Kit", "source": "FleetPride"},
+            {"image_url": "https://cdn.bendix.com/5004050x-3.jpg", "thumbnail_url": "https://cdn.bendix.com/5004050x-3.jpg", "source_url": "https://www.bendix.com/5004050x", "title": "Bendix Diagram", "source": "Bendix"},
+        ], "serper")
+        fake_ai_json = json.dumps({
+            "part_number": "5004050X",
+            "name": "Bendix AD-9 Purge Valve Kit",
+            "manufacturer": "Bendix",
+            "category": "air",
+            "location": "Bottom of AD-9 air dryer housing",
+            "oem_numbers": ["800405", "109686"],
+            "compatibility": "Heavy-duty Class 8 trucks equipped with Bendix AD-9 air dryers",
+            "summary": "Replacement hard-seat purge valve assembly for Bendix AD-9 air dryers.",
+            "how_it_works": "Opens during compressor unload to expel moisture and contaminants from the desiccant cartridge.",
+            "symptoms": ["Continuous air leak at purge port", "Moisture in air tanks", "Slow pressure build"],
+            "checks": ["Drain system air pressure completely before service", "Inspect purge port for oil/carbon fouling"],
+            "recommended_action": "Replace purge valve kit and check air compressor for oil carryover.",
+            "specs": [{"label": "Application", "value": "Bendix AD-9"}, {"label": "Voltage", "value": "12V"}],
+            "keywords": "bendix ad9 purge valve air dryer 5004050x",
+        })
+
+        with patch("backend.ai.parts_ai_lookup.search_part_web", return_value=fake_web), \
+             patch("backend.ai.parts_ai_lookup.search_part_images", return_value=fake_imgs), \
+             patch.object(api_server, "CLOUDFLARE_ACCOUNT_ID", "acct"), \
+             patch.object(api_server, "CLOUDFLARE_API_TOKEN", "tok"), \
+             patch.object(api_server, "_cf_ai", return_value=fake_ai_json):
+            res = self.client.post("/api/parts-manual/ai-enrich", json={"part_number": "5004050X"})
+            self.assertEqual(res.status_code, 200)
+            body = res.get_json()
+            self.assertTrue(body["ok"])
+            self.assertTrue(body["ai_used"])
+            self.assertEqual(body["photo_count"], 3)
+            self.assertEqual(body["draft"]["name"], "Bendix AD-9 Purge Valve Kit")
+            self.assertIn("800405", body["draft"]["oem_numbers"])
+            self.assertEqual(len(body["draft"]["photos"]), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

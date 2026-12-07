@@ -3402,9 +3402,13 @@ def api_part_search():
     if not q:
         return jsonify({"ok": False, "error": "Enter a part name or part number"}), 400
     q = q[:120]
-    part_number_like = bool(len(q) >= 5 and re.search(r"[A-Za-z]", q) and re.search(r"\d", q) and re.fullmatch(r"[A-Za-z0-9._\-/]+", q))
-    keywords = "OEM part number exact match heavy duty truck" if part_number_like else "heavy duty truck component OEM replacement"
-    results, provider = _serper_part_images(q, "", keywords, 4)
+    from backend.ai.parts_ai_lookup import search_part_images
+    part_number_like = bool(len(q) >= 4 and re.search(r"\d", q) and re.fullmatch(r"[A-Za-z0-9._\-/ ]+", q))
+    results, provider = search_part_images(
+        part_number=q if part_number_like else "",
+        name="" if part_number_like else q,
+        limit=8,
+    )
     return jsonify({
         "ok": True,
         "query": q,
@@ -3420,15 +3424,129 @@ def api_part_image():
         return jsonify({"ok": False, "error": "unauthorized"}), 401
     q = (request.args.get("q") or "").strip()
     cat = (request.args.get("cat") or "").strip()
-    keywords = (request.args.get("keywords") or "").strip()
-    if not q:
+    pn = (request.args.get("part_number") or "").strip()
+    mfg = (request.args.get("manufacturer") or "").strip()
+    if not q and not pn:
         return jsonify({"ok": False, "error": "Missing part query"}), 400
-    results, provider = _serper_part_images(q, cat, keywords, 4)
+    from backend.ai.parts_ai_lookup import search_part_images
+    results, provider = search_part_images(part_number=pn, name=q, manufacturer=mfg, category=cat, limit=8)
     return jsonify({
         "ok": bool(results), "results": results, "result": results[0] if results else None,
         "provider": provider,
         "configured": bool(os.getenv("SERPER_API_KEY", "").strip()),
     })
+
+
+def _is_parts_manager(user):
+    return _current_viewer_role(user) in ("developer", "super_admin", "manager", "admin")
+
+
+def _parts_manual_ai_call(messages, max_tokens=1400, temperature=0.15):
+    return _cf_ai(messages, max_tokens=max_tokens, temperature=temperature)
+
+
+@app.route("/api/parts-manual", methods=["GET", "POST"])
+def api_parts_manual():
+    user = session.get("user")
+    if not user:
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    from backend.storage import parts_manual_store as pm_store
+    if request.method == "GET":
+        q = (request.args.get("q") or "").strip()
+        category = (request.args.get("category") or "all").strip().lower()
+        items = pm_store.list_parts(q=q, category=category)
+        return jsonify({
+            "ok": True,
+            "items": items,
+            "total": len(items),
+            "can_manage": _is_parts_manager(user),
+            "serper_configured": bool(os.getenv("SERPER_API_KEY", "").strip()),
+            "ai_configured": bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN),
+        })
+    body = request.get_json(silent=True) or {}
+    actor_id = str(user.get("id") or "")
+    actor_name = str(user.get("name") or user.get("first_name") or user.get("username") or "Agent").strip()
+    try:
+        item = pm_store.create_part(body, actor_id=actor_id, actor_name=actor_name)
+        return jsonify({"ok": True, "item": item}), 201
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@app.route("/api/parts-manual/ai-enrich", methods=["POST"])
+def api_parts_manual_ai_enrich():
+    user = session.get("user")
+    if not user:
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    body = request.get_json(silent=True) or {}
+    from backend.ai.parts_ai_lookup import enrich_part_with_ai
+    ai_callable = _parts_manual_ai_call if (CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN) else None
+    try:
+        result = enrich_part_with_ai(
+            part_number=body.get("part_number") or "",
+            name=body.get("name") or "",
+            manufacturer=body.get("manufacturer") or "",
+            category=body.get("category") or "",
+            notes=body.get("notes") or "",
+            ai_fn=ai_callable,
+        )
+        return jsonify({"ok": True, **result})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logger.exception("Parts AI enrich failed")
+        return jsonify({"ok": False, "error": str(exc) or "AI enrichment failed"}), 500
+
+
+@app.route("/api/parts-manual/<part_id>", methods=["GET", "PUT", "DELETE"])
+def api_parts_manual_item(part_id):
+    user = session.get("user")
+    if not user:
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    from backend.storage import parts_manual_store as pm_store
+    existing = pm_store.get_part(part_id)
+    if not existing:
+        return jsonify({"ok": False, "error": "Part not found"}), 404
+    if request.method == "GET":
+        return jsonify({"ok": True, "item": existing})
+    if request.method == "DELETE":
+        if not (_is_parts_manager(user) or str(existing.get("created_by") or "") == str(user.get("id") or "")):
+            return jsonify({"ok": False, "error": "Only managers or the creator can delete this part."}), 403
+        pm_store.delete_part(part_id)
+        return jsonify({"ok": True})
+    body = request.get_json(silent=True) or {}
+    try:
+        updated = pm_store.update_part(part_id, body)
+        return jsonify({"ok": True, "item": updated})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@app.route("/api/parts-manual/<part_id>/refresh-ai", methods=["POST"])
+def api_parts_manual_refresh_ai(part_id):
+    user = session.get("user")
+    if not user:
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    from backend.storage import parts_manual_store as pm_store
+    from backend.ai.parts_ai_lookup import enrich_part_with_ai
+    existing = pm_store.get_part(part_id)
+    if not existing:
+        return jsonify({"ok": False, "error": "Part not found"}), 404
+    ai_callable = _parts_manual_ai_call if (CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN) else None
+    try:
+        res = enrich_part_with_ai(
+            part_number=existing.get("part_number") or "",
+            name=existing.get("name") or "",
+            manufacturer=existing.get("manufacturer") or "",
+            category=existing.get("category") or "",
+            notes=existing.get("compatibility") or "",
+            ai_fn=ai_callable,
+        )
+        updated = pm_store.update_part(part_id, res["draft"])
+        return jsonify({"ok": True, "item": updated, "ai_used": res["ai_used"], "photo_count": res["photo_count"], "web_hits": res["web_hits"]})
+    except Exception as exc:
+        logger.exception("Parts AI refresh failed")
+        return jsonify({"ok": False, "error": str(exc) or "AI refresh failed"}), 500
 
 _stats_cache_lock = Lock()
 _stats_cache = {"entry": None}
@@ -5010,6 +5128,7 @@ def api_fleet():
                 "case_id": c.get("id",""),
                 "status": "active" if status in active_statuses else "repaired",
                 "case_status": status,
+                "report_count": int(unit_counts.get((unit, vtype), 1)),
                 "issue": c.get("issue_text") or c.get("description") or "",
                 "driver": c.get("report_driver") or c.get("driver_name") or "",
                 "opened": fmt_dt(c.get("opened_at")),
@@ -5021,7 +5140,8 @@ def api_fleet():
             key=lambda x: (x["status"] != "active", x["vtype"], x["unit"])
         )
         payload = {
-            "total_reports": total, "truck_count": truck_count,
+            "total_reports": total, "unique_units": len(fleet_status),
+            "truck_count": truck_count,
             "trailer_count": trailer_count, "reefer_count": reefer_count,
             "active_units": active_units,
             "repaired_units": repaired_units,

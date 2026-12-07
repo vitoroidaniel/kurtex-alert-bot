@@ -1,0 +1,408 @@
+"""SQLite-backed Parts Manual catalog with high-accuracy fuzzy & OEM cross-reference search."""
+from __future__ import annotations
+
+from difflib import SequenceMatcher
+import json
+import re
+import threading
+import uuid
+from backend.storage.db import db_path_for, read_conn, write_tx
+
+CATEGORIES = ("air", "brakes", "engine", "electrical", "aftertreatment", "reefer", "trailer", "other")
+
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS parts_manual_items (
+        id TEXT PRIMARY KEY,
+        part_number TEXT NOT NULL DEFAULT '',
+        part_number_norm TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL,
+        manufacturer TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT 'other',
+        location TEXT NOT NULL DEFAULT '',
+        oem_numbers_json TEXT NOT NULL DEFAULT '[]',
+        compatibility TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL DEFAULT '',
+        how_it_works TEXT NOT NULL DEFAULT '',
+        symptoms_json TEXT NOT NULL DEFAULT '[]',
+        checks_json TEXT NOT NULL DEFAULT '[]',
+        recommended_action TEXT NOT NULL DEFAULT '',
+        specs_json TEXT NOT NULL DEFAULT '[]',
+        photos_json TEXT NOT NULL DEFAULT '[]',
+        sources_json TEXT NOT NULL DEFAULT '[]',
+        keywords TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL DEFAULT '',
+        created_by_name TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_parts_manual_cat ON parts_manual_items(category, updated_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_parts_manual_pn ON parts_manual_items(part_number_norm)",
+)
+
+_INIT_LOCK = threading.Lock()
+_INIT_PATHS: set[str] = set()
+
+
+def init() -> None:
+    path = str(db_path_for())
+    if path in _INIT_PATHS:
+        return
+    with _INIT_LOCK:
+        if path in _INIT_PATHS:
+            return
+        with write_tx() as db:
+            for stmt in SCHEMA:
+                db.execute(stmt)
+        _INIT_PATHS.add(path)
+
+
+def normalize_part_number(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+
+
+def _clean_text(value, limit: int = 200) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
+
+
+def _clean_multiline(value, limit: int = 2000) -> str:
+    return str(value or "").strip()[:limit]
+
+
+def _clean_str_list(raw, max_items: int = 15, max_len: int = 260) -> list[str]:
+    if isinstance(raw, str):
+        raw = [x.strip() for x in re.split(r"[\r\n,]+", raw) if x.strip()]
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        txt = _clean_text(item, max_len)
+        if not txt:
+            continue
+        key = txt.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(txt)
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def _clean_specs(raw) -> list[dict]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        label = _clean_text(item.get("label") or item.get("name"), 80)
+        value = _clean_text(item.get("value"), 180)
+        if not label or not value:
+            continue
+        key = label.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"label": label, "value": value})
+        if len(out) >= 20:
+            break
+    return out
+
+
+def _safe_http_url(url: str) -> str:
+    u = str(url or "").strip()
+    if len(u) > 1200 or any(ch in u for ch in ("\r", "\n", "\x00", " ")):
+        return ""
+    if not u.startswith(("http://", "https://")):
+        return ""
+    return u
+
+
+def _clean_photos(raw) -> list[dict]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in raw:
+        if isinstance(item, str):
+            img = _safe_http_url(item)
+            if not img or img in seen:
+                continue
+            seen.add(img)
+            out.append({"image_url": img, "thumbnail_url": img, "source_url": img, "title": "", "source": ""})
+        elif isinstance(item, dict):
+            img = _safe_http_url(item.get("image_url") or item.get("url") or "")
+            if not img or img in seen:
+                continue
+            seen.add(img)
+            thumb = _safe_http_url(item.get("thumbnail_url") or "") or img
+            src_url = _safe_http_url(item.get("source_url") or "") or img
+            out.append({
+                "image_url": img,
+                "thumbnail_url": thumb,
+                "source_url": src_url,
+                "title": _clean_text(item.get("title"), 160),
+                "source": _clean_text(item.get("source"), 80),
+            })
+        if len(out) >= 10:
+            break
+    return out
+
+
+def _clean_sources(raw) -> list[dict]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        url = _safe_http_url(item.get("url") or item.get("link") or "")
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        out.append({
+            "title": _clean_text(item.get("title") or url, 160),
+            "url": url,
+            "source": _clean_text(item.get("source"), 80),
+        })
+        if len(out) >= 8:
+            break
+    return out
+
+
+def clean_payload(body: dict) -> dict:
+    if not isinstance(body, dict):
+        raise ValueError("Invalid part payload")
+    name = _clean_text(body.get("name"), 160)
+    part_number = _clean_text(body.get("part_number"), 80)
+    if not name and part_number:
+        name = part_number
+    if not name:
+        raise ValueError("Part name or part number is required")
+    cat = _clean_text(body.get("category"), 30).lower()
+    if cat not in CATEGORIES:
+        cat = "other"
+    return {
+        "part_number": part_number,
+        "part_number_norm": normalize_part_number(part_number),
+        "name": name,
+        "manufacturer": _clean_text(body.get("manufacturer"), 80),
+        "category": cat,
+        "location": _clean_text(body.get("location"), 140),
+        "oem_numbers": _clean_str_list(body.get("oem_numbers"), max_items=30, max_len=64),
+        "compatibility": _clean_text(body.get("compatibility"), 400),
+        "summary": _clean_multiline(body.get("summary"), 1200),
+        "how_it_works": _clean_multiline(body.get("how_it_works"), 2000),
+        "symptoms": _clean_str_list(body.get("symptoms"), max_items=15, max_len=240),
+        "checks": _clean_str_list(body.get("checks"), max_items=15, max_len=260),
+        "recommended_action": _clean_multiline(body.get("recommended_action"), 2000),
+        "specs": _clean_specs(body.get("specs")),
+        "photos": _clean_photos(body.get("photos")),
+        "sources": _clean_sources(body.get("sources")),
+        "keywords": _clean_text(body.get("keywords"), 500),
+    }
+
+
+def _row_to_dict(row) -> dict:
+    def _jload(raw, fallback):
+        try:
+            v = json.loads(raw or "")
+            return v if isinstance(v, type(fallback)) else fallback
+        except Exception:
+            return fallback
+
+    return {
+        "id": row["id"],
+        "part_number": row["part_number"],
+        "name": row["name"],
+        "manufacturer": row["manufacturer"],
+        "category": row["category"],
+        "location": row["location"],
+        "oem_numbers": _jload(row["oem_numbers_json"], []),
+        "compatibility": row["compatibility"],
+        "summary": row["summary"],
+        "how_it_works": row["how_it_works"],
+        "symptoms": _jload(row["symptoms_json"], []),
+        "checks": _jload(row["checks_json"], []),
+        "recommended_action": row["recommended_action"],
+        "specs": _jload(row["specs_json"], []),
+        "photos": _jload(row["photos_json"], []),
+        "sources": _jload(row["sources_json"], []),
+        "keywords": row["keywords"],
+        "created_by": row["created_by"],
+        "created_by_name": row["created_by_name"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _score_part(part: dict, query: str) -> float:
+    q = query.strip().lower()
+    if not q:
+        return 1.0
+    q_norm = normalize_part_number(q)
+    score = 0.0
+
+    pn_norm = normalize_part_number(part.get("part_number", ""))
+    oem_norms = [normalize_part_number(x) for x in (part.get("oem_numbers") or []) if x]
+
+    if q_norm and pn_norm:
+        if q_norm == pn_norm:
+            score += 140.0
+        elif pn_norm.startswith(q_norm) or pn_norm.endswith(q_norm):
+            score += 95.0
+        elif len(q_norm) >= 3 and q_norm in pn_norm:
+            score += 75.0
+        elif len(pn_norm) >= 4 and pn_norm in q_norm:
+            score += 70.0
+
+    if q_norm and oem_norms:
+        if any(q_norm == o for o in oem_norms):
+            score += 125.0
+        elif any(len(q_norm) >= 3 and (q_norm in o or o in q_norm) for o in oem_norms):
+            score += 80.0
+
+    name_l = (part.get("name") or "").lower()
+    mfg_l = (part.get("manufacturer") or "").lower()
+    loc_l = (part.get("location") or "").lower()
+    compat_l = (part.get("compatibility") or "").lower()
+    kw_l = (part.get("keywords") or "").lower()
+    summary_l = (part.get("summary") or "").lower()
+    symptoms_l = " ".join(part.get("symptoms") or []).lower()
+    specs_l = " ".join(f"{s.get('label','')} {s.get('value','')}" for s in (part.get("specs") or [])).lower()
+
+    if q in name_l:
+        score += 70.0
+    if q in mfg_l:
+        score += 45.0
+    if q in compat_l or q in kw_l:
+        score += 35.0
+    if q in symptoms_l or q in summary_l or q in loc_l or q in specs_l:
+        score += 25.0
+
+    hay = " ".join([
+        part.get("part_number", ""),
+        " ".join(part.get("oem_numbers") or []),
+        name_l, mfg_l, loc_l, compat_l, kw_l, summary_l, symptoms_l, specs_l,
+    ]).lower()
+    hay_tokens = set(re.findall(r"[a-z0-9]{2,}", hay))
+    q_tokens = [t for t in re.findall(r"[a-z0-9]{2,}", q) if t not in {"the", "for", "and", "part", "truck"}]
+
+    if q_tokens:
+        matched = 0
+        for tok in q_tokens:
+            if tok in hay:
+                matched += 1
+                score += 18.0
+            elif len(tok) >= 4:
+                # Typo tolerance (e.g. "altrenator" -> "alternator", "thermostatt" -> "thermostat")
+                best_ratio = max((SequenceMatcher(None, tok, ht).ratio() for ht in hay_tokens if abs(len(ht) - len(tok)) <= 2), default=0.0)
+                if best_ratio >= 0.78:
+                    matched += 1
+                    score += 12.0 * best_ratio
+        if matched == len(q_tokens):
+            score += 30.0
+        elif matched == 0 and score == 0.0:
+            return 0.0
+
+    return score
+
+
+def list_parts(q: str = "", category: str = "all") -> list[dict]:
+    init()
+    cat = (category or "all").strip().lower()
+    with read_conn() as db:
+        if cat and cat != "all" and cat in CATEGORIES:
+            rows = db.execute(
+                "SELECT * FROM parts_manual_items WHERE category=? ORDER BY updated_at DESC, name ASC",
+                (cat,),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                "SELECT * FROM parts_manual_items ORDER BY updated_at DESC, name ASC"
+            ).fetchall()
+    items = [_row_to_dict(r) for r in rows]
+    query = (q or "").strip()
+    if not query:
+        return items
+    scored = []
+    for item in items:
+        sc = _score_part(item, query)
+        if sc > 0:
+            scored.append((sc, item))
+    scored.sort(key=lambda pair: (-pair[0], pair[1].get("updated_at") or ""), reverse=False)
+    return [item for _, item in scored]
+
+
+def get_part(part_id: str) -> dict | None:
+    init()
+    with read_conn() as db:
+        row = db.execute("SELECT * FROM parts_manual_items WHERE id=?", (part_id,)).fetchone()
+    return _row_to_dict(row) if row else None
+
+
+def create_part(body: dict, actor_id: str = "", actor_name: str = "") -> dict:
+    init()
+    data = clean_payload(body)
+    pid = uuid.uuid4().hex[:16]
+    with write_tx() as db:
+        db.execute(
+            """INSERT INTO parts_manual_items (
+                id, part_number, part_number_norm, name, manufacturer, category, location,
+                oem_numbers_json, compatibility, summary, how_it_works,
+                symptoms_json, checks_json, recommended_action,
+                specs_json, photos_json, sources_json, keywords,
+                created_by, created_by_name
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                pid, data["part_number"], data["part_number_norm"], data["name"],
+                data["manufacturer"], data["category"], data["location"],
+                json.dumps(data["oem_numbers"]), data["compatibility"],
+                data["summary"], data["how_it_works"],
+                json.dumps(data["symptoms"]), json.dumps(data["checks"]),
+                data["recommended_action"], json.dumps(data["specs"]),
+                json.dumps(data["photos"]), json.dumps(data["sources"]),
+                data["keywords"], str(actor_id or ""), str(actor_name or "")[:100],
+            ),
+        )
+    return get_part(pid)
+
+
+def update_part(part_id: str, body: dict) -> dict | None:
+    init()
+    existing = get_part(part_id)
+    if not existing:
+        return None
+    merged = {**existing, **(body or {})}
+    data = clean_payload(merged)
+    with write_tx() as db:
+        db.execute(
+            """UPDATE parts_manual_items SET
+                part_number=?, part_number_norm=?, name=?, manufacturer=?, category=?, location=?,
+                oem_numbers_json=?, compatibility=?, summary=?, how_it_works=?,
+                symptoms_json=?, checks_json=?, recommended_action=?,
+                specs_json=?, photos_json=?, sources_json=?, keywords=?,
+                updated_at=CURRENT_TIMESTAMP
+               WHERE id=?""",
+            (
+                data["part_number"], data["part_number_norm"], data["name"],
+                data["manufacturer"], data["category"], data["location"],
+                json.dumps(data["oem_numbers"]), data["compatibility"],
+                data["summary"], data["how_it_works"],
+                json.dumps(data["symptoms"]), json.dumps(data["checks"]),
+                data["recommended_action"], json.dumps(data["specs"]),
+                json.dumps(data["photos"]), json.dumps(data["sources"]),
+                data["keywords"], part_id,
+            ),
+        )
+    return get_part(part_id)
+
+
+def delete_part(part_id: str) -> bool:
+    init()
+    with write_tx() as db:
+        cur = db.execute("DELETE FROM parts_manual_items WHERE id=?", (part_id,))
+        return cur.rowcount > 0
