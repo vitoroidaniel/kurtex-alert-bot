@@ -3459,6 +3459,47 @@ def api_parts_visual_asset(digest):
     return response
 
 
+@app.route("/api/parts-manual/manual-photos/<photo_id>", methods=["GET"])
+def api_parts_manual_photo_bytes(photo_id):
+    if not session.get("user"):
+        return jsonify(ok=False,error="unauthorized"),401
+    from backend.storage.parts_manual_photos import read
+    if not re.fullmatch(r"[a-f0-9]{32}",photo_id):
+        return jsonify(ok=False,error="Photo not found"),404
+    data=read(photo_id)
+    if data is None:
+        return jsonify(ok=False,error="Photo not found"),404
+    response=Response(data,mimetype="image/jpeg")
+    response.headers["Cache-Control"]="private, max-age=3600"
+    response.headers["X-Content-Type-Options"]="nosniff"
+    return response
+
+
+@app.route("/api/parts-manual/<part_id>/manual-photos", methods=["POST"])
+def api_parts_manual_photos(part_id):
+    user=session.get("user")
+    if not user:
+        return jsonify(ok=False,error="unauthorized"),401
+    from backend.storage import parts_manual_photos as photos, parts_manual_store as store
+    from backend.storage.parts_visual_store import present
+    if not store.get_part(part_id):
+        return jsonify(ok=False,error="Part not found"),404
+    try:
+        uploaded=request.files.get("image")
+        if uploaded is not None:
+            photos.add(part_id,str(user.get("id") or ""),raw=uploaded.stream.read(photos.MAX_UPLOAD+1))
+        else:
+            body=request.get_json(silent=True) or {}
+            action=body.get("action","add")
+            if action=="add":
+                photos.add(part_id,str(user.get("id") or ""),url=body.get("url"))
+            else:
+                photos.change(part_id,str(body.get("photo_id") or ""),action)
+        return jsonify(ok=True,item=present(store.get_part(part_id)))
+    except ValueError as exc:
+        return jsonify(ok=False,error=str(exc)),400
+
+
 @app.route("/api/parts-manual", methods=["GET", "POST"])
 def api_parts_manual():
     user = session.get("user")
