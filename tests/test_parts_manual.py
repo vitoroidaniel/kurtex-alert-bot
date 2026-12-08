@@ -384,6 +384,66 @@ class PartsManualTests(unittest.TestCase):
             self.assertEqual([q["shop"] for q in quotes], ["Ohio Peterbilt", "FleetPride"])
             self.assertEqual([q["price"] for q in quotes], ["$63.33", "$67.95"])
 
+    def test_similar_cases_matches_replaced_part_number_and_oem(self):
+        self._login("101", "super_admin", "Manager Dan")
+        created = self.client.post("/api/parts-manual", json={
+            "part_number": "2180879PE",
+            "name": "Paccar Engine Coolant Thermostat",
+            "manufacturer": "Paccar",
+            "category": "engine",
+            "oem_numbers": ["2124041PE"],
+        })
+        self.assertEqual(created.status_code, 201)
+        pid = created.get_json()["item"]["id"]
+
+        fake_cases = [
+            {
+                "id": "case-thermostat-1",
+                "unit_number": "1204",
+                "vehicle_type": "truck",
+                "driver_name": "Alex M",
+                "group_name": "Fleet A",
+                "status": "closed",
+                "opened_at": "2026-11-20T14:00:00Z",
+                "issue_text": "Engine overheating on I-80",
+                "part_number": "2180879PE",
+                "resolution": "Replaced engine coolant thermostat",
+                "shop_info": "TA Truck Service",
+                "amount": "$420",
+            },
+            {
+                "id": "case-thermostat-oem",
+                "unit_number": "1409",
+                "vehicle_type": "truck",
+                "driver_name": "Dan R",
+                "group_name": "Fleet B",
+                "status": "closed",
+                "opened_at": "2026-11-18T10:00:00Z",
+                "issue_text": "Coolant temp high",
+                "replaced_part_numbers": "2124041PE",
+            },
+            {
+                "id": "case-unrelated",
+                "unit_number": "1550",
+                "vehicle_type": "trailer",
+                "driver_name": "Sam K",
+                "group_name": "Fleet A",
+                "status": "closed",
+                "opened_at": "2026-11-25T10:00:00Z",
+                "issue_text": "Flat tire on rear axle",
+                "part_number": "9999999XX",
+            },
+        ]
+        with patch.object(api_server, "load_cases", return_value=fake_cases):
+            res = self.client.get(f"/api/parts-manual/{pid}/similar-cases")
+            self.assertEqual(res.status_code, 200)
+            body = res.get_json()
+            self.assertEqual(body["total"], 2)
+            self.assertEqual([c["full_id"] for c in body["items"]], ["case-thermostat-1", "case-thermostat-oem"])
+            self.assertEqual(body["items"][0]["matched_codes"], ["2180879PE"])
+            self.assertEqual(body["items"][0]["match_source"], "replaced_part")
+            self.assertEqual(body["items"][1]["matched_codes"], ["2124041PE"])
+
 
 if __name__ == "__main__":
     unittest.main()
