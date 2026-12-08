@@ -12,12 +12,10 @@ on:
 jobs:
   parts:
     runs-on: ubuntu-latest
-    env:
-      DATA_DIR: ${{ runner.temp }}/kurtex-parts-tests
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
-      - run: python -m unittest discover -s tests -p test_parts_manual.py -v
+      - run: DATA_DIR="$RUNNER_TEMP/kurtex-parts-tests" python -m unittest discover -s tests -p test_parts_manual.py -v
