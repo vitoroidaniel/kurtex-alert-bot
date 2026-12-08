@@ -786,9 +786,6 @@ class PartsManualTests(unittest.TestCase):
             self.assertEqual(draft["price_quotes"][0]["source"], "trucksupplyparts.com")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_visual_reference_rejects_unrelated_products_and_legacy_photos(self):
         from backend.ai import parts_ai_lookup as pal
         pn = "40010140"
@@ -819,3 +816,7 @@ if __name__ == "__main__":
         self.assertTrue(pal._photo_code_match("4324711000", "WABCO 432 471 100 0"))
         self.assertFalse(pal._photo_code_match("40010140", "400101400"))
         self.assertFalse(pal._photo_code_match("40010140", "X40010140"))
+
+
+if __name__ == "__main__":
+    unittest.main()
