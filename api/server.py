@@ -3605,7 +3605,7 @@ def api_parts_manual_refresh_ai(part_id):
         web, _=lookup.search_part_web(pn,name,mfg)
         if mode=="photos":
             if visual.enabled():
-                found=visual.search(pn,name,mfg,existing.get("photos",[]),web,urls,force=True)
+                found=visual.search(pn,name,mfg,existing.get("photos",[]),web,urls,force=True,cross_refs=existing.get("oem_numbers",[]))
             else:
                 found,_=lookup.search_part_images(pn,name,mfg,existing.get("category",""),8)
             incoming=lookup.filter_product_photos(found,pn,name,mfg)
