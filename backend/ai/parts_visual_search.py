@@ -229,31 +229,41 @@ def structured_supplier_photos(url, part_number, name, manufacturer):
     brand = product.get("brand") or ""
     explicit_identity = bool(mpn and old.normalize_part_number(mpn)==old.normalize_part_number(part_number))
     images = product.get("images") or []
-    # An explicitly marked product OpenGraph image is allowed only on an exact
-    # supplier product URL. No generic DOM, banner or thumbnail scraping.
+    html_bound=False
+    # Some commercial catalogs have no JSON-LD. Match the page title AND
+    # the individual image's alt text before treating a DOM image as product-bound.
+    # A generic page image, recommendation or banner is never sufficient.
     if not product.get("_product_seen") and not title:
-        if parser.meta.get("og:type","").lower() != "product":
+        title=parser.meta.get("og:title") or parser.title or ""
+        title=title.strip()
+        if not old._photo_code_match(part_number,title) or not component_agrees(name,title,manufacturer):
             return []
-        title = parser.meta.get("og:title","")
-        if not old._photo_code_match(part_number,urlsplit(final).path):
+        if manufacturer and not old._extract_tokens(manufacturer)<=old._extract_tokens(title):
             return []
-        image = parser.meta.get("og:image","")
-        images = [urljoin(final,image)] if image else []
+        if spec_conflict(name,title):
+            return []
+        images=[u for u,alt in parser.images if old._photo_code_match(part_number,alt) and component_agrees(name,alt,manufacturer) and not spec_conflict(name,alt) and old.photo_matches_product({"image_url":u,"source_url":final,"title":alt},part_number,name,manufacturer)]
+        if parser.meta.get("og:type","").lower()=="product" and parser.meta.get("og:image"):
+            images.insert(0,urljoin(final,parser.meta["og:image"]))
+        images=list(dict.fromkeys(images))
+        html_bound=bool(images)
     norm = old.normalize_part_number
     # Explicit manufacturer part numbers override a conflicting page title or SKU.
     if mpn and norm(mpn) != norm(part_number):
         return []
     if not mpn and not old._photo_code_match(part_number, title) and not any(old.normalize_part_number(code)==norm(part_number) for code in product.get("oem_numbers",[])):
         return []
-    if manufacturer and brand and norm(manufacturer) != norm(brand):
-        return []
+    if manufacturer and brand and norm(manufacturer)!=norm(brand):
+        a,b=old._extract_tokens(manufacturer),old._extract_tokens(brand)
+        if not a or not b or not (a<=b or b<=a):
+            return []
     if not title or spec_conflict(name,title):
         return []
     if not mpn and manufacturer and not brand and not old._extract_tokens(manufacturer) <= old._extract_tokens(title):
         return []
     # Structured product images with exact SKU/title and compatible brand are
     # strong evidence even when the site omits the optional MPN field.
-    explicit_identity = explicit_identity or bool(product.get("_product_seen") and old._photo_code_match(part_number,title) and component_agrees(name,title,manufacturer) and (not manufacturer or old._extract_tokens(manufacturer)<=old._extract_tokens(title+" "+brand)))
+    explicit_identity = explicit_identity or html_bound or bool(product.get("_product_seen") and old._photo_code_match(part_number,title) and component_agrees(name,title,manufacturer) and (not manufacturer or old._extract_tokens(manufacturer)<=old._extract_tokens(title+" "+brand)))
     title = (part_number + " " + title)[:160]
     return [
         {"image_url": image, "thumbnail_url": image, "source_url": final,

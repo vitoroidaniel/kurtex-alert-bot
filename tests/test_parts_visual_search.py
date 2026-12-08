@@ -168,3 +168,24 @@ class VisualV2Tests(unittest.TestCase):
             out=v.image_discovery("40010140","Automatic Slack Adjuster","Haldex")
             self.assertEqual(len(out),1)
             self.assertEqual(out[0]["image_url"],hit["imageUrl"])
+
+
+    def test_html_exact_title_and_image_alt_recover_product(self):
+        html=b"""<html><head><title>Haldex 40010140 Automatic Slack Adjuster</title></head><body>
+        <img src="https://cdn.example.com/good.jpg" alt="Haldex 40010140 Slack Adjuster">
+        <img src="https://cdn.example.com/dog.jpg" alt="Purina Dog Food">
+        <img src="https://cdn.example.com/other.jpg" alt="Haldex 400101400 Slack Adjuster">
+        </body></html>"""
+        with patch.object(v,"_download",return_value=(html,"https://haldex.com/product/sku123")):
+            result=v.structured_supplier_photos("https://haldex.com/product/sku123","40010140","Automatic Slack Adjuster","Haldex")
+        self.assertEqual([p["image_url"] for p in result],["https://cdn.example.com/good.jpg"])
+        self.assertTrue(result[0]["_explicit_identity"])
+
+    def test_thumbnail_recovery_uses_only_inspected_bytes(self):
+        p={**photo("Haldex 40010140 Slack Adjuster","blocked.jpg"),"thumbnail_url":"https://cdn.example.com/thumb.jpg"}
+        def loader(url):
+            if "blocked" in url:
+                raise ValueError("blocked CDN")
+            return b"image","hash",500,500
+        result=v.verify_candidates("40010140","Slack Adjuster","Haldex",[p],loader=loader,vision=lambda *args:"match",cache_get=lambda key:None,cache_put=lambda *args:None)
+        self.assertEqual(result[0]["image_url"],p["thumbnail_url"])
