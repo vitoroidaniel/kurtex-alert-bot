@@ -49,7 +49,7 @@ class VisualV2Tests(unittest.TestCase):
     def test_search_result_requires_supplier_product_identity(self):
         invalid = photo("Haldex 40010140 Slack Adjuster","good.jpg")
         invalid["source_url"] = "https://example.com/products/40010140"
-        missing_id = {**invalid, "source_url":"https://www.finditparts.com/products/other"}
+        missing_id = {**invalid, "source_url":"https://www.finditparts.com/products/other", "title":"Haldex 40010140"}
         for p in (invalid,missing_id):
             self.assertEqual(v.verify_candidates("40010140","Automatic Slack Adjuster","Haldex",[p],loader=lambda *args:self.fail("Must reject before download")),[])
 
@@ -145,3 +145,26 @@ class VisualV2Tests(unittest.TestCase):
         with patch.dict("os.environ",{"PARTS_VISUAL_LEGACY_CUTOFF":"2026-12-08 16:10:00"}):
             self.assertEqual(len(g.legacy_source_matches(item)),1)
             self.assertEqual(g.legacy_source_matches({**item,"created_at":"2026-12-08 16:20:00"}),[])
+
+
+    def test_supplier_internal_sku_url_accepts_vision_matched_photo(self):
+        p={**photo("Haldex 40010140 Automatic Slack Adjuster","good.jpg"),"source_url":"https://www.finditparts.com/products/internal-789"}
+        kwargs=dict(loader=lambda url:(b"image","hash",500,500),cache_get=lambda key:None,cache_put=lambda *args:None)
+        self.assertEqual(len(v.verify_candidates("40010140","Automatic Slack Adjuster","Haldex",[p],vision=lambda *args:"match",**kwargs)),1)
+        for verdict in ("wrong","uncertain",None):
+            self.assertEqual(v.verify_candidates("40010140","Automatic Slack Adjuster","Haldex",[p],vision=lambda *args:verdict,**kwargs),[])
+
+    def test_structured_product_without_mpn_has_source_evidence(self):
+        from backend.ai import parts_ai_lookup as old
+        product={"_product_seen":True,"name":"Haldex 40010140 Automatic Slack Adjuster","brand":"Haldex","images":["https://cdn.example.com/good.jpg"]}
+        with patch.object(v,"_download",return_value=(b"<html></html>","https://haldex.com/product/sku-123")),patch.object(old,"_extract_product_ld",return_value=product):
+            p=v.structured_supplier_photos("https://haldex.com/product/sku-123","40010140","Automatic Slack Adjuster","Haldex")
+            self.assertTrue(p[0]["_explicit_identity"])
+
+    def test_short_queries_find_exact_product_candidate(self):
+        from backend.ai import parts_ai_lookup as old
+        hit={"title":"Haldex 40010140 Automatic Slack Adjuster","imageUrl":"https://cdn.example.com/good.jpg","thumbnailUrl":"https://cdn.example.com/thumb.jpg","link":"https://www.finditparts.com/products/internal-789"}
+        with patch.dict("os.environ",{"SERPER_API_KEY":"test"}),patch.object(old,"_serper_post",return_value={"images":[hit,{**hit,"title":"Purina dog food","imageUrl":"https://cdn.example.com/dog.jpg"}]}):
+            out=v.image_discovery("40010140","Automatic Slack Adjuster","Haldex")
+            self.assertEqual(len(out),1)
+            self.assertEqual(out[0]["image_url"],hit["imageUrl"])

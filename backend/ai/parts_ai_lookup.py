@@ -1665,7 +1665,7 @@ def enrich_part_with_ai(
     photos = final_photos[:8]
     if visual_v2:
         try:
-            photos = parts_visual_search.search(target_pn, str(draft.get("name") or nm)[:160], str(draft.get("manufacturer") or mfg)[:80], photos, web_results, user_urls, force=force_visual)
+            photos = parts_visual_search.search(target_pn, str(draft.get("name") or nm)[:160], str(draft.get("manufacturer") or mfg)[:80], photos + [{"image_url":q["image_url"],"source_url":q.get("url",""),"title":q.get("title",""),"source":q.get("source","")} for q in shopping_results if q.get("image_url")], web_results + [{"url":q.get("url","")} for q in shopping_results], user_urls, force=force_visual)
         except Exception:
             logger.exception("Visual v2 lookup failed")
             photos = []
