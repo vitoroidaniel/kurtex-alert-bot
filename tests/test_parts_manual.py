@@ -444,6 +444,109 @@ class PartsManualTests(unittest.TestCase):
             self.assertEqual(body["items"][0]["match_source"], "replaced_part")
             self.assertEqual(body["items"][1]["matched_codes"], ["2124041PE"])
 
+    def test_refresh_ai_preserves_existing_photos_price_and_curated_fields(self):
+        self._login("101", "super_admin", "Manager Dan")
+        created = self.client.post("/api/parts-manual", json={
+            "part_number": "2180879PE",
+            "name": "Paccar Engine Coolant Thermostat",
+            "manufacturer": "Paccar",
+            "category": "engine",
+            "equipment_type": "truck",
+            "related_context": "Paccar MX13 engine",
+            "estimated_price": "$85.94",
+            "price_quotes": [{"shop": "FinditParts", "price": "$85.94", "price_num": 85.94, "url": "https://www.finditparts.com/p/1", "source": "finditparts.com", "origin": "distributor"}],
+            "photos": [{"image_url": "https://cdn.example.com/orig-1.jpg", "thumbnail_url": "https://cdn.example.com/orig-1.jpg", "source_url": "https://www.finditparts.com/p/1", "title": "Original Photo", "source": "FinditParts"}],
+            "oem_numbers": ["2124041PE"],
+            "summary": "Detailed verified Paccar thermostat overview.",
+        })
+        self.assertEqual(created.status_code, 201)
+        pid = created.get_json()["item"]["id"]
+
+        # Simulate an AI refresh returning different name/category, different photo, and empty price
+        fake_enrich = {
+            "draft": {
+                "part_number": "2180879PE",
+                "name": "Generic Thermostat Valve",
+                "manufacturer": "Unknown",
+                "category": "other",
+                "equipment_type": "",
+                "related_context": "",
+                "estimated_price": "",
+                "price_quotes": [],
+                "photos": [{"image_url": "https://cdn.example.com/new-2.jpg", "thumbnail_url": "https://cdn.example.com/new-2.jpg", "source_url": "https://www.fleetpride.com/p/2", "title": "Extra Photo", "source": "FleetPride"}],
+                "oem_numbers": ["2124041PE", "1876543PE"],
+                "summary": "Short.",
+                "how_it_works": "Opens at 85C to allow coolant flow through the radiator.",
+                "symptoms": ["Overheating"],
+                "checks": ["Inspect thermostat housing"],
+                "sources": [],
+            },
+            "ai_used": True,
+            "photo_count": 1,
+            "web_hits": 2,
+            "links_parsed": 0,
+        }
+        with patch("backend.ai.parts_ai_lookup.enrich_part_with_ai", return_value=fake_enrich):
+            res = self.client.post(f"/api/parts-manual/{pid}/refresh-ai")
+            self.assertEqual(res.status_code, 200)
+            item = res.get_json()["item"]
+            # Curated identity, original primary photo, and saved price MUST be preserved
+            self.assertEqual(item["name"], "Paccar Engine Coolant Thermostat")
+            self.assertEqual(item["manufacturer"], "Paccar")
+            self.assertEqual(item["category"], "engine")
+            self.assertEqual(item["estimated_price"], "$85.94")
+            self.assertEqual(len(item["price_quotes"]), 1)
+            self.assertEqual(item["photos"][0]["image_url"], "https://cdn.example.com/orig-1.jpg")
+            self.assertEqual(item["photos"][1]["image_url"], "https://cdn.example.com/new-2.jpg")
+            # Missing / new fields should be enriched cleanly
+            self.assertIn("1876543PE", item["oem_numbers"])
+            self.assertIn("85C", item["how_it_works"])
+            self.assertEqual(item["summary"], "Detailed verified Paccar thermostat overview.")
+
+    def test_import_sources_and_duplicate_free_import(self):
+        self._login("101", "super_admin", "Manager Dan")
+        # Seed one existing part so it must be detected as a duplicate
+        self.client.post("/api/parts-manual", json={
+            "part_number": "2180879PE",
+            "name": "Paccar Engine Coolant Thermostat",
+            "category": "engine",
+        })
+        fake_cases = [
+            {"id": "c1", "unit_number": "1204", "vehicle_type": "truck", "part_number": "2180879PE", "issue_text": "Overheat"},
+            {"id": "c2", "unit_number": "1205", "vehicle_type": "truck", "part_number": "SAK043197", "issue_text": "Slack adjuster"},
+            {"id": "c3", "unit_number": "1206", "vehicle_type": "truck", "replaced_part_numbers": "SAK043197, K041771BXW", "issue_text": "Brake check"},
+        ]
+        with patch.object(api_server, "load_cases", return_value=fake_cases):
+            src_res = self.client.get("/api/parts-manual/import-sources")
+            self.assertEqual(src_res.status_code, 200)
+            sources = src_res.get_json()["sources"]
+            case_src = next((s for s in sources if s["id"] == "cases:replaced_parts"), None)
+            self.assertIsNotNone(case_src)
+            self.assertEqual(case_src["total_unique"], 3)
+            self.assertEqual(case_src["duplicate_count"], 1)
+            self.assertEqual(case_src["new_count"], 2)
+
+        # Importing an existing part number skips as duplicate without creating a second entry
+        dup_res = self.client.post("/api/parts-manual/import-item", json={"part_number": "2180879PE"})
+        self.assertEqual(dup_res.status_code, 200)
+        self.assertEqual(dup_res.get_json()["status"], "duplicate")
+
+        # Importing a new part enriches and creates it once; second attempt skips as duplicate
+        with patch("backend.ai.parts_ai_lookup.search_part_web", return_value=([], "serper")), \
+             patch("backend.ai.parts_ai_lookup.search_part_shopping", return_value=([], "serper_shopping")), \
+             patch("backend.ai.parts_ai_lookup.search_part_images", return_value=([], "serper")), \
+             patch.object(api_server, "CLOUDFLARE_ACCOUNT_ID", ""), \
+             patch.object(api_server, "CLOUDFLARE_API_TOKEN", ""):
+            imp1 = self.client.post("/api/parts-manual/import-item", json={"part_number": "SAK043197", "equipment_type": "truck"})
+            self.assertEqual(imp1.status_code, 201)
+            self.assertEqual(imp1.get_json()["status"], "imported")
+            imp2 = self.client.post("/api/parts-manual/import-item", json={"part_number": "SA-K043197"})
+            self.assertEqual(imp2.status_code, 200)
+            self.assertEqual(imp2.get_json()["status"], "duplicate")
+
+        all_items = self.client.get("/api/parts-manual").get_json()["items"]
+        self.assertEqual(len(all_items), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

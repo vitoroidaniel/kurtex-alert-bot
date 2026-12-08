@@ -3549,11 +3549,373 @@ def api_parts_manual_refresh_ai(part_id):
             source_urls=saved_user_urls,
             ai_fn=ai_callable,
         )
-        updated = pm_store.update_part(part_id, res["draft"])
-        return jsonify({"ok": True, "item": updated, "ai_used": res["ai_used"], "photo_count": res["photo_count"], "web_hits": res["web_hits"], "links_parsed": res["links_parsed"]})
+        draft = res["draft"]
+        merged = dict(existing)
+
+        # Preserve curated identity fields when already set; only fill blank fields
+        for field in ("part_number", "name", "manufacturer", "equipment_type", "related_context", "location", "compatibility"):
+            if not (existing.get(field) or "").strip() and (draft.get(field) or "").strip():
+                merged[field] = draft[field]
+        if (not existing.get("category") or existing.get("category") == "other") and draft.get("category"):
+            merged["category"] = draft["category"]
+
+        # Preserve existing photos in place; only append new unique photos (never swap out working photos)
+        existing_photos = [p for p in (existing.get("photos") or []) if isinstance(p, dict) and p.get("image_url")]
+        seen_imgs = {p["image_url"] for p in existing_photos}
+        for ph in (draft.get("photos") or []):
+            u = ph.get("image_url") if isinstance(ph, dict) else ""
+            if u and u not in seen_imgs and len(existing_photos) < 8:
+                seen_imgs.add(u)
+                existing_photos.append(ph)
+        merged["photos"] = existing_photos
+
+        # Update pricing only when refresh finds verified shop quotes; never wipe saved price to empty
+        new_quotes = draft.get("price_quotes") or []
+        if new_quotes:
+            merged["price_quotes"] = new_quotes
+            merged["estimated_price"] = draft.get("estimated_price") or existing.get("estimated_price") or ""
+        elif draft.get("estimated_price") and not (existing.get("estimated_price") or "").strip():
+            merged["estimated_price"] = draft["estimated_price"]
+
+        # Union OEM cross-references & sources while preserving existing order
+        existing_oems = list(existing.get("oem_numbers") or [])
+        primary_norm = pm_store.normalize_part_number(merged.get("part_number") or "")
+        seen_oem = {pm_store.normalize_part_number(x) for x in existing_oems}
+        for code in (draft.get("oem_numbers") or []):
+            n = pm_store.normalize_part_number(code)
+            if n and n not in seen_oem and n != primary_norm:
+                seen_oem.add(n)
+                existing_oems.append(code)
+        merged["oem_numbers"] = existing_oems[:25]
+
+        existing_sources = [s for s in (existing.get("sources") or []) if isinstance(s, dict) and s.get("url")]
+        seen_src = {s["url"] for s in existing_sources}
+        for s in (draft.get("sources") or []):
+            u = s.get("url") if isinstance(s, dict) else ""
+            if u and u not in seen_src and len(existing_sources) < 10:
+                seen_src.add(u)
+                existing_sources.append(s)
+        merged["sources"] = existing_sources
+
+        # Enrich prose & diagnostic checklists only when empty or meaningfully richer (never downgrade/wipe)
+        for txt_field in ("summary", "how_it_works"):
+            old_val = (existing.get(txt_field) or "").strip()
+            new_val = (draft.get(txt_field) or "").strip()
+            if new_val and (not old_val or len(new_val) > len(old_val) + 40):
+                merged[txt_field] = new_val
+        for list_field in ("symptoms", "checks"):
+            old_list = list(existing.get(list_field) or [])
+            new_list = list(draft.get(list_field) or [])
+            if new_list and len(new_list) > len(old_list):
+                merged[list_field] = new_list
+        if (draft.get("keywords") or "").strip() and not (existing.get("keywords") or "").strip():
+            merged["keywords"] = draft["keywords"]
+
+        updated = pm_store.update_part(part_id, merged)
+        return jsonify({"ok": True, "item": updated, "ai_used": res["ai_used"], "photo_count": len(updated.get("photos") or []), "web_hits": res["web_hits"], "links_parsed": res["links_parsed"]})
     except Exception as exc:
         logger.exception("Parts AI refresh failed")
         return jsonify({"ok": False, "error": str(exc) or "AI refresh failed"}), 500
+
+
+def _extract_import_part_codes(raw) -> list[str]:
+    """Extract clean part-number tokens from a cell/field value, rejecting dates, prices, URLs, and plain prose."""
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        chunks = [str(x or "") for x in raw]
+    else:
+        chunks = re.split(r"[\r\n,;]+", str(raw))
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for chunk in chunks:
+        s = re.sub(r"https?://\S+", "", chunk).strip()
+        if not s:
+            continue
+        # If the cell itself looks like a single clean part number (e.g. "2180879PE", "SA-K043197", "W01-358-9781")
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\-/ ]{2,34}", s) and re.search(r"\d", s):
+            cand = re.sub(r"\s+", " ", s).strip()
+            if not re.fullmatch(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\$?\d+(?:\.\d{1,2})?", cand):
+                # Reject pure 4-digit years/unit numbers if there are no letters and length <= 4
+                if re.search(r"[A-Za-z]", cand) or len(re.sub(r"[^0-9]", "", cand)) >= 5:
+                    key = re.sub(r"[^a-z0-9]+", "", cand.lower())
+                    if len(key) >= 4 and key not in seen:
+                        seen.add(key)
+                        out.append(cand[:60])
+                        continue
+        # Otherwise look for explicit alphanumeric part-number tokens inside descriptive cells (e.g. "Thermostat 2180879PE")
+        for tok in re.findall(r"\b[A-Za-z0-9][A-Za-z0-9\-_/]{3,28}\b", s):
+            if not (re.search(r"[A-Za-z]", tok) and re.search(r"\d", tok)):
+                continue
+            if re.fullmatch(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d+(?:in|mm|cm|ft|lb|lbs|psi|amp|amps|v|kv|hp|rpm|mph|gal|qt|oz)", tok, re.I):
+                continue
+            key = re.sub(r"[^a-z0-9]+", "", tok.lower())
+            if len(key) >= 4 and key not in seen:
+                seen.add(key)
+                out.append(tok[:60])
+    return out
+
+
+def _discover_part_import_sources() -> list[dict]:
+    """Scan Smart Lists, Fleet Sheets, and Cases for part-number lists, deduplicated against Parts Manual."""
+    from backend.storage import parts_manual_store as pm_store
+
+    existing_parts = pm_store.list_parts()
+    existing_norms: set[str] = set()
+    for p in existing_parts:
+        pn_n = pm_store.normalize_part_number(p.get("part_number") or "")
+        if pn_n:
+            existing_norms.add(pn_n)
+        for oem in (p.get("oem_numbers") or []):
+            on = pm_store.normalize_part_number(oem)
+            if on:
+                existing_norms.add(on)
+
+    pn_col_re = re.compile(r"\b(part\s*(number|no\.?|#|num|code|id)|p/?n|oem|sku|item\s*(#|no\.?|number))\b", re.I)
+    loose_part_col_re = re.compile(r"\bpart\b", re.I)
+    name_col_re = re.compile(r"\b(part\s*name|name|description|title|component|item)\b", re.I)
+    mfg_col_re = re.compile(r"\b(manufacturer|brand|make|mfg|vendor)\b", re.I)
+    eq_col_re = re.compile(r"\b(equipment|vehicle|type)\b", re.I)
+    unit_col_re = re.compile(r"\b(unit|truck|trailer)\b", re.I)
+    url_col_re = re.compile(r"\b(link|url|source|website)\b", re.I)
+    note_col_re = re.compile(r"\b(note|comment|issue|detail|reason|context)\b", re.I)
+
+    def _norm_eq(v: str) -> str:
+        low = str(v or "").lower()
+        if "reefer" in low:
+            return "reefer"
+        if "trailer" in low:
+            return "trailer"
+        if "truck" in low or "tractor" in low:
+            return "truck"
+        return ""
+
+    def _finalize_source(src_id: str, kind: str, name: str, raw_items: list[dict]) -> dict | None:
+        deduped: list[dict] = []
+        seen_local: set[str] = set()
+        for it in raw_items:
+            pn = (it.get("part_number") or "").strip()
+            norm = pm_store.normalize_part_number(pn)
+            if len(norm) < 4 or norm in seen_local:
+                continue
+            seen_local.add(norm)
+            deduped.append({
+                "part_number": pn[:60],
+                "name": str(it.get("name") or "").strip()[:140],
+                "manufacturer": str(it.get("manufacturer") or "").strip()[:80],
+                "equipment_type": _norm_eq(it.get("equipment_type") or ""),
+                "related_context": str(it.get("related_context") or "").strip()[:300],
+                "source_urls": str(it.get("source_urls") or "").strip()[:600],
+                "already_exists": norm in existing_norms,
+            })
+        if not deduped:
+            return None
+        new_cnt = sum(1 for x in deduped if not x["already_exists"])
+        dup_cnt = len(deduped) - new_cnt
+        return {
+            "id": src_id,
+            "kind": kind,
+            "name": name[:90],
+            "total_unique": len(deduped),
+            "new_count": new_cnt,
+            "duplicate_count": dup_cnt,
+            "items": deduped[:200],
+        }
+
+    sources: list[dict] = []
+
+    # 1. Smart Lists
+    try:
+        from backend.storage import smart_lists_store as sl_store
+        for lst in sl_store.list_all():
+            fields = lst.get("fields") or []
+            lname = str(lst.get("name") or "")
+            is_part_list = bool(re.search(r"\bparts?\b", lname, re.I))
+            pn_keys = [f["key"] for f in fields if pn_col_re.search(f"{f.get('label','')} {f.get('key','')}")]
+            if not pn_keys and is_part_list:
+                pn_keys = [f["key"] for f in fields if loose_part_col_re.search(f"{f.get('label','')} {f.get('key','')}")]
+            if not pn_keys:
+                continue
+            _, entries = sl_store.get_list_with_entries(lst["id"])
+            if not entries:
+                continue
+            name_keys = [f["key"] for f in fields if f["key"] not in pn_keys and name_col_re.search(f"{f.get('label','')} {f.get('key','')}")]
+            mfg_keys = [f["key"] for f in fields if mfg_col_re.search(f"{f.get('label','')} {f.get('key','')}")]
+            eq_keys = [f["key"] for f in fields if eq_col_re.search(f"{f.get('label','')} {f.get('key','')}")]
+            unit_keys = [f["key"] for f in fields if unit_col_re.search(f"{f.get('label','')} {f.get('key','')}")]
+            url_keys = [f["key"] for f in fields if url_col_re.search(f"{f.get('label','')} {f.get('key','')}")]
+            note_keys = [f["key"] for f in fields if note_col_re.search(f"{f.get('label','')} {f.get('key','')}")]
+
+            raw_items: list[dict] = []
+            for ent in entries:
+                vals = ent.get("values") or {}
+                codes: list[str] = []
+                for k in pn_keys:
+                    codes.extend(_extract_import_part_codes(vals.get(k)))
+                if not codes:
+                    continue
+                ctx_bits = [str(vals.get(k) or "").strip() for k in (unit_keys + note_keys) if str(vals.get(k) or "").strip()]
+                url_bits = [str(vals.get(k) or "").strip() for k in url_keys if "http" in str(vals.get(k) or "")]
+                for code in codes:
+                    raw_items.append({
+                        "part_number": code,
+                        "name": next((str(vals.get(k) or "").strip() for k in name_keys if str(vals.get(k) or "").strip()), ""),
+                        "manufacturer": next((str(vals.get(k) or "").strip() for k in mfg_keys if str(vals.get(k) or "").strip()), ""),
+                        "equipment_type": next((str(vals.get(k) or "").strip() for k in eq_keys if str(vals.get(k) or "").strip()), ""),
+                        "related_context": " · ".join(ctx_bits[:3]),
+                        "source_urls": "\n".join(url_bits[:2]),
+                    })
+            built = _finalize_source(f"smart_list:{lst['id']}", "smart_list", lname or "Smart List", raw_items)
+            if built:
+                sources.append(built)
+    except Exception as exc:
+        logger.warning("Smart Lists import discovery skipped: %s", exc)
+
+    # 2. Fleet Sheets
+    try:
+        from backend.storage import fleet_sheets_store as fs_store
+        from backend.storage.db import read_conn
+        fs_store.init()
+        with read_conn() as db:
+            sheet_rows = db.execute("SELECT id, name, columns_json FROM fleet_sheets WHERE archived=0 ORDER BY rowid DESC").fetchall()
+            for sh in sheet_rows:
+                sname = str(sh["name"] or "")
+                try:
+                    cols = json.loads(sh["columns_json"] or "[]")
+                except Exception:
+                    cols = []
+                is_part_sheet = bool(re.search(r"\bparts?\b", sname, re.I))
+                pn_cids = [c["id"] for c in cols if isinstance(c, dict) and pn_col_re.search(str(c.get("name") or ""))]
+                if not pn_cids and is_part_sheet:
+                    pn_cids = [c["id"] for c in cols if isinstance(c, dict) and loose_part_col_re.search(str(c.get("name") or ""))]
+                if not pn_cids:
+                    continue
+                rows = db.execute("SELECT values_json FROM fleet_sheet_rows WHERE sheet_id=? AND values_json != '{}' ORDER BY position ASC", (sh["id"],)).fetchall()
+                if not rows:
+                    continue
+                name_cids = [c["id"] for c in cols if isinstance(c, dict) and c["id"] not in pn_cids and name_col_re.search(str(c.get("name") or ""))]
+                mfg_cids = [c["id"] for c in cols if isinstance(c, dict) and mfg_col_re.search(str(c.get("name") or ""))]
+                eq_cids = [c["id"] for c in cols if isinstance(c, dict) and eq_col_re.search(str(c.get("name") or ""))]
+                unit_cids = [c["id"] for c in cols if isinstance(c, dict) and unit_col_re.search(str(c.get("name") or ""))]
+                url_cids = [c["id"] for c in cols if isinstance(c, dict) and (c.get("type") == "link" or url_col_re.search(str(c.get("name") or "")))]
+                note_cids = [c["id"] for c in cols if isinstance(c, dict) and note_col_re.search(str(c.get("name") or ""))]
+
+                raw_items = []
+                for rr in rows:
+                    try:
+                        vals = json.loads(rr["values_json"] or "{}")
+                    except Exception:
+                        continue
+                    if not isinstance(vals, dict):
+                        continue
+                    codes = []
+                    for cid in pn_cids:
+                        codes.extend(_extract_import_part_codes(vals.get(cid)))
+                    if not codes:
+                        continue
+                    ctx_bits = [str(vals.get(cid) or "").strip() for cid in (unit_cids + note_cids) if str(vals.get(cid) or "").strip()]
+                    url_bits = [str(vals.get(cid) or "").strip() for cid in url_cids if "http" in str(vals.get(cid) or "")]
+                    for code in codes:
+                        raw_items.append({
+                            "part_number": code,
+                            "name": next((str(vals.get(cid) or "").strip() for cid in name_cids if str(vals.get(cid) or "").strip()), ""),
+                            "manufacturer": next((str(vals.get(cid) or "").strip() for cid in mfg_cids if str(vals.get(cid) or "").strip()), ""),
+                            "equipment_type": next((str(vals.get(cid) or "").strip() for cid in eq_cids if str(vals.get(cid) or "").strip()), ""),
+                            "related_context": " · ".join(ctx_bits[:3]),
+                            "source_urls": "\n".join(url_bits[:2]),
+                        })
+                built = _finalize_source(f"fleet_sheet:{sh['id']}", "fleet_sheet", sname or "Fleet Sheet", raw_items)
+                if built:
+                    sources.append(built)
+    except Exception as exc:
+        logger.warning("Fleet Sheets import discovery skipped: %s", exc)
+
+    # 3. Cases (replaced part numbers recorded on maintenance cases)
+    try:
+        case_items: list[dict] = []
+        for c in load_cases():
+            if is_history_test_case(c) or is_test_group_name(c.get("group_name") or c.get("group") or ""):
+                continue
+            rd = c.get("report_data") if isinstance(c.get("report_data"), dict) else {}
+            codes = []
+            for raw_val in (c.get("part_number"), c.get("replaced_part_numbers"), c.get("replaced_parts"), rd.get("part_number"), rd.get("replaced_part_numbers")):
+                codes.extend(_extract_import_part_codes(raw_val))
+            if not codes:
+                continue
+            unit = str(c.get("unit_number") or "").strip()
+            issue = str(c.get("issue_text") or c.get("description") or "").strip()[:120]
+            ctx = " · ".join(x for x in (f"Unit {unit}" if unit else "", issue) if x)
+            for code in codes:
+                case_items.append({
+                    "part_number": code,
+                    "name": "",
+                    "manufacturer": "",
+                    "equipment_type": str(c.get("vehicle_type") or ""),
+                    "related_context": ctx,
+                    "source_urls": "",
+                })
+        built = _finalize_source("cases:replaced_parts", "cases", "Cases — Replaced Parts", case_items)
+        if built:
+            sources.append(built)
+    except Exception as exc:
+        logger.warning("Cases import discovery skipped: %s", exc)
+
+    # Prioritize lists with new items first
+    sources.sort(key=lambda s: (0 if s["new_count"] > 0 else 1, -s["new_count"], -s["total_unique"]))
+    return sources
+
+
+@app.route("/api/parts-manual/import-sources", methods=["GET"])
+def api_parts_manual_import_sources():
+    user = session.get("user")
+    if not user:
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    sources = _discover_part_import_sources()
+    return jsonify({"ok": True, "sources": sources, "total_sources": len(sources)})
+
+
+@app.route("/api/parts-manual/import-item", methods=["POST"])
+def api_parts_manual_import_item():
+    user = session.get("user")
+    if not user:
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    body = request.get_json(silent=True) or {}
+    pn = str(body.get("part_number") or "").strip()
+    if not pn:
+        return jsonify({"ok": False, "error": "Part number is required"}), 400
+    from backend.storage import parts_manual_store as pm_store
+    from backend.ai.parts_ai_lookup import enrich_part_with_ai
+
+    existing = pm_store.find_existing_part(pn)
+    if existing:
+        return jsonify({"ok": True, "status": "duplicate", "item": existing})
+
+    ai_callable = _parts_manual_ai_call if (CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN) else None
+    try:
+        res = enrich_part_with_ai(
+            part_number=pn,
+            name=str(body.get("name") or ""),
+            manufacturer=str(body.get("manufacturer") or ""),
+            category=str(body.get("category") or ""),
+            equipment_type=str(body.get("equipment_type") or ""),
+            related_context=str(body.get("related_context") or ""),
+            notes=str(body.get("notes") or ""),
+            source_urls=body.get("source_urls") or "",
+            ai_fn=ai_callable,
+        )
+        draft = res["draft"]
+        # Re-check after enrichment in case canonical OEM/PN matches an existing catalog item
+        existing_after = pm_store.find_existing_part(draft.get("part_number") or pn)
+        if existing_after:
+            return jsonify({"ok": True, "status": "duplicate", "item": existing_after})
+        actor_id = str(user.get("id") or "")
+        actor_name = str(user.get("name") or user.get("first_name") or user.get("username") or "Agent").strip()
+        created = pm_store.create_part(draft, actor_id=actor_id, actor_name=actor_name)
+        return jsonify({"ok": True, "status": "imported", "item": created}), 201
+    except Exception as exc:
+        logger.exception("Parts manual import item failed for %s", pn)
+        return jsonify({"ok": False, "error": str(exc) or "Import failed"}), 500
 
 
 def _find_cases_by_part_numbers(part_number: str = "", oem_numbers=None, limit: int = 8) -> list[dict]:

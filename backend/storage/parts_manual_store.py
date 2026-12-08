@@ -424,6 +424,25 @@ def get_part(part_id: str) -> dict | None:
     return _row_to_dict(row) if row else None
 
 
+def find_existing_part(part_number: str) -> dict | None:
+    """Return existing catalog entry matching part_number by primary part_number_norm or OEM cross-reference."""
+    norm = normalize_part_number(part_number)
+    if len(norm) < 3:
+        return None
+    init()
+    with read_conn() as db:
+        row = db.execute("SELECT * FROM parts_manual_items WHERE part_number_norm=? LIMIT 1", (norm,)).fetchone()
+        if row:
+            return _row_to_dict(row)
+        rows = db.execute("SELECT * FROM parts_manual_items").fetchall()
+    for r in rows:
+        item = _row_to_dict(r)
+        for oem in item.get("oem_numbers") or []:
+            if normalize_part_number(oem) == norm:
+                return item
+    return None
+
+
 def create_part(body: dict, actor_id: str = "", actor_name: str = "") -> dict:
     init()
     data = clean_payload(body)
