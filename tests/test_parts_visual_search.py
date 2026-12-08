@@ -214,3 +214,29 @@ class VisualV2Tests(unittest.TestCase):
         kwargs=dict(loader=lambda url:(b"image","hash",500,500),cache_get=lambda key:None,cache_put=lambda *args:None)
         self.assertEqual(v.verify_candidates("40010140","Slack Adjuster","Haldex",[p],vision=lambda *args:None,**kwargs)[0]["verification"],"source_matched")
         self.assertEqual(v.verify_candidates("40010140","Slack Adjuster","Haldex",[p],vision=lambda *args:"wrong",**kwargs),[])
+
+
+    def test_parallel_search_considers_images_even_when_supplier_results_exist(self):
+        from backend.storage import parts_visual_store as registry
+        supplier=photo("Haldex 40010140 Slack Adjuster","supplier.jpg",_structured=True,_explicit_identity=True)
+        image=photo("Haldex 40010140 Slack Adjuster","image.jpg")
+        with patch.dict("os.environ",{"SERPER_API_KEY":"test"}), patch.object(registry,"get_gallery",return_value=None), patch.object(registry,"save_gallery") as save, patch.object(v,"discover_supplier_photos",return_value=[supplier]), patch.object(v,"image_discovery",return_value=[image]), patch.object(v,"verify_candidates",return_value=[supplier,image]) as verify:
+            self.assertEqual(v.search("40010140","Slack Adjuster","Haldex",[]),[supplier,image])
+            self.assertEqual(verify.call_args.args[3],[supplier,image])
+            self.assertTrue(verify.call_args.kwargs["prefer_source"])
+            save.assert_called_once()
+
+    def test_exact_structured_supplier_photo_does_not_require_live_vision(self):
+        p=photo("Haldex 40010140 Slack Adjuster","good.jpg",_structured=True,_explicit_identity=True)
+        kwargs=dict(loader=lambda url:(b"image","hash",500,500),vision=lambda *args:self.fail("Exact source evidence is sufficient"),cache_put=lambda *args:None,prefer_source=True)
+        self.assertEqual(v.verify_candidates("40010140","Slack Adjuster","Haldex",[p],cache_get=lambda key:None,**kwargs)[0]["verification"],"source_matched")
+        self.assertEqual(v.verify_candidates("40010140","Slack Adjuster","Haldex",[p],cache_get=lambda key:"wrong",**kwargs),[])
+
+    def test_structured_exact_page_slug_recovers_image_without_sku_in_title(self):
+        from backend.ai import parts_ai_lookup as old
+        product={"_product_seen":True,"name":"Haldex Automatic Slack Adjuster","brand":"Haldex","images":["https://cdn.example.com/good.jpg"]}
+        url="https://haldex.com/product/40010140"
+        with patch.object(v,"_download",return_value=(b"<html></html>",url)),patch.object(old,"_extract_product_ld",return_value=product):
+            result=v.structured_supplier_photos(url,"40010140","Slack Adjuster","Haldex")
+            self.assertEqual(len(result),1)
+            self.assertTrue(result[0]["_explicit_identity"])
