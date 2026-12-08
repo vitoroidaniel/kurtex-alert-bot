@@ -458,11 +458,25 @@ def find_existing_part(part_number: str) -> dict | None:
     return None
 
 
-def create_part(body: dict, actor_id: str = "", actor_name: str = "") -> dict:
+def create_part(body: dict, actor_id: str = "", actor_name: str = "", *, import_job=None) -> dict | None:
     init()
     data = clean_payload(body)
     pid = uuid.uuid4().hex[:16]
     with write_tx() as db:
+        if import_job:
+            job_id, lease, requested_pn = import_job
+            job=db.execute("SELECT 1 FROM parts_import_jobs WHERE id=? AND lease=? AND lease_until>? AND status='running'",(job_id,lease,time.time())).fetchone()
+            if not job:
+                raise ValueError("Import worker lease expired")
+            codes={normalize_part_number(requested_pn),data["part_number_norm"]} - {""}
+            for row in db.execute("SELECT part_number_norm,oem_numbers_json FROM parts_manual_items"):
+                existing={row["part_number_norm"]}
+                try:
+                    existing.update(normalize_part_number(x) for x in json.loads(row["oem_numbers_json"] or "[]"))
+                except (TypeError,ValueError):
+                    pass
+                if codes & existing:
+                    return None
         db.execute(
             """INSERT INTO parts_manual_items (
                 id, part_number, part_number_norm, name, manufacturer, category,
