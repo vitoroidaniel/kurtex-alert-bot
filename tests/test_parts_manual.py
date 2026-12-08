@@ -303,6 +303,87 @@ class PartsManualTests(unittest.TestCase):
             self.assertEqual(item["price_quotes"][0]["shop"], "FinditParts")
             self.assertEqual(item["price_quotes"][2]["shop"], "FleetPride")
 
+    def test_sak043197_rejects_fake_22_accessory_installment_and_uses_real_shopping_prices(self):
+        fake_web = [
+            {
+                "title": "Automatic Slack Adjuster Clevis Pin Kit for SAK043197 - FinditParts",
+                "url": "https://www.finditparts.com/products/clevis-pin-kit-sak043197",
+                "snippet": "Clevis pin kit fits SAK043197 only $22.00.",
+                "source": "finditparts.com",
+                "price": 22.00,
+            },
+            {
+                "title": "TRP SAK043197 Automatic Slack Adjuster - FleetPride",
+                "url": "https://www.fleetpride.com/parts/trp-sak043197",
+                "snippet": "Pay in 4 interest-free installments of $22.00 or shipping $22. Call for price.",
+                "source": "fleetpride.com",
+            },
+            {
+                "title": "Search results for SAK043197 - TruckPro",
+                "url": "https://www.truckpro.com/search?q=SAK043197",
+                "snippet": "Starting at $22.00 for brake hardware.",
+                "source": "truckpro.com",
+            },
+            {
+                "title": "Random Forum Post on Slack Adjusters",
+                "url": "https://www.truckerforum.example/thread/sak043197",
+                "snippet": "Got mine for $22 at a yard.",
+                "source": "truckerforum.example",
+            },
+            {
+                "title": "Different Part SAK043198 - FinditParts",
+                "url": "https://www.finditparts.com/products/sak043198",
+                "snippet": "SAK043198 slack adjuster $22.50.",
+                "source": "finditparts.com",
+                "price": 22.50,
+            },
+        ]
+        fake_shopping_resp = {
+            "shopping": [
+                {
+                    "title": "TRP SAK043197 Automatic Slack Adjuster with Straight Clevis",
+                    "source": "Ohio Peterbilt",
+                    "link": "https://www.ohiopeterbilt.com/products/trp-sak043197",
+                    "price": "$63.33",
+                },
+                {
+                    "title": "TRP SAK043197 Automatic Slack Adjuster 28 Spline 5.5 in",
+                    "source": "FleetPride",
+                    "link": "https://www.fleetpride.com/parts/trp-sak043197",
+                    "price": "$67.95",
+                },
+                {
+                    "title": "SAK043197 Clevis Kit",
+                    "source": "PartsHawk",
+                    "link": "https://www.partshawk.com/sak043197-clevis-kit",
+                    "price": "$22.00",
+                },
+                {
+                    "title": "TRP SAK043197 Automatic Slack Adjuster",
+                    "source": "eBay",
+                    "link": "https://www.google.com/shopping/product/999",
+                    "price": "$99.99",
+                },
+            ]
+        }
+        self._login("101", "super_admin", "Manager Dan")
+        with patch.dict("os.environ", {"SERPER_API_KEY": "test-key"}), \
+             patch("backend.ai.parts_ai_lookup.search_part_web", return_value=(fake_web, "serper")), \
+             patch("backend.ai.parts_ai_lookup.search_part_images", return_value=([], "serper")), \
+             patch("backend.ai.parts_ai_lookup._serper_post", return_value=fake_shopping_resp), \
+             patch.object(api_server, "CLOUDFLARE_ACCOUNT_ID", ""), \
+             patch.object(api_server, "CLOUDFLARE_API_TOKEN", ""):
+            res = self.client.post("/api/parts-manual/ai-enrich", json={
+                "part_number": "SAK043197",
+                "name": "TRP Automatic Slack Adjuster",
+            })
+            self.assertEqual(res.status_code, 200)
+            draft = res.get_json()["draft"]
+            self.assertEqual(draft["estimated_price"], "$63.33 – $67.95")
+            quotes = draft["price_quotes"]
+            self.assertEqual([q["shop"] for q in quotes], ["Ohio Peterbilt", "FleetPride"])
+            self.assertEqual([q["price"] for q in quotes], ["$63.33", "$67.95"])
+
 
 if __name__ == "__main__":
     unittest.main()

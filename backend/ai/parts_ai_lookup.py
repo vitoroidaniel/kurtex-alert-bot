@@ -39,6 +39,13 @@ MARKETPLACE_PRICE_BLOCKLIST = (
     "ebay.", "amazon.", "amzn.", "walmart.", "aliexpress.", "alibaba.",
     "temu.", "wish.", "mercari.", "offerup.", "craigslist.", "facebook.",
     "etsy.", "bonanza.", "dhgate.", "shein.", "rakuten.", "poshmark.",
+    "target.", "bestbuy.", "newegg.", "sears.",
+)
+
+MARKETPLACE_SOURCE_NAMES = (
+    "ebay", "amazon", "walmart", "aliexpress", "alibaba", "temu", "wish",
+    "mercari", "offerup", "craigslist", "facebook", "etsy", "bonanza",
+    "dhgate", "shein", "rakuten", "poshmark", "target", "best buy", "newegg",
 )
 
 DISTRIBUTOR_PRICE_DOMAINS = (
@@ -47,6 +54,9 @@ DISTRIBUTOR_PRICE_DOMAINS = (
     "vanderhaags.com", "heavytruckparts.net", "truckid.com", "ohiopeterbilt.com",
     "dieselpartsdirect.com", "meritorpartsxpress.com", "napaonline.com", "rockauto.com",
     "fortpro.com", "dandlers.com", "allprodiesel.net", "tzparts.com",
+    "bigrigworld.com", "trpparts.com", "coxfleet.com", "aurorapartstogo.com",
+    "rushtruckcenters.com", "velocitytruckcenters.com", "heavydutypros.com",
+    "midwestwheel.com", "bergeytruckcenters.com", "khtruckparts.com",
     "paccarparts", "freightliner", "kenworth", "peterbilt", "volvotrucks", "macktrucks",
     "thermoking", "carrier", "bendix", "cummins", "detroitdiesel", "hendrickson",
     "automann", "paiindustries", "stemco", "donaldson", "fleetguard", "baldwinfilters",
@@ -73,11 +83,32 @@ SHOP_DISPLAY_NAMES = {
     "dandlers.com": "Dandlers",
     "allprodiesel.net": "All Pro Diesel",
     "tzparts.com": "TZ Parts",
+    "bigrigworld.com": "Big Rig World",
+    "trpparts.com": "TRP Parts",
+    "coxfleet.com": "Cox Fleet",
+    "aurorapartstogo.com": "Aurora Parts",
+    "rushtruckcenters.com": "Rush Truck Centers",
+    "velocitytruckcenters.com": "Velocity Truck Centers",
+    "heavydutypros.com": "Heavy Duty Pros",
+    "midwestwheel.com": "Midwest Wheel",
     "autozone.com": "AutoZone",
     "oreillyauto.com": "O'Reilly Auto Parts",
     "advanceautoparts.com": "Advance Auto Parts",
     "summitracing.com": "Summit Racing",
 }
+
+ACCESSORY_MISMATCH_TERMS = (
+    "clevis", "pin kit", "clevis pin", "gasket", "seal kit", "repair kit",
+    "rebuild kit", "hardware kit", "bolt kit", "mounting kit", "bracket",
+    "bushing", "dust boot", "boot kit", "o-ring", "oring", "pigtail",
+    "wiring harness", "connector", "spring kit", "retainer", "yoke",
+    "sleeve", "adapter", "core deposit", "core charge", "service manual",
+    "decal", "sticker",
+)
+
+BAD_LISTING_CONDITION_TERMS = (
+    "used ", "salvage", "take-off", "take off", "core only", "for parts only",
+)
 
 
 def _host_from_url(url: str) -> str:
@@ -105,11 +136,66 @@ def _is_marketplace_url(url: str) -> bool:
     return any(b in host for b in MARKETPLACE_PRICE_BLOCKLIST)
 
 
+def _is_marketplace_source(source: str) -> bool:
+    low = re.sub(r"\s+", " ", str(source or "").lower()).strip()
+    if not low:
+        return False
+    return any(m in low for m in MARKETPLACE_SOURCE_NAMES)
+
+
 def _is_distributor_url(url: str) -> bool:
     if not url or _is_marketplace_url(url):
         return False
     host = (urlparse(str(url or "")).hostname or "").lower()
     return any(d in host for d in DISTRIBUTOR_PRICE_DOMAINS)
+
+
+def _is_category_or_search_url(url: str) -> bool:
+    if not url:
+        return False
+    parsed = urlparse(str(url))
+    path = (parsed.path or "").lower()
+    query = (parsed.query or "").lower()
+    if any(seg in path for seg in ("/search", "/category/", "/categories/", "/collections/", "/catalog/", "/browse/", "/parts-list")):
+        return True
+    if re.search(r"(?:^|&)(?:q|query|s|search|keyword)=", query):
+        return True
+    return False
+
+
+def _text_matches_part_number(part_number: str, text: str) -> bool:
+    pn_norm = normalize_part_number(part_number)
+    if len(pn_norm) < 4:
+        return True
+    hay = str(text or "").lower()
+    if not hay:
+        return False
+    # Boundary-aware match on whitespace/punctuation separated tokens AND hyphen/space collapsed tokens
+    spaced = re.sub(r"[^a-z0-9]+", " ", hay)
+    if re.search(rf"(?<![a-z0-9]){re.escape(pn_norm)}(?![a-z0-9])", spaced):
+        return True
+    # Also allow hyphenated/spaced part number variants like "SA-K043197" or "TRP-SAK043197"
+    collapsed_tokens = [re.sub(r"[^a-z0-9]+", "", tok) for tok in re.findall(r"[a-z0-9][a-z0-9\-_/]{2,}", hay)]
+    for tok in collapsed_tokens:
+        if tok == pn_norm or (tok.endswith(pn_norm) and len(tok) - len(pn_norm) <= 4):
+            return True
+    return False
+
+
+def _is_mismatched_accessory(query_context: str, item_title: str) -> bool:
+    title_low = " " + re.sub(r"\s+", " ", str(item_title or "").lower()).strip() + " "
+    if not title_low.strip():
+        return False
+    if any(bad in title_low for bad in BAD_LISTING_CONDITION_TERMS):
+        return True
+    q_low = " " + re.sub(r"\s+", " ", str(query_context or "").lower()).strip() + " "
+    for term in ACCESSORY_MISMATCH_TERMS:
+        if term in title_low and term not in q_low:
+            # Allow a full part title that explicitly mentions "with clevis" / "w/ clevis" / "includes clevis"
+            if re.search(rf"\b(?:with|w/|incl(?:udes|uding)?\.?)\s+(?:a\s+|straight\s+|threaded\s+)?{re.escape(term)}", title_low):
+                continue
+            return True
+    return False
 
 BAD_IMAGE_HOSTS = (
     "pinterest.", "shutterstock.", "istockphoto.", "gettyimages.", "alamy.",
@@ -313,8 +399,9 @@ def search_part_web(
         queries.append(f'"{pn}" {mfg} {nm} specs cross reference truck part'.strip())
         queries.append(f'{pn} {mfg} {nm} heavy duty replacement compatibility troubleshooting'.strip())
         queries.append(
-            f'"{pn}" {mfg} price (site:finditparts.com OR site:fleetpride.com OR site:jittruckparts.com '
+            f'"{pn}" price (site:finditparts.com OR site:fleetpride.com OR site:jittruckparts.com '
             f'OR site:class8truckparts.com OR site:partshawk.com OR site:truckpro.com '
+            f'OR site:bigrigworld.com OR site:ohiopeterbilt.com OR site:heavydutypros.com '
             f'OR site:4statetrucks.com OR site:raneystruckparts.com OR site:vanderhaags.com)'
         )
     else:
@@ -361,6 +448,84 @@ def search_part_web(
     results.sort(key=lambda r: (0 if _is_distributor_url(r.get("url") or "") else (1 if r.get("_trusted") else 2)))
     clean_res = [{k: v for k, v in r.items() if k != "_trusted"} for r in results[:16]]
     return clean_res, "serper"
+
+
+def search_part_shopping(
+    part_number: str = "",
+    name: str = "",
+    manufacturer: str = "",
+    limit: int = 12,
+) -> tuple[list[dict], str]:
+    """Live Google Shopping lookup via Serper for real commercial distributor / shop prices."""
+    api_key = os.getenv("SERPER_API_KEY", "").strip()
+    if not api_key:
+        return [], "serper_not_configured"
+
+    pn = re.sub(r"[^A-Za-z0-9._\-/ ]+", "", (part_number or "")).strip()[:80]
+    nm = re.sub(r"[^A-Za-z0-9 /+&()._-]+", " ", (name or "")).strip()[:100]
+    mfg = re.sub(r"[^A-Za-z0-9 ._-]+", " ", (manufacturer or "")).strip()[:60]
+    if not pn and not nm:
+        return [], "missing_query"
+
+    queries: list[str] = []
+    if pn:
+        queries.append(f'"{pn}"')
+        if mfg:
+            queries.append(f'"{pn}" {mfg}')
+    else:
+        queries.append(f"{mfg} {nm} truck part".strip())
+
+    unique_queries = list(dict.fromkeys(q for q in queries if q))
+    with ThreadPoolExecutor(max_workers=len(unique_queries)) as pool:
+        responses = list(pool.map(
+            lambda q: _serper_post("shopping", {"q": q, "gl": "us", "hl": "en", "num": 15}, api_key, timeout=6.5),
+            unique_queries,
+        ))
+
+    query_ctx = f"{pn} {mfg} {nm}".strip()
+    out: list[dict] = []
+    seen_keys: set[tuple[str, float]] = set()
+    for data in responses:
+        for item in data.get("shopping") or []:
+            title = str(item.get("title") or "").strip()
+            source = str(item.get("source") or "").strip()
+            link = str(item.get("link") or "").strip()
+            raw_price = item.get("price")
+
+            if _is_marketplace_url(link) or _is_marketplace_source(source):
+                continue
+            price_num = _parse_usd_price(raw_price)
+            if price_num is None:
+                continue
+            if pn and not _text_matches_part_number(pn, f"{title} {link}"):
+                continue
+            if _is_mismatched_accessory(query_ctx, title):
+                continue
+
+            shop = _format_shop_name(link, source)
+            host = _host_from_url(link)
+            key = ((host or shop.lower()), round(price_num, 2))
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            out.append({
+                "shop": shop,
+                "price": _fmt_usd(price_num),
+                "price_num": round(price_num, 2),
+                "url": link if link.startswith(("http://", "https://")) else "",
+                "source": (host or source)[:80],
+                "title": title[:180],
+                "origin": "distributor",
+                "_is_dist": _is_distributor_url(link),
+            })
+            if len(out) >= limit:
+                break
+        if len(out) >= limit:
+            break
+
+    out.sort(key=lambda x: (0 if x.get("_is_dist") else 1, x["price_num"]))
+    clean = [{k: v for k, v in item.items() if k != "_is_dist"} for item in out]
+    return clean, "serper_shopping"
 
 
 def _extract_json_object(raw_text: str) -> dict | None:
@@ -424,17 +589,48 @@ def _parse_price_float(raw) -> float | None:
         return None
 
 
+def _parse_usd_price(raw) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = round(float(raw), 2)
+        return val if 1.0 <= val <= 25000.0 else None
+    txt = str(raw).strip()
+    if not txt:
+        return None
+    # Reject explicitly non-USD currencies
+    if re.search(r"(?:CA\$|CAD|AU\$|AUD|MX\$|MXN|GBP|EUR|£|€|¥|₹)", txt, re.I):
+        return None
+    return _parse_price_float(txt)
+
+
 def _extract_prices_from_text(text: str) -> list[float]:
     if not text:
         return []
     out: list[float] = []
-    for m in re.finditer(r"(?:US\s*)?\$\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d{1,5}(?:\.\d{1,2})?)", text):
-        prefix = text[max(0, m.start() - 32):m.start()].lower()
-        if any(skip in prefix for skip in ("shipping over", "orders over", "free shipping", "save ", "off ", "coupon", "core charge", "core deposit")):
+    skip_prefixes = (
+        "shipping over", "orders over", "free shipping", "shipping", "freight",
+        "delivery", "save ", "off ", "coupon", "core charge", "core deposit",
+        "core ", "installment", "payments of", "payment of", "as low as",
+        "starting at", "from ", "up to ", "per month", "monthly", "credit",
+        "rebate", "minimum", "min order", "deposit", "fee", "tax", "cart",
+        "subtotal", "was ", "discount",
+    )
+    skip_suffixes = (
+        "/mo", "/month", " per month", " monthly", " off", " shipping",
+        " freight", " delivery", " core", " deposit", " savings", " back",
+        " credit", " min", " discount",
+    )
+    for m in re.finditer(r"(?<![A-Za-z])(?:US\s*)?\$\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d{1,5}(?:\.\d{1,2})?)", text):
+        prefix = text[max(0, m.start() - 36):m.start()].lower()
+        suffix = text[m.end():min(len(text), m.end() + 24)].lower()
+        if any(skip in prefix for skip in skip_prefixes):
+            continue
+        if any(suffix.startswith(s) or s in suffix[:16] for s in skip_suffixes):
             continue
         val = _parse_price_float(m.group(1))
         if val is not None:
-            out.append(val)
+            out.append(round(val, 2))
             if len(out) >= 6:
                 break
     return out
@@ -452,10 +648,10 @@ def _summarize_prices(prices: list[float]) -> str:
         return ""
     if len(clean) == 1:
         return _fmt_usd(clean[0])
-    # Trim extreme outliers when 4+ data points are present
-    if len(clean) >= 4:
+    # Trim extreme outliers when 3+ data points are present
+    if len(clean) >= 3:
         med = clean[len(clean) // 2]
-        filtered = [p for p in clean if 0.25 * med <= p <= 3.5 * med]
+        filtered = [p for p in clean if 0.45 * med <= p <= 2.5 * med]
         if filtered:
             clean = filtered
     lo, hi = clean[0], clean[-1]
@@ -584,11 +780,12 @@ class _PartPageParser(HTMLParser):
         if t == "title":
             self._in_title = True
         elif t == "meta":
-            key = (amap.get("property") or amap.get("name") or "").lower()
+            key = (amap.get("property") or amap.get("name") or amap.get("itemprop") or "").lower()
             content = amap.get("content", "")
             if key in (
                 "description", "og:title", "og:description", "og:image", "og:site_name",
                 "twitter:image", "twitter:title", "product:price:amount", "og:price:amount",
+                "product:price:currency", "og:price:currency", "price", "pricecurrency",
             ) and content:
                 self.meta.setdefault(key, content[:600])
         elif t == "img" and self._skip_depth == 0 and len(self.images) < 20:
@@ -643,10 +840,15 @@ def _extract_product_ld(blobs: list[str], base_url: str) -> dict:
         curr = str(offers.get("priceCurrency") or "USD").upper()
         if curr and curr not in ("USD", "$", "US$"):
             return
-        for k in ("price", "lowPrice", "highPrice"):
-            val = _parse_price_float(offers.get(k))
-            if val is not None and val not in out["prices"]:
-                out["prices"].append(val)
+        direct = _parse_price_float(offers.get("price"))
+        if direct is not None:
+            if direct not in out["prices"]:
+                out["prices"].append(round(direct, 2))
+        else:
+            for k in ("lowPrice", "highPrice"):
+                val = _parse_price_float(offers.get(k))
+                if val is not None and val not in out["prices"]:
+                    out["prices"].append(round(val, 2))
         if "offers" in offers:
             _collect_offers(offers["offers"])
 
@@ -820,13 +1022,20 @@ def parse_reference_url(url: str, timeout: float = 5.0) -> dict | None:
     if ld.get("mpn"):
         attrs.setdefault("MPN", ld["mpn"])
 
+    # Only trust structured product price metadata (JSON-LD Product.offers or OpenGraph/microdata price tags);
+    # never scrape arbitrary $xx numbers from HTML body text (shipping banners, financing, or related accessories).
     prices: list[float] = list(ld.get("prices") or [])
-    for mk in ("product:price:amount", "og:price:amount"):
-        pv = _parse_price_float(parser.meta.get(mk))
-        if pv is not None and pv not in prices:
-            prices.append(pv)
-    if not prices:
-        prices = _extract_prices_from_text(body_text)[:3]
+    meta_curr = (
+        parser.meta.get("product:price:currency")
+        or parser.meta.get("og:price:currency")
+        or parser.meta.get("pricecurrency")
+        or "USD"
+    ).strip().upper()
+    if meta_curr in ("", "USD", "$", "US$"):
+        for mk in ("product:price:amount", "og:price:amount", "price"):
+            pv = _parse_usd_price(parser.meta.get(mk))
+            if pv is not None and pv not in prices:
+                prices.append(pv)
     est_price = _summarize_prices(prices)
     if est_price:
         attrs.setdefault("Price", est_price)
@@ -841,6 +1050,7 @@ def parse_reference_url(url: str, timeout: float = 5.0) -> dict | None:
         "photos": photos[:6],
         "oem_numbers": ld.get("oem_numbers") or [],
         "prices": prices,
+        "prices_verified": bool(prices),
         "origin": "user",
     }
 
@@ -869,17 +1079,19 @@ def enrich_part_with_ai(
     if not pn and not nm and not extra and not rel_ctx and not user_urls:
         raise ValueError("Enter a part number, name, details, or at least one reference link")
 
-    # Stage 1: Parse user links + Serper web search + Google Images in parallel
+    # Stage 1: Parse user links + Serper web search + Google Shopping + Google Images in parallel
     parsed_user_pages: list[dict] = []
     web_results: list[dict] = []
+    shopping_results: list[dict] = []
     photos: list[dict] = []
     web_provider = "none"
     img_provider = "none"
 
     search_hint = " ".join(x for x in (nm, rel_ctx, extra) if x)[:100]
-    with ThreadPoolExecutor(max_workers=max(2, 2 + len(user_urls))) as pool:
+    with ThreadPoolExecutor(max_workers=max(3, 3 + len(user_urls))) as pool:
         url_futs = [pool.submit(parse_reference_url, u) for u in user_urls]
         web_fut = pool.submit(search_part_web, pn, nm or search_hint, mfg, f"{rel_ctx} {extra}".strip()) if (pn or nm or search_hint) else None
+        shop_fut = pool.submit(search_part_shopping, pn, nm or search_hint, mfg, 12) if (pn or nm) else None
         img_fut = pool.submit(search_part_images, pn, nm or search_hint, mfg, cat, 8) if (pn or nm or search_hint) else None
 
         for uf in url_futs:
@@ -888,6 +1100,8 @@ def enrich_part_with_ai(
                 parsed_user_pages.append(res)
         if web_fut:
             web_results, web_provider = web_fut.result()
+        if shop_fut:
+            shopping_results, _ = shop_fut.result()
         if img_fut:
             photos, img_provider = img_fut.result()
 
@@ -991,99 +1205,154 @@ def enrich_part_with_ai(
         draft["equipment_type"] = eq_type
     if rel_ctx and not draft.get("related_context"):
         draft["related_context"] = rel_ctx
-    # Strictly deterministic commercial distributor / repair-shop price extraction (NEVER eBay/Amazon, NEVER LLM-guessed)
-    user_quotes_by_host: dict[str, dict] = {}
-    dist_quotes_by_host: dict[str, dict] = {}
-    other_quotes_by_host: dict[str, dict] = {}
 
-    def _record_quote(bucket: dict[str, dict], url: str, prices: list[float], fallback_source: str, origin: str) -> None:
-        valid = sorted({round(float(p), 2) for p in (prices or []) if isinstance(p, (int, float)) and 1.0 <= float(p) <= 25000.0})
-        if not valid:
+    target_pn = (pn or draft.get("part_number") or "").strip()
+    part_ctx = " ".join(x for x in (target_pn, nm, mfg, draft.get("name") or "", rel_ctx) if x)
+
+    # If part_number was discovered from user links/AI rather than typed upfront, fetch Google Shopping quotes now
+    if not shopping_results and not pn and target_pn:
+        shopping_results, _ = search_part_shopping(target_pn, draft.get("name") or nm, draft.get("manufacturer") or mfg, 12)
+
+    # Strictly deterministic commercial distributor / repair-shop price extraction
+    # Priority: user links (structured) > Google Shopping commercial listings > verified distributor organic/JSON-LD
+    # NEVER eBay/Amazon/marketplaces, NEVER raw HTML body text, NEVER unrelated accessories or wrong part numbers, NEVER LLM-guessed.
+    user_quotes_by_key: dict[str, dict] = {}
+    shop_quotes_by_key: dict[str, dict] = {}
+    dist_quotes_by_key: dict[str, dict] = {}
+
+    def _shop_key(url: str, shop_name: str) -> str:
+        host = _host_from_url(url)
+        if host and host not in ("google.com", "shopping.google.com"):
+            return host
+        return re.sub(r"[^a-z0-9]+", "", (shop_name or "").lower())
+
+    def _record_quote(bucket: dict[str, dict], url: str, price_num: float | None, fallback_source: str, origin: str) -> None:
+        if price_num is None or not isinstance(price_num, (int, float)):
             return
-        host = _host_from_url(url) or (fallback_source or "").lower().strip()
-        if not host:
+        val = round(float(price_num), 2)
+        if not (1.0 <= val <= 25000.0):
             return
-        # Prefer the primary/lowest valid commercial listing price for this shop
-        chosen = valid[0]
+        shop = _format_shop_name(url, fallback_source)
+        key = _shop_key(url, shop)
+        if not key:
+            return
+        host = _host_from_url(url)
         entry = {
-            "shop": _format_shop_name(url, fallback_source),
-            "price": _fmt_usd(chosen),
-            "price_num": chosen,
-            "url": url,
-            "source": host[:80],
+            "shop": shop,
+            "price": _fmt_usd(val),
+            "price_num": val,
+            "url": url if url.startswith(("http://", "https://")) else "",
+            "source": (host if host and host not in ("google.com", "shopping.google.com") else fallback_source)[:80],
             "origin": origin,
         }
-        prev = bucket.get(host)
-        if prev is None or chosen < prev["price_num"]:
-            bucket[host] = entry
+        prev = bucket.get(key)
+        if prev is None:
+            bucket[key] = entry
 
+    # 1. User-submitted non-marketplace reference links (structured JSON-LD / meta prices only)
     for page in parsed_user_pages:
         u = page.get("url") or ""
-        if not _is_marketplace_url(u):
-            _record_quote(user_quotes_by_host, u, page.get("prices") or [], page.get("source") or "", "user")
+        if _is_marketplace_url(u) or not page.get("prices"):
+            continue
+        _record_quote(user_quotes_by_key, u, page["prices"][0], page.get("source") or "", "user")
 
+    # 2. Live Google Shopping commercial listings (re-verified against full part_ctx & exact target_pn)
+    for item in shopping_results:
+        u = item.get("url") or ""
+        src = item.get("source") or item.get("shop") or ""
+        title = item.get("title") or ""
+        if _is_marketplace_url(u) or _is_marketplace_source(src):
+            continue
+        if target_pn and not _text_matches_part_number(target_pn, f"{title} {u}"):
+            continue
+        if _is_mismatched_accessory(part_ctx, title):
+            continue
+        _record_quote(shop_quotes_by_key, u, item.get("price_num"), item.get("shop") or src, "distributor")
+
+    # 3. Verified commercial distributor organic search results (exact PN match, non-category, non-accessory)
     dist_urls_to_probe: list[str] = []
     seen_probe_hosts: set[str] = set()
     for r in web_results:
         u = r.get("url") or ""
-        if not u or _is_marketplace_url(u):
+        title = r.get("title") or ""
+        snippet = r.get("snippet") or ""
+        if not u or _is_marketplace_url(u) or not _is_distributor_url(u) or _is_category_or_search_url(u):
             continue
-        is_dist = _is_distributor_url(u)
-        r_prices: list[float] = []
+        if _is_mismatched_accessory(part_ctx, title):
+            continue
+        title_url_matches_pn = (not target_pn) or _text_matches_part_number(target_pn, f"{title} {u}")
+        any_matches_pn = title_url_matches_pn or _text_matches_part_number(target_pn, snippet)
+        if not any_matches_pn:
+            continue
+
+        # Prefer structured price fields from Serper; only fall back to snippet regex when title/URL explicitly matches part_number
+        structured_p: float | None = None
         for pk in ("price", "priceRange"):
             if r.get(pk) is not None:
-                r_prices.extend(
-                    _extract_prices_from_text(f"${r[pk]}")
-                    if isinstance(r[pk], (int, float))
-                    else _extract_prices_from_text(str(r[pk]))
-                )
-        for k, v in (r.get("attributes") or {}).items():
-            if "price" in str(k).lower():
-                r_prices.extend(_extract_prices_from_text(str(v)))
-        r_prices.extend(_extract_prices_from_text(r.get("snippet") or ""))
-        if r_prices:
-            if is_dist:
-                _record_quote(dist_quotes_by_host, u, r_prices, r.get("source") or "", "distributor")
-            else:
-                _record_quote(other_quotes_by_host, u, r_prices, r.get("source") or "", "web")
-        elif is_dist:
+                cand = _parse_usd_price(r[pk])
+                if cand is not None:
+                    structured_p = cand
+                    break
+        if structured_p is None:
+            for k, v in (r.get("attributes") or {}).items():
+                if "price" in str(k).lower():
+                    cand = _parse_usd_price(v)
+                    if cand is not None:
+                        structured_p = cand
+                        break
+
+        chosen_p = structured_p
+        if chosen_p is None and title_url_matches_pn:
+            snip_prices = _extract_prices_from_text(snippet)
+            if snip_prices:
+                chosen_p = snip_prices[0]
+
+        if chosen_p is not None:
+            _record_quote(dist_quotes_by_key, u, chosen_p, r.get("source") or "", "distributor")
+        elif title_url_matches_pn:
             h_probe = _host_from_url(u)
-            if h_probe and h_probe not in user_quotes_by_host and h_probe not in dist_quotes_by_host and h_probe not in seen_probe_hosts and len(dist_urls_to_probe) < 3:
+            if (
+                h_probe
+                and h_probe not in user_quotes_by_key
+                and h_probe not in shop_quotes_by_key
+                and h_probe not in dist_quotes_by_key
+                and h_probe not in seen_probe_hosts
+                and len(dist_urls_to_probe) < 3
+            ):
                 seen_probe_hosts.add(h_probe)
                 dist_urls_to_probe.append(u)
 
-    # Probe up to 3 top commercial distributor pages in parallel when we have fewer than 3 shop quotes so the dropdown shows real multi-shop comparisons
-    have_primary = len(set(user_quotes_by_host.keys()) | set(dist_quotes_by_host.keys()))
+    # 4. Probe up to 3 exact-PN commercial distributor product pages for JSON-LD Product.offers if < 3 shops so far
+    have_primary = len(set(user_quotes_by_key.keys()) | set(shop_quotes_by_key.keys()) | set(dist_quotes_by_key.keys()))
     if have_primary < 3 and dist_urls_to_probe:
         probe_list = dist_urls_to_probe[: max(1, 3 - have_primary)]
         with ThreadPoolExecutor(max_workers=len(probe_list)) as pool:
             for probed in pool.map(lambda link: parse_reference_url(link, timeout=3.5), probe_list):
-                if probed and probed.get("prices"):
-                    _record_quote(
-                        dist_quotes_by_host,
-                        probed.get("url") or "",
-                        probed["prices"],
-                        probed.get("source") or "",
-                        "distributor",
-                    )
+                if not probed or not probed.get("prices"):
+                    continue
+                p_url = probed.get("url") or ""
+                p_title = probed.get("title") or ""
+                p_oems = " ".join(probed.get("oem_numbers") or [])
+                if target_pn and not _text_matches_part_number(target_pn, f"{p_title} {p_url} {p_oems}"):
+                    continue
+                if _is_mismatched_accessory(part_ctx, p_title):
+                    continue
+                _record_quote(dist_quotes_by_key, p_url, probed["prices"][0], probed.get("source") or "", "distributor")
 
-    # Merge quotes by host priority: user link > commercial distributor > other non-marketplace shop
+    # Merge quotes by priority: user link > Google Shopping commercial listings > verified distributor organic/JSON-LD
     merged_quotes: dict[str, dict] = {}
-    for host, q in user_quotes_by_host.items():
-        merged_quotes[host] = q
-    for host, q in dist_quotes_by_host.items():
-        merged_quotes.setdefault(host, q)
-    if len(merged_quotes) < 4:
-        for host, q in other_quotes_by_host.items():
-            merged_quotes.setdefault(host, q)
-            if len(merged_quotes) >= 6:
-                break
+    for k, q in user_quotes_by_key.items():
+        merged_quotes[k] = q
+    for k, q in shop_quotes_by_key.items():
+        merged_quotes.setdefault(k, q)
+    for k, q in dist_quotes_by_key.items():
+        merged_quotes.setdefault(k, q)
 
     price_quotes = sorted(merged_quotes.values(), key=lambda q: q["price_num"])
-    # Trim extreme price outliers when 4+ shops are present (e.g. a small bolt kit vs full assembly)
-    if len(price_quotes) >= 4:
+    # Trim extreme price outliers when 3+ shops are present (e.g. a stray accessory kit or multi-pack)
+    if len(price_quotes) >= 3:
         med_p = price_quotes[len(price_quotes) // 2]["price_num"]
-        filtered_quotes = [q for q in price_quotes if 0.25 * med_p <= q["price_num"] <= 3.5 * med_p]
+        filtered_quotes = [q for q in price_quotes if 0.45 * med_p <= q["price_num"] <= 2.5 * med_p]
         if filtered_quotes:
             price_quotes = filtered_quotes
     price_quotes = price_quotes[:8]
