@@ -3563,8 +3563,9 @@ def api_parts_manual_refresh_ai(part_id):
         # Keep only product-matched photos. Never restore weak results to fill
         # an empty gallery, even when the new search returns no photos.
         from backend.ai.parts_ai_lookup import filter_product_photos
+        from backend.ai import parts_visual_search
         merged["photos"] = filter_product_photos(
-            (existing.get("photos") or []) + (draft.get("photos") or []),
+            (draft.get("photos") or []) if parts_visual_search.enabled() else (existing.get("photos") or []) + (draft.get("photos") or []),
             merged.get("part_number") or "",
             merged.get("name") or "",
             merged.get("manufacturer") or "",

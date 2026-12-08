@@ -1,9 +1,11 @@
 name: Parts Manual regression
 on:
   push:
-    branches: [master]
+    branches: [master, visual-search-v2]
     paths:
       - 'backend/ai/parts_ai_lookup.py'
+      - 'backend/ai/parts_visual_search.py'
+      - 'tests/test_parts_visual_search.py'
       - 'backend/storage/parts_manual_store.py'
       - 'api/server.py'
       - 'tests/test_parts_manual.py'
@@ -18,4 +20,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
-      - run: DATA_DIR="$RUNNER_TEMP/kurtex-parts-tests" python -m unittest discover -s tests -p test_parts_manual.py -v
+      - run: DATA_DIR="$RUNNER_TEMP/kurtex-parts-tests" python -m unittest discover -s tests -p 'test_parts_*.py' -v

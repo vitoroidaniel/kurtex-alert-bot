@@ -1657,6 +1657,14 @@ def enrich_part_with_ai(
             _add_final_photo(ep)
 
     photos = final_photos[:8]
+    from backend.ai import parts_visual_search
+    if parts_visual_search.enabled():
+        try:
+            photos = parts_visual_search.search(target_pn, draft.get("name") or nm, draft.get("manufacturer") or mfg, photos, web_results, user_urls)
+        except Exception:
+            logger.exception("Visual v2 lookup failed")
+            photos = []
+        img_provider = "kurtex_visual_v2"
 
     # Always preserve user-submitted links first in sources, followed by top web references
     sources: list[dict] = []
