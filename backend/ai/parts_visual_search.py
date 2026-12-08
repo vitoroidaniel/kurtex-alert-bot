@@ -282,6 +282,9 @@ def structured_supplier_photos(url, part_number, name, manufacturer):
 
 def component_agrees(name,title,manufacturer):
     from backend.ai import parts_ai_lookup as old
+    # Common catalog synonyms for the same component family.
+    name=re.sub(r"\b(?:automatic )?brake adjusters?\b|\badjuster[- ]slack\b","slack adjuster",name,flags=re.I)
+    title=re.sub(r"\b(?:automatic )?brake adjusters?\b|\badjuster[- ]slack\b","slack adjuster",title,flags=re.I)
     expected={p for p in old._PHOTO_FAMILIES if re.search(p,name,re.I)}
     actual={p for p in old._PHOTO_FAMILIES if re.search(p,title,re.I)}
     if expected:
@@ -329,12 +332,13 @@ def image_discovery(part_number,name,manufacturer):
     pn=re.sub(r"[^a-zA-Z0-9._ /-]","",part_number)[:80]
     brand=re.sub(r"[^a-zA-Z0-9 .-]"," ",manufacturer)[:60]
     component=re.sub(r"[^a-zA-Z0-9 . /+-]"," ",name)[:100]
-    queries=list(dict.fromkeys(q for q in [f'"{pn}" {brand}'.strip(),pn,f'{pn} {brand} {component}'.strip(),f'{brand} {component} truck part'.strip()] if q))
+    compact=re.sub(r"[^A-Za-z0-9]","",pn)
+    queries=list(dict.fromkeys(q for q in [f'"{pn}"',pn,compact,f'{pn} {component}'.strip(),f'{pn} {brand} {component}'.strip()] if q))
     tasks=[("images",q) for q in queries]+[("shopping",f'{pn} {brand} {component}'.strip())]
     def fetch(task):
         endpoint,q=task
         return endpoint,old._serper_post(endpoint,{"q":q,"num":20,"gl":"us","hl":"en"},key,timeout=6)
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         responses=list(pool.map(fetch,tasks))
     out=[];seen=set();raw=0
     for endpoint,response in responses:
@@ -359,7 +363,7 @@ def discover_supplier_photos(part_number, name, manufacturer, web_results, sourc
             urls.append(url)
     if len(urls) < 4 and os.getenv("SERPER_API_KEY", "").strip():
         safe = re.sub(r"[^A-Za-z0-9._ /-]", "", part_number)[:80]
-        query = '"' + safe + '" ' + re.sub(r"[^A-Za-z0-9 .-]", " ", manufacturer)[:60] + " (" + " OR ".join("site:"+d for d in SUPPLIERS) + ")"
+        query = '"' + safe + '" truck part product'
         data = old._serper_post("search", {"q": query, "num": 6, "gl": "us", "hl": "en"}, os.getenv("SERPER_API_KEY"), timeout=5)
         for hit in data.get("organic", []):
             url = hit.get("link", "")
@@ -414,7 +418,9 @@ def verify_candidates(part_number, name, manufacturer, candidates, *, loader=pre
             # The supplier's internal SKU may differ from the OEM part number.
             strong_listing=known_supplier and exact_title and exact_path and brand_component
             strong_product=p.get("_structured") and p.get("_explicit_identity") and known_supplier
-            fast_listing=prefer_source and exact_title and brand_component and (known_supplier or exact_path)
+            # Exact number plus component on a known supplier can be used as
+            # source-matched even if the listing names a distributor rather than OEM.
+            fast_listing=prefer_source and exact_title and component_agrees(name,title,manufacturer) and (known_supplier or (exact_path and brand_component))
             try:
                 jpeg, digest, w, h = loader(p["image_url"])
             except Exception:
@@ -497,7 +503,7 @@ def image_signature(jpeg):
         return None
 
 
-def search(part_number, name, manufacturer, candidates, web_results=(), source_urls=(), *, force=False):
+def search(part_number, name, manufacturer, candidates, web_results=(), source_urls=(), *, force=False, cross_refs=()):
     from backend.storage import parts_visual_store as registry
     from backend.ai import parts_ai_lookup as old
     if not part_number or not name:
@@ -521,6 +527,17 @@ def search(part_number, name, manufacturer, candidates, web_results=(), source_u
         # and metadata. Avoid repeating downloads and AI calls on the same candidate.
         accepted = verify_candidates(part_number,name,manufacturer,supplier+list(candidates)+extra,
                                      snapshotter=registry.snapshot,prefer_source=True)
+        if not accepted and not cached and cross_refs and os.getenv("SERPER_API_KEY","").strip():
+            # Saved OEM references are discovery hints, not claims of exact identity.
+            # Each alternative must pass the normal code/component check against
+            # its own identifier. Explicitly label these as reference photos.
+            codes=list(dict.fromkeys(str(c).strip() for c in cross_refs if len(old.normalize_part_number(str(c)))>=5 and old.normalize_part_number(str(c))!=old.normalize_part_number(part_number)))[:2]
+            def find_reference(code):
+                hits=image_discovery(code,name,"")
+                return verify_candidates(code,name,"",hits,prefer_source=True)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                refs=list(pool.map(find_reference,codes))
+            accepted=[{**p,"verification":"cross_reference","title":("Reference: "+p.get("title",""))[:160]} for group in refs for p in group][:6]
         if not accepted:
             log.warning("Visual gallery empty: structured=%d discovered=%d",len(supplier),len(extra))
         if not accepted and cached:
