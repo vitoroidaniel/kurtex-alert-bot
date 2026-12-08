@@ -156,8 +156,12 @@ def _present_photos(item, photos):
 
 def present_many(items):
     from backend.ai.parts_visual_search import enabled
-    if not enabled() or not items:
+    from backend.storage.parts_manual_photos import list_many
+    if not items:
         return items
+    manual=list_many([i["id"] for i in items if i.get("id")])
+    if not enabled():
+        return [{**i,"photos":manual.get(i.get("id"),[])+list(i.get("photos") or [])} for i in items]
     keys = [identity_key(i.get("part_number",""),i.get("name",""),i.get("manufacturer","")) for i in items]
     galleries = {}
     try:
@@ -170,16 +174,18 @@ def present_many(items):
                         galleries[row["identity"]]=photos
     except Exception:
         log.debug("Visual gallery table unavailable")
-    return [_present_photos(i,galleries.get(k,[])) for i,k in zip(items,keys)]
+    result=[]
+    for item,key in zip(items,keys):
+        view=_present_photos(item,galleries.get(key,[]))
+        user_photos=manual.get(item.get("id"),[])
+        seen={p["image_url"] for p in user_photos}
+        view["photos"]=user_photos+[p for p in view["photos"] if p["image_url"] not in seen]
+        result.append(view)
+    return result
 
 
 def present(item):
-    """Use server-recorded accepted photos, never client assertions or old search results."""
-    from backend.ai.parts_visual_search import enabled
-    if not item or not enabled():
-        return item
-    photos = get_gallery(item.get("part_number",""),item.get("name",""),item.get("manufacturer","")) or []
-    return _present_photos(item,photos)
+    return present_many([item])[0] if item else item
 
 
 def read_asset(digest):
