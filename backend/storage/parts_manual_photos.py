@@ -64,13 +64,14 @@ def add(part_id,actor_id,*,raw=None,url=""):
         if not db.execute("SELECT 1 FROM parts_manual_items WHERE id=?",(part_id,)).fetchone():
             raise ValueError("Part not found")
         if db.execute("SELECT 1 FROM parts_manual_photos WHERE part_id=? AND digest=?",(part_id,digest)).fetchone():
-            return
+            return False
         count=db.execute("SELECT COUNT(*) FROM parts_manual_photos WHERE part_id=?",(part_id,)).fetchone()[0]
         if count>=MAX_PHOTOS:
             raise ValueError("Maximum 12 manual photos per part")
         pos=db.execute("SELECT COALESCE(MAX(position),-1)+1 FROM parts_manual_photos WHERE part_id=?",(part_id,)).fetchone()[0]
         db.execute("INSERT INTO parts_manual_photos(id,part_id,position,data,url,digest,actor_id) VALUES(?,?,?,?,?,?,?)",
                    (uuid.uuid4().hex,part_id,pos,data,url,digest,actor_id))
+    return True
 
 def list_many(part_ids):
     if not part_ids:
