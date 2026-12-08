@@ -5,6 +5,7 @@ from difflib import SequenceMatcher
 import json
 import re
 import threading
+import time
 import uuid
 from backend.storage.db import db_path_for, read_conn, write_tx
 
@@ -42,6 +43,18 @@ SCHEMA = (
     )""",
     "CREATE INDEX IF NOT EXISTS idx_parts_manual_cat ON parts_manual_items(category, updated_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_parts_manual_pn ON parts_manual_items(part_number_norm)",
+    """CREATE TABLE IF NOT EXISTS parts_manual_import_lock (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        lock_token TEXT NOT NULL,
+        actor_id TEXT NOT NULL DEFAULT '',
+        actor_name TEXT NOT NULL DEFAULT '',
+        source_name TEXT NOT NULL DEFAULT '',
+        total INTEGER NOT NULL DEFAULT 0,
+        processed INTEGER NOT NULL DEFAULT 0,
+        imported INTEGER NOT NULL DEFAULT 0,
+        started_at REAL NOT NULL DEFAULT 0,
+        updated_at REAL NOT NULL DEFAULT 0
+    )""",
 )
 
 _INIT_LOCK = threading.Lock()
@@ -511,3 +524,119 @@ def delete_part(part_id: str) -> bool:
     with write_tx() as db:
         cur = db.execute("DELETE FROM parts_manual_items WHERE id=?", (part_id,))
         return cur.rowcount > 0
+
+
+IMPORT_LOCK_TTL_SECS = 90.0
+
+
+def _public_lock(row) -> dict:
+    return {
+        "actor_id": row["actor_id"],
+        "actor_name": row["actor_name"] or "Another user",
+        "source_name": row["source_name"] or "Parts List",
+        "total": int(row["total"] or 0),
+        "processed": int(row["processed"] or 0),
+        "imported": int(row["imported"] or 0),
+        "started_at": float(row["started_at"] or 0),
+        "updated_at": float(row["updated_at"] or 0),
+    }
+
+
+def get_import_lock(ttl_secs: float = IMPORT_LOCK_TTL_SECS) -> dict | None:
+    """Return active non-expired bulk import lock info (without token), or None."""
+    init()
+    now = time.time()
+    with read_conn() as db:
+        row = db.execute("SELECT * FROM parts_manual_import_lock WHERE id=1").fetchone()
+    if not row:
+        return None
+    if now - float(row["updated_at"] or 0) > ttl_secs:
+        return None
+    return _public_lock(row)
+
+
+def acquire_import_lock(
+    actor_id: str,
+    actor_name: str,
+    source_name: str = "",
+    total: int = 0,
+    ttl_secs: float = IMPORT_LOCK_TTL_SECS,
+) -> tuple[bool, str, dict]:
+    """Atomically acquire the cross-user Parts Manual import lock. Returns (acquired, token, public_info)."""
+    init()
+    now = time.time()
+    token = uuid.uuid4().hex
+    with write_tx() as db:
+        row = db.execute("SELECT * FROM parts_manual_import_lock WHERE id=1").fetchone()
+        if row and (now - float(row["updated_at"] or 0) <= ttl_secs):
+            return False, "", _public_lock(row)
+        db.execute(
+            """INSERT INTO parts_manual_import_lock (
+                id, lock_token, actor_id, actor_name, source_name,
+                total, processed, imported, started_at, updated_at
+            ) VALUES (1,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+                lock_token=excluded.lock_token,
+                actor_id=excluded.actor_id,
+                actor_name=excluded.actor_name,
+                source_name=excluded.source_name,
+                total=excluded.total,
+                processed=excluded.processed,
+                imported=excluded.imported,
+                started_at=excluded.started_at,
+                updated_at=excluded.updated_at""",
+            (
+                token,
+                str(actor_id or "")[:64],
+                _clean_text(actor_name, 80) or "Agent",
+                _clean_text(source_name, 90) or "Parts List",
+                max(0, int(total or 0)),
+                0,
+                0,
+                now,
+                now,
+            ),
+        )
+        new_row = db.execute("SELECT * FROM parts_manual_import_lock WHERE id=1").fetchone()
+    return True, token, _public_lock(new_row)
+
+
+def verify_and_touch_import_lock(
+    lock_token: str,
+    processed: int | None = None,
+    imported: int | None = None,
+    ttl_secs: float = IMPORT_LOCK_TTL_SECS,
+) -> tuple[bool, dict | None]:
+    """Ensure no other user holds the active import lock; if caller holds it, refresh heartbeat & counters."""
+    init()
+    now = time.time()
+    tok = str(lock_token or "").strip()
+    with write_tx() as db:
+        row = db.execute("SELECT * FROM parts_manual_import_lock WHERE id=1").fetchone()
+        if not row or (now - float(row["updated_at"] or 0) > ttl_secs):
+            return True, None
+        if not tok or row["lock_token"] != tok:
+            return False, _public_lock(row)
+        new_proc = int(processed) if processed is not None else int(row["processed"] or 0)
+        new_imp = int(imported) if imported is not None else int(row["imported"] or 0)
+        db.execute(
+            "UPDATE parts_manual_import_lock SET processed=?, imported=?, updated_at=? WHERE id=1 AND lock_token=?",
+            (max(0, new_proc), max(0, new_imp), now, tok),
+        )
+        updated = db.execute("SELECT * FROM parts_manual_import_lock WHERE id=1").fetchone()
+    return True, _public_lock(updated)
+
+
+def release_import_lock(lock_token: str = "", actor_id: str = "") -> bool:
+    """Release the active import lock if lock_token matches (or actor_id matches when token omitted)."""
+    init()
+    tok = str(lock_token or "").strip()
+    aid = str(actor_id or "").strip()
+    with write_tx() as db:
+        if tok:
+            cur = db.execute("DELETE FROM parts_manual_import_lock WHERE id=1 AND lock_token=?", (tok,))
+            return cur.rowcount > 0
+        if aid:
+            cur = db.execute("DELETE FROM parts_manual_import_lock WHERE id=1 AND actor_id=?", (aid,))
+            return cur.rowcount > 0
+    return False

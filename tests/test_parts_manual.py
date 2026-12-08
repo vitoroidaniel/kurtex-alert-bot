@@ -547,6 +547,45 @@ class PartsManualTests(unittest.TestCase):
         all_items = self.client.get("/api/parts-manual").get_json()["items"]
         self.assertEqual(len(all_items), 2)
 
+    def test_concurrent_import_lock_blocks_second_user_until_released(self):
+        # User A acquires import lock
+        self._login("101", "super_admin", "Manager Dan")
+        lk1 = self.client.post("/api/parts-manual/import-lock", json={"source_name": "Parts History", "total": 12})
+        self.assertEqual(lk1.status_code, 200)
+        token_a = lk1.get_json()["lock_token"]
+        self.assertTrue(token_a)
+
+        # User B is blocked from acquiring lock, scanning sources, or importing items
+        self._login("202", "agent", "Agent Alex")
+        lk2 = self.client.post("/api/parts-manual/import-lock", json={"source_name": "Parts History", "total": 12})
+        self.assertEqual(lk2.status_code, 409)
+        body2 = lk2.get_json()
+        self.assertEqual(body2["code"], "import_in_progress")
+        self.assertEqual(body2["active_import"]["actor_name"], "Manager Dan")
+        self.assertNotIn("lock_token", body2["active_import"])
+
+        src_b = self.client.get("/api/parts-manual/import-sources").get_json()
+        self.assertIsNotNone(src_b["active_import"])
+        self.assertEqual(src_b["sources"], [])
+
+        imp_b = self.client.post("/api/parts-manual/import-item", json={"part_number": "SAK043197"})
+        self.assertEqual(imp_b.status_code, 409)
+        self.assertEqual(imp_b.get_json()["code"], "import_in_progress")
+
+        # User B cannot unlock User A's lock
+        unlk_b = self.client.post("/api/parts-manual/import-unlock", json={"lock_token": "wrong-token"})
+        self.assertFalse(unlk_b.get_json()["released"])
+
+        # User A releases lock -> User B can now acquire it
+        self._login("101", "super_admin", "Manager Dan")
+        unlk_a = self.client.post("/api/parts-manual/import-unlock", json={"lock_token": token_a})
+        self.assertTrue(unlk_a.get_json()["released"])
+
+        self._login("202", "agent", "Agent Alex")
+        lk3 = self.client.post("/api/parts-manual/import-lock", json={"source_name": "Parts History", "total": 5})
+        self.assertEqual(lk3.status_code, 200)
+        self.client.post("/api/parts-manual/import-unlock", json={"lock_token": lk3.get_json()["lock_token"]})
+
 
 if __name__ == "__main__":
     unittest.main()

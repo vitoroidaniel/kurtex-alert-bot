@@ -3460,6 +3460,7 @@ def api_parts_manual():
             "items": items,
             "total": len(items),
             "can_manage": _is_parts_manager(user),
+            "active_import": pm_store.get_import_lock(),
             "serper_configured": bool(os.getenv("SERPER_API_KEY", "").strip()),
             "ai_configured": bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN),
         })
@@ -3866,13 +3867,77 @@ def _discover_part_import_sources() -> list[dict]:
     return sources
 
 
+def _import_busy_response(active_lock: dict):
+    who = active_lock.get("actor_name") or "Another user"
+    total = int(active_lock.get("total") or 0)
+    processed = int(active_lock.get("processed") or 0)
+    progress = f" ({processed} of {total} processed)" if total > 0 else ""
+    return jsonify({
+        "ok": False,
+        "code": "import_in_progress",
+        "error": f"{who} is already importing parts{progress}. Please wait until the current import finishes.",
+        "active_import": active_lock,
+    }), 409
+
+
+@app.route("/api/parts-manual/import-status", methods=["GET"])
+def api_parts_manual_import_status():
+    user = session.get("user")
+    if not user:
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    from backend.storage import parts_manual_store as pm_store
+    return jsonify({"ok": True, "active_import": pm_store.get_import_lock()})
+
+
+@app.route("/api/parts-manual/import-lock", methods=["POST"])
+def api_parts_manual_import_lock():
+    user = session.get("user")
+    if not user:
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    from backend.storage import parts_manual_store as pm_store
+    body = request.get_json(silent=True) or {}
+    actor_id = str(user.get("id") or "")
+    actor_name = str(user.get("name") or user.get("first_name") or user.get("username") or "Agent").strip()
+    source_name = str(body.get("source_name") or "Parts List").strip()
+    try:
+        total = max(0, int(body.get("total") or 0))
+    except Exception:
+        total = 0
+    acquired, token, info = pm_store.acquire_import_lock(actor_id, actor_name, source_name, total)
+    if not acquired:
+        return _import_busy_response(info)
+    return jsonify({"ok": True, "lock_token": token, "active_import": info})
+
+
+@app.route("/api/parts-manual/import-unlock", methods=["POST"])
+def api_parts_manual_import_unlock():
+    user = session.get("user")
+    if not user:
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    from backend.storage import parts_manual_store as pm_store
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        try:
+            body = json.loads(request.get_data(as_text=True) or "{}")
+        except Exception:
+            body = {}
+    token = str((body or {}).get("lock_token") or "").strip()
+    actor_id = str(user.get("id") or "")
+    released = pm_store.release_import_lock(lock_token=token, actor_id=actor_id)
+    return jsonify({"ok": True, "released": released})
+
+
 @app.route("/api/parts-manual/import-sources", methods=["GET"])
 def api_parts_manual_import_sources():
     user = session.get("user")
     if not user:
         return jsonify({"ok": False, "error": "unauthorized"}), 401
+    from backend.storage import parts_manual_store as pm_store
+    active_import = pm_store.get_import_lock()
+    if active_import:
+        return jsonify({"ok": True, "sources": [], "total_sources": 0, "active_import": active_import})
     sources = _discover_part_import_sources()
-    return jsonify({"ok": True, "sources": sources, "total_sources": len(sources)})
+    return jsonify({"ok": True, "sources": sources, "total_sources": len(sources), "active_import": None})
 
 
 @app.route("/api/parts-manual/import-item", methods=["POST"])
@@ -3887,8 +3952,19 @@ def api_parts_manual_import_item():
     from backend.storage import parts_manual_store as pm_store
     from backend.ai.parts_ai_lookup import enrich_part_with_ai
 
+    lock_token = str(body.get("lock_token") or "").strip()
+    ok_lock, active_info = pm_store.verify_and_touch_import_lock(lock_token)
+    if not ok_lock and active_info:
+        return _import_busy_response(active_info)
+
     existing = pm_store.find_existing_part(pn)
     if existing:
+        if lock_token:
+            pm_store.verify_and_touch_import_lock(
+                lock_token,
+                processed=body.get("processed"),
+                imported=body.get("imported"),
+            )
         return jsonify({"ok": True, "status": "duplicate", "item": existing})
 
     ai_callable = _parts_manual_ai_call if (CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN) else None
@@ -3908,10 +3984,22 @@ def api_parts_manual_import_item():
         # Re-check after enrichment in case canonical OEM/PN matches an existing catalog item
         existing_after = pm_store.find_existing_part(draft.get("part_number") or pn)
         if existing_after:
+            if lock_token:
+                pm_store.verify_and_touch_import_lock(
+                    lock_token,
+                    processed=body.get("processed"),
+                    imported=body.get("imported"),
+                )
             return jsonify({"ok": True, "status": "duplicate", "item": existing_after})
         actor_id = str(user.get("id") or "")
         actor_name = str(user.get("name") or user.get("first_name") or user.get("username") or "Agent").strip()
         created = pm_store.create_part(draft, actor_id=actor_id, actor_name=actor_name)
+        if lock_token:
+            pm_store.verify_and_touch_import_lock(
+                lock_token,
+                processed=body.get("processed"),
+                imported=(int(body.get("imported") or 0) + 1) if body.get("imported") is not None else None,
+            )
         return jsonify({"ok": True, "status": "imported", "item": created}), 201
     except Exception as exc:
         logger.exception("Parts manual import item failed for %s", pn)
