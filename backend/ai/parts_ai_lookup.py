@@ -46,10 +46,58 @@ DISTRIBUTOR_PRICE_DOMAINS = (
     "partshawk.com", "truckpro.com", "raneystruckparts.com", "4statetrucks.com",
     "vanderhaags.com", "heavytruckparts.net", "truckid.com", "ohiopeterbilt.com",
     "dieselpartsdirect.com", "meritorpartsxpress.com", "napaonline.com", "rockauto.com",
+    "fortpro.com", "dandlers.com", "allprodiesel.net", "tzparts.com",
     "paccarparts", "freightliner", "kenworth", "peterbilt", "volvotrucks", "macktrucks",
     "thermoking", "carrier", "bendix", "cummins", "detroitdiesel", "hendrickson",
     "automann", "paiindustries", "stemco", "donaldson", "fleetguard", "baldwinfilters",
 )
+
+SHOP_DISPLAY_NAMES = {
+    "finditparts.com": "FinditParts",
+    "fleetpride.com": "FleetPride",
+    "jittruckparts.com": "JIT Truck Parts",
+    "class8truckparts.com": "Class 8 Truck Parts",
+    "partshawk.com": "PartsHawk",
+    "truckpro.com": "TruckPro",
+    "raneystruckparts.com": "Raney's Truck Parts",
+    "4statetrucks.com": "4 State Trucks",
+    "vanderhaags.com": "Vander Haag's",
+    "heavytruckparts.net": "HeavyTruckParts",
+    "truckid.com": "TRUCKiD",
+    "ohiopeterbilt.com": "Ohio Peterbilt",
+    "dieselpartsdirect.com": "Diesel Parts Direct",
+    "meritorpartsxpress.com": "Meritor PartsXpress",
+    "napaonline.com": "NAPA Auto Parts",
+    "rockauto.com": "RockAuto",
+    "fortpro.com": "Fortpro",
+    "dandlers.com": "Dandlers",
+    "allprodiesel.net": "All Pro Diesel",
+    "tzparts.com": "TZ Parts",
+    "autozone.com": "AutoZone",
+    "oreillyauto.com": "O'Reilly Auto Parts",
+    "advanceautoparts.com": "Advance Auto Parts",
+    "summitracing.com": "Summit Racing",
+}
+
+
+def _host_from_url(url: str) -> str:
+    return (urlparse(str(url or "")).hostname or "").lower().removeprefix("www.")
+
+
+def _format_shop_name(url: str, fallback_source: str = "") -> str:
+    host = _host_from_url(url)
+    for dom, label in SHOP_DISPLAY_NAMES.items():
+        if host == dom or host.endswith("." + dom):
+            return label
+    fb = re.sub(r"\s+", " ", str(fallback_source or "")).strip()
+    if fb and "." not in fb and not fb.lower().startswith("http") and len(fb) <= 48:
+        return fb
+    if host:
+        base = host.split(".")[0]
+        cleaned = re.sub(r"[-_]+", " ", base).strip()
+        if cleaned:
+            return cleaned.title()
+    return fb[:48] or "Commercial Distributor"
 
 
 def _is_marketplace_url(url: str) -> bool:
@@ -276,7 +324,7 @@ def search_part_web(
     unique_queries = list(dict.fromkeys(q for q in queries if q))
     with ThreadPoolExecutor(max_workers=len(unique_queries)) as pool:
         responses = list(pool.map(
-            lambda q: _serper_post("search", {"q": q, "gl": "us", "hl": "en", "num": 6}, api_key, timeout=6.5),
+            lambda q: _serper_post("search", {"q": q, "gl": "us", "hl": "en", "num": 8}, api_key, timeout=6.5),
             unique_queries,
         ))
 
@@ -311,7 +359,7 @@ def search_part_web(
             })
 
     results.sort(key=lambda r: (0 if _is_distributor_url(r.get("url") or "") else (1 if r.get("_trusted") else 2)))
-    clean_res = [{k: v for k, v in r.items() if k != "_trusted"} for r in results[:12]]
+    clean_res = [{k: v for k, v in r.items() if k != "_trusted"} for r in results[:16]]
     return clean_res, "serper"
 
 
@@ -944,17 +992,41 @@ def enrich_part_with_ai(
     if rel_ctx and not draft.get("related_context"):
         draft["related_context"] = rel_ctx
     # Strictly deterministic commercial distributor / repair-shop price extraction (NEVER eBay/Amazon, NEVER LLM-guessed)
-    user_shop_prices: list[float] = []
-    for page in parsed_user_pages:
-        if not _is_marketplace_url(page.get("url") or ""):
-            user_shop_prices.extend(page.get("prices") or [])
+    user_quotes_by_host: dict[str, dict] = {}
+    dist_quotes_by_host: dict[str, dict] = {}
+    other_quotes_by_host: dict[str, dict] = {}
 
-    dist_prices: list[float] = []
-    other_shop_prices: list[float] = []
+    def _record_quote(bucket: dict[str, dict], url: str, prices: list[float], fallback_source: str, origin: str) -> None:
+        valid = sorted({round(float(p), 2) for p in (prices or []) if isinstance(p, (int, float)) and 1.0 <= float(p) <= 25000.0})
+        if not valid:
+            return
+        host = _host_from_url(url) or (fallback_source or "").lower().strip()
+        if not host:
+            return
+        # Prefer the primary/lowest valid commercial listing price for this shop
+        chosen = valid[0]
+        entry = {
+            "shop": _format_shop_name(url, fallback_source),
+            "price": _fmt_usd(chosen),
+            "price_num": chosen,
+            "url": url,
+            "source": host[:80],
+            "origin": origin,
+        }
+        prev = bucket.get(host)
+        if prev is None or chosen < prev["price_num"]:
+            bucket[host] = entry
+
+    for page in parsed_user_pages:
+        u = page.get("url") or ""
+        if not _is_marketplace_url(u):
+            _record_quote(user_quotes_by_host, u, page.get("prices") or [], page.get("source") or "", "user")
+
     dist_urls_to_probe: list[str] = []
+    seen_probe_hosts: set[str] = set()
     for r in web_results:
         u = r.get("url") or ""
-        if _is_marketplace_url(u):
+        if not u or _is_marketplace_url(u):
             continue
         is_dist = _is_distributor_url(u)
         r_prices: list[float] = []
@@ -971,21 +1043,53 @@ def enrich_part_with_ai(
         r_prices.extend(_extract_prices_from_text(r.get("snippet") or ""))
         if r_prices:
             if is_dist:
-                dist_prices.extend(r_prices)
+                _record_quote(dist_quotes_by_host, u, r_prices, r.get("source") or "", "distributor")
             else:
-                other_shop_prices.extend(r_prices)
-        elif is_dist and len(dist_urls_to_probe) < 2:
-            dist_urls_to_probe.append(u)
+                _record_quote(other_quotes_by_host, u, r_prices, r.get("source") or "", "web")
+        elif is_dist:
+            h_probe = _host_from_url(u)
+            if h_probe and h_probe not in user_quotes_by_host and h_probe not in dist_quotes_by_host and h_probe not in seen_probe_hosts and len(dist_urls_to_probe) < 3:
+                seen_probe_hosts.add(h_probe)
+                dist_urls_to_probe.append(u)
 
-    # If no price was in user links or Serper snippets, probe up to 2 top commercial distributor pages for exact JSON-LD Product.offers price
-    if not user_shop_prices and not dist_prices and dist_urls_to_probe:
-        with ThreadPoolExecutor(max_workers=len(dist_urls_to_probe)) as pool:
-            for probed in pool.map(lambda link: parse_reference_url(link, timeout=3.5), dist_urls_to_probe):
+    # Probe up to 3 top commercial distributor pages in parallel when we have fewer than 3 shop quotes so the dropdown shows real multi-shop comparisons
+    have_primary = len(set(user_quotes_by_host.keys()) | set(dist_quotes_by_host.keys()))
+    if have_primary < 3 and dist_urls_to_probe:
+        probe_list = dist_urls_to_probe[: max(1, 3 - have_primary)]
+        with ThreadPoolExecutor(max_workers=len(probe_list)) as pool:
+            for probed in pool.map(lambda link: parse_reference_url(link, timeout=3.5), probe_list):
                 if probed and probed.get("prices"):
-                    dist_prices.extend(probed["prices"])
+                    _record_quote(
+                        dist_quotes_by_host,
+                        probed.get("url") or "",
+                        probed["prices"],
+                        probed.get("source") or "",
+                        "distributor",
+                    )
 
-    verified_prices = user_shop_prices or dist_prices or other_shop_prices
-    draft["estimated_price"] = _summarize_prices(verified_prices) if verified_prices else ""
+    # Merge quotes by host priority: user link > commercial distributor > other non-marketplace shop
+    merged_quotes: dict[str, dict] = {}
+    for host, q in user_quotes_by_host.items():
+        merged_quotes[host] = q
+    for host, q in dist_quotes_by_host.items():
+        merged_quotes.setdefault(host, q)
+    if len(merged_quotes) < 4:
+        for host, q in other_quotes_by_host.items():
+            merged_quotes.setdefault(host, q)
+            if len(merged_quotes) >= 6:
+                break
+
+    price_quotes = sorted(merged_quotes.values(), key=lambda q: q["price_num"])
+    # Trim extreme price outliers when 4+ shops are present (e.g. a small bolt kit vs full assembly)
+    if len(price_quotes) >= 4:
+        med_p = price_quotes[len(price_quotes) // 2]["price_num"]
+        filtered_quotes = [q for q in price_quotes if 0.25 * med_p <= q["price_num"] <= 3.5 * med_p]
+        if filtered_quotes:
+            price_quotes = filtered_quotes
+    price_quotes = price_quotes[:8]
+
+    draft["price_quotes"] = price_quotes
+    draft["estimated_price"] = _summarize_prices([q["price_num"] for q in price_quotes]) if price_quotes else ""
     # Merge OEM numbers found via JSON-LD on user links
     merged_oems = list(draft.get("oem_numbers") or [])
     for page in parsed_user_pages:

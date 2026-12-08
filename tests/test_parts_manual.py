@@ -248,6 +248,60 @@ class PartsManualTests(unittest.TestCase):
             self.assertEqual(res.status_code, 200)
             draft = res.get_json()["draft"]
             self.assertEqual(draft["estimated_price"], "$85.94")
+            self.assertEqual(len(draft["price_quotes"]), 1)
+            self.assertEqual(draft["price_quotes"][0]["shop"], "FinditParts")
+            self.assertEqual(draft["price_quotes"][0]["price"], "$85.94")
+
+    def test_multi_shop_price_quotes_sorted_and_persisted(self):
+        fake_web = [
+            {
+                "title": "Bendix K041771BXW - eBay",
+                "url": "https://www.ebay.com/itm/123456",
+                "snippet": "eBay listing $126.49",
+                "source": "ebay.com",
+                "price": 126.49,
+            },
+            {
+                "title": "Bendix K041771BXW - FleetPride",
+                "url": "https://www.fleetpride.com/parts/bendix-k041771bxw",
+                "snippet": "In stock at FleetPride for $94.50",
+                "source": "fleetpride.com",
+                "price": 94.50,
+            },
+            {
+                "title": "Bendix K041771BXW - FinditParts",
+                "url": "https://www.finditparts.com/products/k041771bxw",
+                "snippet": "FinditParts price $85.94",
+                "source": "finditparts.com",
+                "price": 85.94,
+            },
+            {
+                "title": "Bendix K041771BXW - TruckPro",
+                "url": "https://www.truckpro.com/product/k041771bxw",
+                "snippet": "Commercial shop price $89.25",
+                "source": "truckpro.com",
+                "price": 89.25,
+            },
+        ]
+        self._login("101", "super_admin", "Manager Dan")
+        with patch("backend.ai.parts_ai_lookup.search_part_web", return_value=(fake_web, "serper")), \
+             patch("backend.ai.parts_ai_lookup.search_part_images", return_value=([], "serper")), \
+             patch.object(api_server, "CLOUDFLARE_ACCOUNT_ID", ""), \
+             patch.object(api_server, "CLOUDFLARE_API_TOKEN", ""):
+            res = self.client.post("/api/parts-manual/ai-enrich", json={"part_number": "K041771BXW"})
+            self.assertEqual(res.status_code, 200)
+            draft = res.get_json()["draft"]
+            self.assertEqual(draft["estimated_price"], "$85.94 – $94.50")
+            quotes = draft["price_quotes"]
+            self.assertEqual([q["shop"] for q in quotes], ["FinditParts", "TruckPro", "FleetPride"])
+            self.assertEqual([q["price"] for q in quotes], ["$85.94", "$89.25", "$94.50"])
+
+            saved = self.client.post("/api/parts-manual", json=draft)
+            self.assertEqual(saved.status_code, 201)
+            item = saved.get_json()["item"]
+            self.assertEqual(len(item["price_quotes"]), 3)
+            self.assertEqual(item["price_quotes"][0]["shop"], "FinditParts")
+            self.assertEqual(item["price_quotes"][2]["shop"], "FleetPride")
 
 
 if __name__ == "__main__":

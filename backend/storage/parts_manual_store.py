@@ -22,6 +22,7 @@ SCHEMA = (
         equipment_type TEXT NOT NULL DEFAULT '',
         related_context TEXT NOT NULL DEFAULT '',
         estimated_price TEXT NOT NULL DEFAULT '',
+        price_quotes_json TEXT NOT NULL DEFAULT '[]',
         location TEXT NOT NULL DEFAULT '',
         oem_numbers_json TEXT NOT NULL DEFAULT '[]',
         compatibility TEXT NOT NULL DEFAULT '',
@@ -64,6 +65,8 @@ def init() -> None:
                 db.execute("ALTER TABLE parts_manual_items ADD COLUMN related_context TEXT NOT NULL DEFAULT ''")
             if "estimated_price" not in cols:
                 db.execute("ALTER TABLE parts_manual_items ADD COLUMN estimated_price TEXT NOT NULL DEFAULT ''")
+            if "price_quotes_json" not in cols:
+                db.execute("ALTER TABLE parts_manual_items ADD COLUMN price_quotes_json TEXT NOT NULL DEFAULT '[]'")
         _INIT_PATHS.add(path)
 
 
@@ -192,6 +195,51 @@ def _clean_sources(raw) -> list[dict]:
     return out
 
 
+def _clean_price_quotes(raw) -> list[dict]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    seen: set[tuple[str, float]] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        shop = _clean_text(item.get("shop") or item.get("source"), 80)
+        price_txt = _clean_text(item.get("price"), 30)
+        price_num_raw = item.get("price_num")
+        try:
+            price_num = round(float(price_num_raw), 2) if price_num_raw is not None else 0.0
+        except Exception:
+            price_num = 0.0
+        if price_num <= 0.0 and price_txt:
+            m = re.search(r"(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d{1,5}(?:\.\d{1,2})?)", price_txt)
+            if m:
+                try:
+                    price_num = round(float(m.group(1).replace(",", "")), 2)
+                except Exception:
+                    price_num = 0.0
+        if not shop or not price_txt or not (1.0 <= price_num <= 25000.0):
+            continue
+        url = _safe_http_url(item.get("url") or "")
+        source = _clean_text(item.get("source"), 80)
+        origin = item.get("origin") if item.get("origin") in ("user", "distributor", "web") else "distributor"
+        key = (shop.lower(), price_num)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "shop": shop,
+            "price": price_txt,
+            "price_num": price_num,
+            "url": url,
+            "source": source,
+            "origin": origin,
+        })
+        if len(out) >= 10:
+            break
+    out.sort(key=lambda q: q["price_num"])
+    return out
+
+
 def clean_payload(body: dict) -> dict:
     if not isinstance(body, dict):
         raise ValueError("Invalid part payload")
@@ -216,6 +264,7 @@ def clean_payload(body: dict) -> dict:
         "equipment_type": eq_type,
         "related_context": _clean_multiline(body.get("related_context"), 500),
         "estimated_price": _clean_text(body.get("estimated_price"), 60),
+        "price_quotes": _clean_price_quotes(body.get("price_quotes")),
         "location": _clean_text(body.get("location"), 140),
         "oem_numbers": _clean_str_list(body.get("oem_numbers"), max_items=30, max_len=64),
         "compatibility": _clean_text(body.get("compatibility"), 400),
@@ -248,6 +297,7 @@ def _row_to_dict(row) -> dict:
         "equipment_type": row["equipment_type"] if "equipment_type" in row.keys() else "",
         "related_context": row["related_context"] if "related_context" in row.keys() else "",
         "estimated_price": row["estimated_price"] if "estimated_price" in row.keys() else "",
+        "price_quotes": _jload(row["price_quotes_json"], []) if "price_quotes_json" in row.keys() else [],
         "location": row["location"],
         "oem_numbers": _jload(row["oem_numbers_json"], []),
         "compatibility": row["compatibility"],
@@ -382,16 +432,17 @@ def create_part(body: dict, actor_id: str = "", actor_name: str = "") -> dict:
         db.execute(
             """INSERT INTO parts_manual_items (
                 id, part_number, part_number_norm, name, manufacturer, category,
-                equipment_type, related_context, estimated_price, location,
+                equipment_type, related_context, estimated_price, price_quotes_json, location,
                 oem_numbers_json, compatibility, summary, how_it_works,
                 symptoms_json, checks_json, recommended_action,
                 specs_json, photos_json, sources_json, keywords,
                 created_by, created_by_name
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 pid, data["part_number"], data["part_number_norm"], data["name"],
                 data["manufacturer"], data["category"],
-                data["equipment_type"], data["related_context"], data["estimated_price"], data["location"],
+                data["equipment_type"], data["related_context"], data["estimated_price"],
+                json.dumps(data["price_quotes"]), data["location"],
                 json.dumps(data["oem_numbers"]), data["compatibility"],
                 data["summary"], data["how_it_works"],
                 json.dumps(data["symptoms"]), json.dumps(data["checks"]),
@@ -414,7 +465,7 @@ def update_part(part_id: str, body: dict) -> dict | None:
         db.execute(
             """UPDATE parts_manual_items SET
                 part_number=?, part_number_norm=?, name=?, manufacturer=?, category=?,
-                equipment_type=?, related_context=?, estimated_price=?, location=?,
+                equipment_type=?, related_context=?, estimated_price=?, price_quotes_json=?, location=?,
                 oem_numbers_json=?, compatibility=?, summary=?, how_it_works=?,
                 symptoms_json=?, checks_json=?, recommended_action=?,
                 specs_json=?, photos_json=?, sources_json=?, keywords=?,
@@ -423,7 +474,8 @@ def update_part(part_id: str, body: dict) -> dict | None:
             (
                 data["part_number"], data["part_number_norm"], data["name"],
                 data["manufacturer"], data["category"],
-                data["equipment_type"], data["related_context"], data["estimated_price"], data["location"],
+                data["equipment_type"], data["related_context"], data["estimated_price"],
+                json.dumps(data["price_quotes"]), data["location"],
                 json.dumps(data["oem_numbers"]), data["compatibility"],
                 data["summary"], data["how_it_works"],
                 json.dumps(data["symptoms"]), json.dumps(data["checks"]),
