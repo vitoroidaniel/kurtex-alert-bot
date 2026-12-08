@@ -52,7 +52,8 @@ DISTRIBUTOR_PRICE_DOMAINS = (
     "finditparts.com", "fleetpride.com", "jittruckparts.com", "class8truckparts.com",
     "partshawk.com", "truckpro.com", "raneystruckparts.com", "4statetrucks.com",
     "vanderhaags.com", "heavytruckparts.net", "truckid.com", "ohiopeterbilt.com",
-    "dieselpartsdirect.com", "meritorpartsxpress.com", "napaonline.com", "rockauto.com",
+    "peterbiltparts.com", "kenworthparts.com", "dieselpartsdirect.com",
+    "meritorpartsxpress.com", "napaonline.com", "rockauto.com",
     "fortpro.com", "dandlers.com", "allprodiesel.net", "tzparts.com",
     "bigrigworld.com", "trpparts.com", "coxfleet.com", "aurorapartstogo.com",
     "rushtruckcenters.com", "velocitytruckcenters.com", "heavydutypros.com",
@@ -75,6 +76,8 @@ SHOP_DISPLAY_NAMES = {
     "heavytruckparts.net": "HeavyTruckParts",
     "truckid.com": "TRUCKiD",
     "ohiopeterbilt.com": "Ohio Peterbilt",
+    "peterbiltparts.com": "Peterbilt Parts",
+    "kenworthparts.com": "Kenworth Parts",
     "dieselpartsdirect.com": "Diesel Parts Direct",
     "meritorpartsxpress.com": "Meritor PartsXpress",
     "napaonline.com": "NAPA Auto Parts",
@@ -98,12 +101,23 @@ SHOP_DISPLAY_NAMES = {
 }
 
 ACCESSORY_MISMATCH_TERMS = (
-    "clevis", "pin kit", "clevis pin", "gasket", "seal kit", "repair kit",
-    "rebuild kit", "hardware kit", "bolt kit", "mounting kit", "bracket",
-    "bushing", "dust boot", "boot kit", "o-ring", "oring", "pigtail",
-    "wiring harness", "connector", "spring kit", "retainer", "yoke",
-    "sleeve", "adapter", "core deposit", "core charge", "service manual",
+    "clevis kit", "pin kit", "clevis pin", "gasket", "seal kit", "repair kit",
+    "rebuild kit", "hardware kit", "bolt kit", "mounting kit", "bushing kit",
+    "dust boot", "boot kit", "o-ring", "oring", "pigtail", "wiring harness",
+    "spring kit", "retainer", "core deposit", "core charge", "service manual",
     "decal", "sticker",
+)
+
+STANDALONE_SUBPART_TERMS = (
+    "clevis", "yoke", "bracket", "bushing", "connector", "sleeve", "adapter",
+)
+
+MAIN_ASSEMBLY_NOUNS = (
+    "chamber", "adjuster", "valve", "pump", "dryer", "sensor", "thermostat",
+    "alternator", "starter", "turbo", "compressor", "air spring", "air bag",
+    "caliper", "drum", "rotor", "hub", "radiator", "cylinder", "actuator",
+    "filter", "injector", "manifold", "cooler", "module", "assembly", "shock",
+    "governor", "mirror", "headlight", "lamp", "blower", "motor", "clutch",
 )
 
 BAD_LISTING_CONDITION_TERMS = (
@@ -191,10 +205,16 @@ def _is_mismatched_accessory(query_context: str, item_title: str) -> bool:
     q_low = " " + re.sub(r"\s+", " ", str(query_context or "").lower()).strip() + " "
     for term in ACCESSORY_MISMATCH_TERMS:
         if term in title_low and term not in q_low:
-            # Allow a full part title that explicitly mentions "with clevis" / "w/ clevis" / "includes clevis"
             if re.search(rf"\b(?:with|w/|incl(?:udes|uding)?\.?)\s+(?:a\s+|straight\s+|threaded\s+)?{re.escape(term)}", title_low):
                 continue
             return True
+    # Only reject standalone sub-part words (e.g. "clevis", "yoke") when the listing does NOT describe a full assembly
+    # (so "SB3030CC 30/30 Spring Brake Chamber Combo Clevis" is accepted, while "Clevis for SAK043197" is rejected).
+    has_assembly = any(noun in title_low for noun in MAIN_ASSEMBLY_NOUNS)
+    if not has_assembly:
+        for sub in STANDALONE_SUBPART_TERMS:
+            if sub in title_low and sub not in q_low:
+                return True
     return False
 
 BAD_IMAGE_HOSTS = (
@@ -238,11 +258,22 @@ def _serper_post(endpoint: str, payload: dict, api_key: str, timeout: float = 6.
         return {}
 
 
+BAD_IMAGE_URL_PATTERNS = (
+    "no-image", "no_image", "noimage", "placeholder", "coming-soon", "coming_soon",
+    "not-available", "not_available", "default-product", "default_product",
+    "default-image", "default_image", "missing-image", "image-not-found",
+    "brand-logo", "site-logo", "/logo.", "/logos/", "favicon", "no-photo", "nophoto",
+)
+
+
 def _is_usable_image_url(url: str) -> bool:
     if not url or not url.startswith(("http://", "https://")):
         return False
     low = url.lower()
-    if any(ext in low.split("?")[0] for ext in (".svg", ".ico", ".gif")):
+    path_only = low.split("?")[0]
+    if any(ext in path_only for ext in (".svg", ".ico", ".gif")):
+        return False
+    if any(bad in path_only for bad in BAD_IMAGE_URL_PATTERNS):
         return False
     host = (urlparse(url).hostname or "").lower()
     if any(bad in host for bad in BAD_IMAGE_HOSTS):
@@ -399,10 +430,10 @@ def search_part_web(
         queries.append(f'"{pn}" {mfg} {nm} specs cross reference truck part'.strip())
         queries.append(f'{pn} {mfg} {nm} heavy duty replacement compatibility troubleshooting'.strip())
         queries.append(
-            f'"{pn}" price (site:finditparts.com OR site:fleetpride.com OR site:jittruckparts.com '
-            f'OR site:class8truckparts.com OR site:partshawk.com OR site:truckpro.com '
-            f'OR site:bigrigworld.com OR site:ohiopeterbilt.com OR site:heavydutypros.com '
-            f'OR site:4statetrucks.com OR site:raneystruckparts.com OR site:vanderhaags.com)'
+            f'"{pn}" price (site:finditparts.com OR site:fleetpride.com OR site:peterbiltparts.com '
+            f'OR site:bigrigworld.com OR site:ohiopeterbilt.com OR site:rushtruckcenters.com '
+            f'OR site:kenworthparts.com OR site:jittruckparts.com OR site:partshawk.com '
+            f'OR site:truckpro.com OR site:class8truckparts.com OR site:heavydutypros.com)'
         )
     else:
         queries.append(f'{mfg} {nm} {hint} heavy duty truck part specs OEM'.strip())

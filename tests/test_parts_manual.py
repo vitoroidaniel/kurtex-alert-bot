@@ -586,6 +586,43 @@ class PartsManualTests(unittest.TestCase):
         self.assertEqual(lk3.status_code, 200)
         self.client.post("/api/parts-manual/import-unlock", json={"lock_token": lk3.get_json()["lock_token"]})
 
+    def test_sb3030cc_combo_clevis_brake_chamber_keeps_real_57_86_price(self):
+        fake_shopping_resp = {
+            "shopping": [
+                {
+                    "title": "TRP SB3030CC 30/30 Spring Brake Chamber Combo Clevis",
+                    "source": "Peterbilt Parts",
+                    "link": "https://www.peterbiltparts.com/products/trp-sb3030cc",
+                    "price": "$57.86",
+                },
+                {
+                    "title": "TRP SB3030CC Brake Chamber Assembly",
+                    "source": "FleetPride",
+                    "link": "https://www.fleetpride.com/parts/trp-sb3030cc",
+                    "price": "$81.47",
+                },
+                {
+                    "title": "Clevis Pin Kit for SB3030CC",
+                    "source": "PartsHawk",
+                    "link": "https://www.partshawk.com/sb3030cc-clevis-pin-kit",
+                    "price": "$14.50",
+                },
+            ]
+        }
+        self._login("101", "super_admin", "Manager Dan")
+        with patch.dict("os.environ", {"SERPER_API_KEY": "test-key"}), \
+             patch("backend.ai.parts_ai_lookup.search_part_web", return_value=([], "serper")), \
+             patch("backend.ai.parts_ai_lookup.search_part_images", return_value=([], "serper")), \
+             patch("backend.ai.parts_ai_lookup._serper_post", return_value=fake_shopping_resp), \
+             patch.object(api_server, "CLOUDFLARE_ACCOUNT_ID", ""), \
+             patch.object(api_server, "CLOUDFLARE_API_TOKEN", ""):
+            res = self.client.post("/api/parts-manual/ai-enrich", json={"part_number": "SB3030CC"})
+            self.assertEqual(res.status_code, 200)
+            draft = res.get_json()["draft"]
+            self.assertEqual(draft["estimated_price"], "$57.86 – $81.47")
+            self.assertEqual([q["shop"] for q in draft["price_quotes"]], ["Peterbilt Parts", "FleetPride"])
+            self.assertEqual([q["price"] for q in draft["price_quotes"]], ["$57.86", "$81.47"])
+
 
 if __name__ == "__main__":
     unittest.main()

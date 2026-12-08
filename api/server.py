@@ -3560,8 +3560,12 @@ def api_parts_manual_refresh_ai(part_id):
         if (not existing.get("category") or existing.get("category") == "other") and draft.get("category"):
             merged["category"] = draft["category"]
 
-        # Preserve existing photos in place; only append new unique photos (never swap out working photos)
-        existing_photos = [p for p in (existing.get("photos") or []) if isinstance(p, dict) and p.get("image_url")]
+        # Preserve existing valid photos in place (dropping placeholder/logo URLs); append new unique photos
+        from backend.ai.parts_ai_lookup import _is_usable_image_url
+        existing_photos = [
+            p for p in (existing.get("photos") or [])
+            if isinstance(p, dict) and p.get("image_url") and _is_usable_image_url(p["image_url"])
+        ]
         seen_imgs = {p["image_url"] for p in existing_photos}
         for ph in (draft.get("photos") or []):
             u = ph.get("image_url") if isinstance(ph, dict) else ""
