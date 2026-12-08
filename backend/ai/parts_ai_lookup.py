@@ -1264,6 +1264,7 @@ def enrich_part_with_ai(
     notes: str = "",
     source_urls=None,
     ai_fn=None,
+    force_visual=False,
 ) -> dict:
     """Run parallel user-link parsing + web search + Google Images search + AI structured extraction."""
     pn = (part_number or "").strip()
@@ -1274,6 +1275,8 @@ def enrich_part_with_ai(
     rel_ctx = (related_context or "").strip()
     extra = (notes or "").strip()
     user_urls = extract_urls(source_urls)
+    from backend.ai import parts_visual_search
+    visual_v2 = parts_visual_search.enabled()
 
     if not pn and not nm and not extra and not rel_ctx and not user_urls:
         raise ValueError("Enter a part number, name, details, or at least one reference link")
@@ -1292,7 +1295,7 @@ def enrich_part_with_ai(
         web_fut = pool.submit(search_part_web, pn, nm or search_hint, mfg, f"{rel_ctx} {extra}".strip()) if (pn or nm or search_hint) else None
         shop_fut = pool.submit(search_part_shopping, pn, nm, mfg, 12) if (pn or nm) else None
         # NEVER pass related_context (e.g. "Trailer" or "Unit 1204") as part name to image search!
-        img_fut = pool.submit(search_part_images, pn, nm, mfg, cat, 8) if (pn or nm) else None
+        img_fut = pool.submit(search_part_images, pn, nm, mfg, cat, 8) if (pn or nm) and not visual_v2 else None
 
         for uf in url_futs:
             res = uf.result()
@@ -1406,6 +1409,9 @@ def enrich_part_with_ai(
     if rel_ctx and not draft.get("related_context"):
         draft["related_context"] = rel_ctx
 
+    if visual_v2:
+        if nm: draft["name"] = nm
+        if mfg: draft["manufacturer"] = mfg
     target_pn = (pn or draft.get("part_number") or "").strip()
     part_ctx = " ".join(x for x in (target_pn, nm, mfg, draft.get("name") or "", rel_ctx) if x)
 
@@ -1645,7 +1651,7 @@ def enrich_part_with_ai(
                 "source": item.get("shop") or item.get("source") or "",
             })
 
-    if len(final_photos) < 6 and (draft.get("name") or target_pn):
+    if not visual_v2 and len(final_photos) < 6 and (draft.get("name") or target_pn):
         extra_photos, _ = search_part_images(
             target_pn,
             draft.get("name") or nm,
@@ -1657,10 +1663,9 @@ def enrich_part_with_ai(
             _add_final_photo(ep)
 
     photos = final_photos[:8]
-    from backend.ai import parts_visual_search
-    if parts_visual_search.enabled():
+    if visual_v2:
         try:
-            photos = parts_visual_search.search(target_pn, draft.get("name") or nm, draft.get("manufacturer") or mfg, photos, web_results, user_urls)
+            photos = parts_visual_search.search(target_pn, str(draft.get("name") or nm)[:160], str(draft.get("manufacturer") or mfg)[:80], photos, web_results, user_urls, force=force_visual)
         except Exception:
             logger.exception("Visual v2 lookup failed")
             photos = []
@@ -1699,6 +1704,9 @@ def enrich_part_with_ai(
         "sources": sources,
     })
 
+    if visual_v2:
+        from backend.storage.parts_visual_store import present
+        cleaned = present(cleaned)
     return {
         "draft": cleaned,
         "ai_used": ai_used,

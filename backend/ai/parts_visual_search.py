@@ -14,13 +14,14 @@ import re
 import socket
 import ssl
 import time
+from threading import BoundedSemaphore
 from urllib.parse import urljoin, urlsplit
 import urllib.request
 
 from backend.storage.db import read_conn, write_tx
 
 log = logging.getLogger(__name__)
-VERSION = "visual-v2.1"
+VERSION = "visual-v2.2"
 MODEL = "@cf/moondream/moondream3.1-9B-A2B"
 SUPPLIERS = (
     "haldex.com", "bendix.com", "firestoneip.com", "meritor.com",
@@ -31,8 +32,10 @@ SUPPLIERS = (
 )
 MAX_BYTES = 4 * 1024 * 1024
 MAX_PIXELS = 12_000_000
-MAX_CANDIDATES = 6
+MAX_CANDIDATES = 8
 CACHE_TTL = 7 * 86400
+_VISION_SLOTS = BoundedSemaphore(4)
+_SEARCH_SLOTS = BoundedSemaphore(2)
 
 
 def enabled():
@@ -202,6 +205,10 @@ def structured_supplier_photos(url, part_number, name, manufacturer):
         return []
     if manufacturer and brand and norm(manufacturer) != norm(brand):
         return []
+    if not title:
+        return []
+    if not mpn and manufacturer and not old._extract_tokens(manufacturer) <= old._extract_tokens(title):
+        return []
     title = (part_number + " " + title)[:160]
     return [
         {"image_url": image, "thumbnail_url": image, "source_url": final,
@@ -218,9 +225,9 @@ def discover_supplier_photos(part_number, name, manufacturer, web_results, sourc
     for url in candidates:
         if isinstance(url, str) and supplier_host(url) and url not in urls and not old._is_category_or_search_url(url):
             urls.append(url)
-    if len(urls) < 3 and os.getenv("SERPER_API_KEY", "").strip():
+    if len(urls) < 4 and os.getenv("SERPER_API_KEY", "").strip():
         safe = re.sub(r"[^A-Za-z0-9._ /-]", "", part_number)[:80]
-        query = '"' + safe + '" ' + re.sub(r"[^A-Za-z0-9 .-]", " ", manufacturer)[:60] + " (site:finditparts.com OR site:fleetpride.com OR site:truckpro.com)"
+        query = '"' + safe + '" ' + re.sub(r"[^A-Za-z0-9 .-]", " ", manufacturer)[:60] + " (" + " OR ".join("site:"+d for d in SUPPLIERS) + ")"
         data = old._serper_post("search", {"q": query, "num": 6, "gl": "us", "hl": "en"}, os.getenv("SERPER_API_KEY"), timeout=5)
         for hit in data.get("organic", []):
             url = hit.get("link", "")
@@ -232,10 +239,10 @@ def discover_supplier_photos(part_number, name, manufacturer, web_results, sourc
         except Exception:
             return []
     with ThreadPoolExecutor(max_workers=3) as pool:
-        return [p for group in pool.map(load, urls[:3]) for p in group]
+        return [p for group in pool.map(load, urls[:6]) for p in group]
 
 
-def verify_candidates(part_number, name, manufacturer, candidates, *, loader=prepare_image, vision=inspect_image, cache_get=_cache_get, cache_put=_cache_put):
+def verify_candidates(part_number, name, manufacturer, candidates, *, loader=prepare_image, vision=inspect_image, cache_get=_cache_get, cache_put=_cache_put, snapshotter=None):
     """Identity and component checks are mandatory. Scores rank accepted images only."""
     from backend.ai import parts_ai_lookup as old
     if len(old.normalize_part_number(part_number)) < 4 or len(old._extract_tokens(name)) < 2:
@@ -270,7 +277,12 @@ def verify_candidates(part_number, name, manufacturer, candidates, *, loader=pre
             key = hashlib.sha256(json.dumps([VERSION, MODEL, old.normalize_part_number(part_number), name, manufacturer, digest], ensure_ascii=False).encode()).hexdigest()
             verdict = cache_get(key)
             if verdict is None:
-                verdict = vision(jpeg, name)
+                if not _VISION_SLOTS.acquire(timeout=2):
+                    return None
+                try:
+                    verdict = vision(jpeg, name)
+                finally:
+                    _VISION_SLOTS.release()
                 if verdict in ("match", "wrong", "uncertain"):
                     cache_put(key, verdict)
             if verdict != "match":
@@ -279,23 +291,81 @@ def verify_candidates(part_number, name, manufacturer, candidates, *, loader=pre
             # Never label as exact visual identification; only source evidence + component match.
             result = {k: p[k] for k in ("image_url", "source_url", "title", "source") if k in p}
             result["thumbnail_url"] = result["image_url"]
-            return score, digest, result
+            return score, digest, result, jpeg
         except Exception:
             return None
     with ThreadPoolExecutor(max_workers=3) as pool:
         checked = [r for r in pool.map(check, queue[:MAX_CANDIDATES]) if r]
     accepted = []
     hashes = set()
-    for score, digest, photo in sorted(checked, key=lambda r: -r[0]):
-        if digest not in hashes:
-            hashes.add(digest)
-            accepted.append(photo)
+    perceptual = []
+    for score, digest, photo, jpeg in sorted(checked, key=lambda r: -r[0]):
+        if digest in hashes:
+            continue
+        hashes.add(digest)
+        # Only deduplicate near-identical photos within the same product.
+        ph = image_signature(jpeg)
+        if ph is not None and any((ph ^ prev).bit_count() <= 4 for prev in perceptual):
+            continue
+        if ph is not None:
+            perceptual.append(ph)
+        if snapshotter:
+            asset = snapshotter(jpeg, photo["source_url"])
+            if asset:
+                photo["asset_id"] = asset
+        accepted.append(photo)
+        if len(accepted) >= 6:
+            break
     log.info("Parts visual v2: candidates=%d accepted=%d", min(len(queue), MAX_CANDIDATES), len(accepted))
-    return accepted[:6]
+    return accepted
 
 
-def search(part_number, name, manufacturer, candidates, web_results=(), source_urls=()):
+def image_signature(jpeg):
+    """64-bit difference hash; exact hash remains primary deduplication."""
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(jpeg)) as im:
+            values = list(im.convert("L").resize((9,8)).getdata())
+        bits = 0
+        for y in range(8):
+            for x in range(8):
+                i = y*9+x
+                bits = (bits << 1) | int(values[i] > values[i+1])
+        return bits
+    except Exception:
+        return None
+
+
+def search(part_number, name, manufacturer, candidates, web_results=(), source_urls=(), *, force=False):
+    from backend.storage import parts_visual_store as registry
+    from backend.ai import parts_ai_lookup as old
     if not part_number or not name:
         return []
-    supplier = discover_supplier_photos(part_number, name, manufacturer, web_results, source_urls)
-    return verify_candidates(part_number, name, manufacturer, supplier + list(candidates))
+    started = time.monotonic()
+    cached = registry.get_gallery(part_number,name,manufacturer)
+    if cached and not force:
+        log.info("Parts visual v2: gallery_cache_hit")
+        return cached
+    if not _SEARCH_SLOTS.acquire(timeout=2):
+        return cached or []
+    try:
+        # Search structured supplier products first. Only spend image-search
+        # calls on gaps; never accept an unverified image to fill the gallery.
+        supplier = discover_supplier_photos(part_number,name,manufacturer,web_results,source_urls)
+        accepted = verify_candidates(part_number,name,manufacturer,supplier + list(candidates),snapshotter=registry.snapshot)
+        if not accepted and os.getenv("SERPER_API_KEY","").strip():
+            extra,_ = old.search_part_images(part_number,name,manufacturer,limit=8)
+            attempted = {p.get("image_url") for p in supplier + list(candidates)}
+            fresh = [p for p in extra if p.get("image_url") not in attempted]
+            if fresh:
+                accepted = verify_candidates(part_number,name,manufacturer,fresh,snapshotter=registry.snapshot)
+        if accepted:
+            registry.save_gallery(part_number,name,manufacturer,accepted)
+        # On transient failure retain still-valid immutable snapshots, but never
+        # revive unverified legacy URLs or previously verified mutable URLs.
+        elif cached:
+            accepted = [p for p in cached if p.get("asset_id")]
+        log.info("Parts visual v2: elapsed_ms=%d accepted=%d",int((time.monotonic()-started)*1000),len(accepted))
+        return accepted
+    finally:
+        _SEARCH_SLOTS.release()

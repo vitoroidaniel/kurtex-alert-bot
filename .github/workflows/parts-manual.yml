@@ -5,6 +5,7 @@ on:
     paths:
       - 'backend/ai/parts_ai_lookup.py'
       - 'backend/ai/parts_visual_search.py'
+      - 'backend/storage/parts_visual_store.py'
       - 'tests/test_parts_visual_search.py'
       - 'backend/storage/parts_manual_store.py'
       - 'api/server.py'

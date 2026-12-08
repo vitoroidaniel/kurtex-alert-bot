@@ -3445,19 +3445,34 @@ def _parts_manual_ai_call(messages, max_tokens=1400, temperature=0.15):
     return _cf_ai(messages, max_tokens=max_tokens, temperature=temperature)
 
 
+@app.route("/api/parts-manual/visual-assets/<digest>", methods=["GET"])
+def api_parts_visual_asset(digest):
+    if not session.get("user"):
+        return jsonify({"ok":False,"error":"unauthorized"}),401
+    from backend.storage.parts_visual_store import read_asset
+    data = read_asset(digest)
+    if data is None:
+        return jsonify({"ok":False,"error":"Image unavailable"}),404
+    response = Response(data,mimetype="image/jpeg")
+    response.headers["Cache-Control"] = "private, max-age=3600"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
 @app.route("/api/parts-manual", methods=["GET", "POST"])
 def api_parts_manual():
     user = session.get("user")
     if not user:
         return jsonify({"ok": False, "error": "unauthorized"}), 401
     from backend.storage import parts_manual_store as pm_store
+    from backend.storage.parts_visual_store import present
     if request.method == "GET":
         q = (request.args.get("q") or "").strip()
         category = (request.args.get("category") or "all").strip().lower()
         items = pm_store.list_parts(q=q, category=category)
         return jsonify({
             "ok": True,
-            "items": items,
+            "items": [present(item) for item in items],
             "total": len(items),
             "can_manage": _is_parts_manager(user),
             "active_import": pm_store.get_import_lock(),
@@ -3469,7 +3484,7 @@ def api_parts_manual():
     actor_name = str(user.get("name") or user.get("first_name") or user.get("username") or "Agent").strip()
     try:
         item = pm_store.create_part(body, actor_id=actor_id, actor_name=actor_name)
-        return jsonify({"ok": True, "item": item}), 201
+        return jsonify({"ok": True, "item": present(item)}), 201
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
 
@@ -3512,7 +3527,7 @@ def api_parts_manual_item(part_id):
     if not existing:
         return jsonify({"ok": False, "error": "Part not found"}), 404
     if request.method == "GET":
-        return jsonify({"ok": True, "item": existing})
+        return jsonify({"ok": True, "item": present(existing)})
     if request.method == "DELETE":
         if not (_is_parts_manager(user) or str(existing.get("created_by") or "") == str(user.get("id") or "")):
             return jsonify({"ok": False, "error": "Only managers or the creator can delete this part."}), 403
@@ -3521,7 +3536,7 @@ def api_parts_manual_item(part_id):
     body = request.get_json(silent=True) or {}
     try:
         updated = pm_store.update_part(part_id, body)
-        return jsonify({"ok": True, "item": updated})
+        return jsonify({"ok": True, "item": present(updated)})
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
 
@@ -3549,6 +3564,7 @@ def api_parts_manual_refresh_ai(part_id):
             notes=existing.get("compatibility") or "",
             source_urls=saved_user_urls,
             ai_fn=ai_callable,
+            force_visual=True,
         )
         draft = res["draft"]
         merged = dict(existing)
@@ -3565,7 +3581,7 @@ def api_parts_manual_refresh_ai(part_id):
         from backend.ai.parts_ai_lookup import filter_product_photos
         from backend.ai import parts_visual_search
         merged["photos"] = filter_product_photos(
-            (draft.get("photos") or []) if parts_visual_search.enabled() else (existing.get("photos") or []) + (draft.get("photos") or []),
+            ((draft.get("photos") or []) or (existing.get("photos") or [])) if parts_visual_search.enabled() else (existing.get("photos") or []) + (draft.get("photos") or []),
             merged.get("part_number") or "",
             merged.get("name") or "",
             merged.get("manufacturer") or "",
@@ -3614,6 +3630,7 @@ def api_parts_manual_refresh_ai(part_id):
             merged["keywords"] = draft["keywords"]
 
         updated = pm_store.update_part(part_id, merged)
+        updated = present(updated)
         return jsonify({"ok": True, "item": updated, "ai_used": res["ai_used"], "photo_count": len(updated.get("photos") or []), "web_hits": res["web_hits"], "links_parsed": res["links_parsed"]})
     except Exception as exc:
         logger.exception("Parts AI refresh failed")
@@ -3951,6 +3968,7 @@ def api_parts_manual_import_item():
     if not pn:
         return jsonify({"ok": False, "error": "Part number is required"}), 400
     from backend.storage import parts_manual_store as pm_store
+    from backend.storage.parts_visual_store import present
     from backend.ai.parts_ai_lookup import enrich_part_with_ai
 
     lock_token = str(body.get("lock_token") or "").strip()
@@ -3966,7 +3984,7 @@ def api_parts_manual_import_item():
                 processed=body.get("processed"),
                 imported=body.get("imported"),
             )
-        return jsonify({"ok": True, "status": "duplicate", "item": existing})
+        return jsonify({"ok": True, "status": "duplicate", "item": present(existing)})
 
     ai_callable = _parts_manual_ai_call if (CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN) else None
     try:
@@ -3991,7 +4009,7 @@ def api_parts_manual_import_item():
                     processed=body.get("processed"),
                     imported=body.get("imported"),
                 )
-            return jsonify({"ok": True, "status": "duplicate", "item": existing_after})
+            return jsonify({"ok": True, "status": "duplicate", "item": present(existing_after)})
         actor_id = str(user.get("id") or "")
         actor_name = str(user.get("name") or user.get("first_name") or user.get("username") or "Agent").strip()
         created = pm_store.create_part(draft, actor_id=actor_id, actor_name=actor_name)
@@ -4001,7 +4019,7 @@ def api_parts_manual_import_item():
                 processed=body.get("processed"),
                 imported=(int(body.get("imported") or 0) + 1) if body.get("imported") is not None else None,
             )
-        return jsonify({"ok": True, "status": "imported", "item": created}), 201
+        return jsonify({"ok": True, "status": "imported", "item": present(created)}), 201
     except Exception as exc:
         logger.exception("Parts manual import item failed for %s", pn)
         return jsonify({"ok": False, "error": str(exc) or "Import failed"}), 500
