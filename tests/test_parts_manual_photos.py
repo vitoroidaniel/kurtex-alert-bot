@@ -26,9 +26,9 @@ class ManualGalleryTests(unittest.TestCase):
 
     def test_uploads_survive_refresh_and_reorder(self):
         ident=self.part["id"]
-        manual.add(ident,"100",raw=self.image("red"))
-        manual.add(ident,"100",raw=self.image("blue"))
-        manual.add(ident,"100",raw=self.image("red"))
+        self.assertTrue(manual.add(ident,"100",raw=self.image("red")))
+        self.assertTrue(manual.add(ident,"100",raw=self.image("blue")))
+        self.assertFalse(manual.add(ident,"100",raw=self.image("red")))
         photos=registry.present(parts.get_part(ident))["photos"]
         self.assertEqual(len(photos),2)
         self.assertTrue(all(p["verification"]=="manual" for p in photos))
