@@ -487,3 +487,69 @@ def search(part_number, name, manufacturer, candidates, web_results=(), source_u
         return accepted
     finally:
         _SEARCH_SLOTS.release()
+
+
+def exact_supplier_quotes(part_number,name,manufacturer,web_results=(),source_urls=()):
+    """Explicit price refresh: only one unambiguous exact product USD Offer per supplier."""
+    from backend.ai import parts_ai_lookup as old
+    if len(old.normalize_part_number(part_number))<4:
+        return []
+    urls=[]
+    for url in list(source_urls)+[r.get("url","") for r in web_results]:
+        if supplier_host(url) and not old._is_category_or_search_url(url) and url not in urls:
+            urls.append(url)
+    def inspect(url):
+        try:
+            raw,final=_download(url,2_000_000,("text/html","application/xhtml+xml"),supplier_only=True)
+            parser=old._PartPageParser(final)
+            parser.feed(raw.decode("utf-8",errors="replace"))
+            products=[]
+            def walk(node):
+                if isinstance(node,list):
+                    for n in node: walk(n)
+                elif isinstance(node,dict):
+                    typ=node.get("@type",[])
+                    if isinstance(typ,str): typ=[typ]
+                    if any(str(x).lower().rsplit("/",1)[-1]=="product" for x in typ):
+                        products.append(node)
+                    if "@graph" in node: walk(node["@graph"])
+            for blob in parser.json_ld_raw[:6]:
+                try: walk(json.loads(blob))
+                except (ValueError,TypeError): pass
+            if len(products)!=1:
+                return None
+            p=products[0];title=str(p.get("name") or "");mpn=str(p.get("mpn") or "")
+            brand=p.get("brand") or ""
+            if isinstance(brand,dict): brand=brand.get("name") or ""
+            brand=str(brand)
+            if mpn and old.normalize_part_number(mpn)!=old.normalize_part_number(part_number):
+                return None
+            if not mpn and not old._photo_code_match(part_number,title):
+                return None
+            if manufacturer and not old._extract_tokens(manufacturer)<=old._extract_tokens(title+" "+brand):
+                return None
+            if not component_agrees(name,title,manufacturer) or spec_conflict(name,title) or old._is_mismatched_accessory(name,title):
+                return None
+            offers=p.get("offers")
+            if isinstance(offers,list):
+                if len(offers)!=1:return None
+                offers=offers[0]
+            if not isinstance(offers,dict) or str(offers.get("priceCurrency","")).upper()!="USD":
+                return None
+            typ=str(offers.get("@type","")).lower().rsplit("/",1)[-1]
+            if typ!="offer" or offers.get("eligibleQuantity") or offers.get("priceSpecification"):
+                return None
+            price=offers.get("price")
+            if isinstance(price,bool) or not re.fullmatch(r"\d{1,5}(?:\.\d{1,2})?",str(price)):
+                return None
+            amount=float(price)
+            if not 1<=amount<=25000:return None
+            return {"shop":old._format_shop_name(final),"price":old._fmt_usd(amount),"price_num":round(amount,2),"url":final,"source":urlsplit(final).hostname,"origin":"distributor"}
+        except Exception:
+            return None
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results=list(pool.map(inspect,urls[:8]))
+    unique={}
+    for q in results:
+        if q:unique.setdefault(q["source"],q)
+    return sorted(unique.values(),key=lambda q:q["price_num"])

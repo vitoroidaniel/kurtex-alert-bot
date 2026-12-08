@@ -3550,48 +3550,41 @@ def api_parts_manual_refresh_ai(part_id):
         return jsonify({"ok": False, "error": "unauthorized"}), 401
     from backend.storage import parts_manual_store as pm_store
     from backend.storage.parts_visual_store import present
-    from backend.ai.parts_ai_lookup import enrich_part_with_ai
+    from backend.ai import parts_ai_lookup as lookup, parts_visual_search as visual
     existing = pm_store.get_part(part_id)
     if not existing:
-        return jsonify({"ok": False, "error": "Part not found"}), 404
-    ai_callable = None  # price and photos use deterministic search, no text generation
+        return jsonify(ok=False,error="Part not found"),404
+    mode=(request.get_json(silent=True) or {}).get("mode","photos")
+    if mode not in ("photos","prices"):
+        return jsonify(ok=False,error="Invalid refresh mode"),400
+    pn,name,mfg=existing["part_number"],existing["name"],existing["manufacturer"]
+    urls=[s["url"] for s in existing.get("sources",[]) if s.get("url")]
     try:
-        saved_user_urls = [s["url"] for s in (existing.get("sources") or []) if s.get("url")]
-        res = enrich_part_with_ai(
-            part_number=existing.get("part_number") or "",
-            name=existing.get("name") or "",
-            manufacturer=existing.get("manufacturer") or "",
-            category=existing.get("category") or "",
-            equipment_type=existing.get("equipment_type") or "",
-            related_context=existing.get("related_context") or "",
-            notes=existing.get("compatibility") or "",
-            source_urls=saved_user_urls,
-            ai_fn=ai_callable,
-            force_visual=True,
-        )
-        draft = res["draft"]
-
-        # Routine refresh is not a technical re-enrichment. Update only dynamic
-        # price and photo fields; never rewrite identity, descriptions or specs.
-        from backend.ai.parts_ai_lookup import filter_product_photos
-        from backend.ai import parts_visual_search
-        merged = {}
-        incoming = filter_product_photos(draft.get("photos") or [], existing["part_number"], existing["name"], existing["manufacturer"])
-        if incoming:
-            merged["photos"] = incoming if parts_visual_search.enabled() else filter_product_photos((existing.get("photos") or []) + incoming, existing["part_number"], existing["name"], existing["manufacturer"])
-        if draft.get("price_quotes"):
-            merged["price_quotes"] = draft["price_quotes"]
-            if draft.get("estimated_price"):
-                merged["estimated_price"] = draft["estimated_price"]
-
-        updated = pm_store.refresh_dynamic_fields(part_id, existing, merged)
+        changes={}
+        web, _=lookup.search_part_web(pn,name,mfg)
+        if mode=="photos":
+            if visual.enabled():
+                found=visual.search(pn,name,mfg,existing.get("photos",[]),web,urls,force=True)
+            else:
+                found,_=lookup.search_part_images(pn,name,mfg,existing.get("category",""),8)
+            incoming=lookup.filter_product_photos(found,pn,name,mfg)
+            if incoming:
+                changes["photos"]=incoming if visual.enabled() else lookup.filter_product_photos(existing.get("photos",[])+incoming,pn,name,mfg)
+        else:
+            quotes=visual.exact_supplier_quotes(pn,name,mfg,web,urls)
+            if quotes:
+                changes["price_quotes"]=quotes
+                changes["estimated_price"]=lookup._summarize_prices([q["price_num"] for q in quotes])
+        updated=pm_store.refresh_dynamic_fields(part_id,existing,changes)
         if updated is None:
-            return jsonify({"ok":False,"error":"Part was changed or deleted during refresh. Retry."}),409
-        updated = present(updated)
-        return jsonify({"ok": True, "item": updated, "ai_used": res["ai_used"], "photo_count": len(updated.get("photos") or []), "web_hits": res["web_hits"], "links_parsed": res["links_parsed"]})
-    except Exception as exc:
-        logger.exception("Parts AI refresh failed")
-        return jsonify({"ok": False, "error": str(exc) or "AI refresh failed"}), 500
+            return jsonify(ok=False,error="Part was changed or deleted during refresh. Retry."),409
+        updated=present(updated)
+        count=len(updated.get("photos",[]))
+        message=("Product images refreshed." if changes else "No new matching product images were found. Saved prices were not changed.") if mode=="photos" else ("Supplier prices refreshed." if changes else "No exact supplier prices were confirmed. Saved prices were not changed.")
+        return jsonify(ok=True,item=updated,mode=mode,changed=bool(changes),message=message,ai_used=False,photo_count=count,web_hits=len(web),links_parsed=0)
+    except Exception:
+        logger.exception("Parts %s refresh failed",mode)
+        return jsonify(ok=False,error="Refresh failed. Saved information was not overwritten."),500
 
 
 @app.route("/api/parts-manual/maintenance", methods=["GET","POST"])

@@ -486,7 +486,7 @@ class PartsManualTests(unittest.TestCase):
             "web_hits": 2,
             "links_parsed": 0,
         }
-        with patch("backend.ai.parts_ai_lookup.enrich_part_with_ai", return_value=fake_enrich):
+        with patch("backend.ai.parts_ai_lookup.search_part_web",return_value=([],"test")), patch("backend.ai.parts_ai_lookup.search_part_images",return_value=(fake_enrich["draft"]["photos"],"test")):
             res = self.client.post(f"/api/parts-manual/{pid}/refresh-ai")
             self.assertEqual(res.status_code, 200)
             item = res.get_json()["item"]
@@ -805,7 +805,7 @@ class PartsManualTests(unittest.TestCase):
         item = pm_store.get_part(created["id"])
         self.assertEqual([p["image_url"] for p in item["photos"]], [good["image_url"]])
         fake = {"draft": {"photos": [dog, generic]}, "ai_used": False, "photo_count": 2, "web_hits": 0, "links_parsed": 0}
-        with patch.object(pal, "enrich_part_with_ai", return_value=fake):
+        with patch.object(pal,"search_part_web",return_value=([],"test")),patch.object(pal,"search_part_images",return_value=(fake["draft"]["photos"],"test")):
             res = self.client.post("/api/parts-manual/"+created["id"]+"/refresh-ai")
             self.assertEqual(res.status_code, 200)
             self.assertEqual([p["image_url"] for p in res.get_json()["item"]["photos"]], [good["image_url"]])
@@ -866,6 +866,27 @@ class PartsManualTests(unittest.TestCase):
             self.assertIsNotNone(pm_store.get_part(part["id"]))
             # Destructive action is tested against the isolated temporary test DB.
             self.assertEqual(self.client.post("/api/parts-manual/maintenance",json={"action":"delete_all","confirmation":"DELETE ALL PARTS","expected_count":1}).get_json()["deleted"],1)
+
+    def test_photo_refresh_never_calls_price_engine_or_changes_prices(self):
+        self._login()
+        part=pm_store.create_part({"part_number":"40010140","name":"Haldex Slack Adjuster","manufacturer":"Haldex","estimated_price":"$100.00","summary":"Keep exact text","price_quotes":[{"shop":"Old","price":"$100.00","price_num":100,"url":"https://finditparts.com/p/123"}]})
+        with patch.dict(os.environ,{"PARTS_VISUAL_V2":"1"}),patch("backend.ai.parts_ai_lookup.search_part_web",return_value=([],"test")),patch("backend.ai.parts_visual_search.search",return_value=[]) as photos,patch("backend.ai.parts_visual_search.exact_supplier_quotes",side_effect=AssertionError("Photo refresh must not fetch price")):
+            data=self.client.post("/api/parts-manual/"+part["id"]+"/refresh-ai").get_json()
+            self.assertEqual(data["mode"],"photos")
+            self.assertEqual(data["item"]["estimated_price"],"$100.00")
+            self.assertEqual(data["item"]["price_quotes"],part["price_quotes"])
+            self.assertEqual(data["item"]["summary"],"Keep exact text")
+            self.assertFalse(data["changed"])
+            photos.assert_called_once()
+
+    def test_explicit_price_refresh_preserves_photos(self):
+        self._login()
+        part=pm_store.create_part({"part_number":"40010140","name":"Haldex Slack Adjuster","manufacturer":"Haldex","estimated_price":"$100.00"})
+        with patch("backend.ai.parts_ai_lookup.search_part_web",return_value=([],"test")),patch("backend.ai.parts_visual_search.exact_supplier_quotes",return_value=[]) as prices,patch("backend.ai.parts_visual_search.search",side_effect=AssertionError("Price refresh must not fetch photos")):
+            data=self.client.post("/api/parts-manual/"+part["id"]+"/refresh-ai",json={"mode":"prices"}).get_json()
+            self.assertEqual(data["item"]["estimated_price"],"$100.00")
+            self.assertFalse(data["changed"])
+            prices.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()

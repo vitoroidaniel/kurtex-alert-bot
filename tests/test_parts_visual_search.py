@@ -189,3 +189,15 @@ class VisualV2Tests(unittest.TestCase):
             return b"image","hash",500,500
         result=v.verify_candidates("40010140","Slack Adjuster","Haldex",[p],loader=loader,vision=lambda *args:"match",cache_get=lambda key:None,cache_put=lambda *args:None)
         self.assertEqual(result[0]["image_url"],p["thumbnail_url"])
+
+
+    def test_exact_price_requires_matching_product_explicit_usd_offer(self):
+        import json
+        product={"@type":"Product","mpn":"40010140","name":"Haldex 40010140 Slack Adjuster","brand":"Haldex","offers":{"@type":"Offer","price":"115.00","priceCurrency":"USD"}}
+        url="https://haldex.com/product/sku-1"
+        for p,expected in [(product,1),({**product,"mpn":"9999"},0),({**product,"offers":{"@type":"Offer","price":"22.00"}},0),({**product,"offers":{"@type":"AggregateOffer","lowPrice":"22","priceCurrency":"USD"}},0)]:
+            html=('<script type="application/ld+json">'+json.dumps(p)+'</script>').encode()
+            with patch.object(v,"_download",return_value=(html,url)):
+                quotes=v.exact_supplier_quotes("40010140","Slack Adjuster","Haldex",source_urls=[url])
+                self.assertEqual(len(quotes),expected)
+                if expected:self.assertEqual(quotes[0]["price_num"],115.0)
