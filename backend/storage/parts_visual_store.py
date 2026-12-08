@@ -15,6 +15,7 @@ from backend.storage import attachment_bucket
 log = logging.getLogger(__name__)
 REGISTRY_VERSION = "visual-v2.2"
 REMOTE_TTL = 7 * 86400
+SOURCE_TTL = 12 * 3600
 SNAPSHOT_TTL = 30 * 86400
 MAX_SNAPSHOT = 1024 * 1024
 PREFIX = "parts-visual/v2"
@@ -87,7 +88,7 @@ def save_gallery(pn, name, manufacturer, photos):
         return
     try:
         now = int(time.time())
-        ttl = SNAPSHOT_TTL if all(p.get("asset_id") for p in photos) else REMOTE_TTL
+        ttl = SOURCE_TTL if any(p.get("verification")=="source_matched" for p in photos) else (SNAPSHOT_TTL if all(p.get("asset_id") for p in photos) else REMOTE_TTL)
         with write_tx() as db:
             _schema(db)
             db.execute("DELETE FROM parts_visual_gallery WHERE expires_at<?", (now,))
@@ -108,12 +109,40 @@ def invalidate_gallery(pn,name,manufacturer):
         log.warning("Could not invalidate visual gallery")
 
 
+def legacy_source_matches(item):
+    # Only grandfather catalog entries created before the v2 production cutover.
+    # New client submissions can never acquire verification via this path.
+    cutoff=os.getenv("PARTS_VISUAL_LEGACY_CUTOFF","").strip()
+    created=str(item.get("created_at") or "").replace("T"," ")[:19]
+    if not cutoff or not created or created>=cutoff:
+        return []
+    from backend.ai import parts_ai_lookup as old
+    from backend.ai.parts_visual_search import supplier_host,spec_conflict
+    pn,name,brand=item.get("part_number",""),item.get("name",""),item.get("manufacturer","")
+    if not brand:
+        return []
+    out=[]
+    for p in old.filter_product_photos(item.get("photos",[]),pn,name,brand):
+        title=p.get("title","")
+        if not supplier_host(p.get("source_url","")) or not old._photo_code_match(pn,title):
+            continue
+        if not old._extract_tokens(brand)<=old._extract_tokens(title) or spec_conflict(name,title):
+            continue
+        expected=old._extract_tokens(name)-old._extract_tokens(brand)-old._extract_tokens(pn)
+        if not expected.intersection(old._extract_tokens(title)):
+            continue
+        out.append({**p,"verification":"source_matched"})
+    return out[:6]
+
+
 def _present_photos(item, photos):
+    if not photos:
+        photos=legacy_source_matches(item)
     result = []
     for p in photos:
         if not isinstance(p,dict) or not p.get("image_url"):
             continue
-        entry = {k:p[k] for k in ("image_url","thumbnail_url","source_url","title","source") if k in p}
+        entry = {k:p[k] for k in ("image_url","thumbnail_url","source_url","title","source","verification") if k in p}
         asset = p.get("asset_id")
         if isinstance(asset,str) and re.fullmatch(r"[a-f0-9]{64}",asset):
             if attachment_bucket.enabled() and _copy_allowed(p.get("source_url","")):

@@ -642,3 +642,41 @@ def release_import_lock(lock_token: str = "", actor_id: str = "") -> bool:
             cur = db.execute("DELETE FROM parts_manual_import_lock WHERE id=1 AND actor_id=?", (aid,))
             return cur.rowcount > 0
     return False
+
+
+def refresh_dynamic_fields(part_id, expected, changes):
+    """Atomic identity check and partial update; never overwrite concurrent technical edits."""
+    init()
+    with write_tx() as db:
+        row=db.execute("SELECT * FROM parts_manual_items WHERE id=?",(part_id,)).fetchone()
+        if not row or any(row[k]!=expected.get(k) for k in ("part_number","name","manufacturer")):
+            return None
+        updates={}
+        if changes.get("photos"):
+            from backend.ai.parts_ai_lookup import filter_product_photos
+            updates["photos_json"]=json.dumps(filter_product_photos(_clean_photos(changes["photos"]),row["part_number"],row["name"],row["manufacturer"]))
+        if changes.get("price_quotes"):
+            quotes=_clean_price_quotes(changes["price_quotes"])
+            if quotes:
+                updates["price_quotes_json"]=json.dumps(quotes)
+                if changes.get("estimated_price"):
+                    updates["estimated_price"]=_clean_text(changes["estimated_price"],60)
+        if updates:
+            db.execute("UPDATE parts_manual_items SET "+",".join(k+"=?" for k in updates)+",updated_at=CURRENT_TIMESTAMP WHERE id=?",(*updates.values(),part_id))
+    return get_part(part_id)
+
+
+def delete_all_parts(expected_count):
+    """Clear only Parts Manual catalog, guarded by exact count and active import lock."""
+    init()
+    with write_tx() as db:
+        lock=db.execute("SELECT updated_at FROM parts_manual_import_lock WHERE id=1").fetchone()
+        if lock and time.time()-float(lock["updated_at"] or 0)<=IMPORT_LOCK_TTL_SECS:
+            raise ValueError("A bulk import is active. Stop it before deleting.")
+        count=db.execute("SELECT COUNT(*) FROM parts_manual_items").fetchone()[0]
+        if count!=expected_count:
+            raise ValueError("Catalog changed. Reopen the menu and confirm again.")
+        db.execute("DELETE FROM parts_manual_items")
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parts_visual_gallery'").fetchone():
+            db.execute("DELETE FROM parts_visual_gallery")
+        return count

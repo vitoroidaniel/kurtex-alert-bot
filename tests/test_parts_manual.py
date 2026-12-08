@@ -498,9 +498,9 @@ class PartsManualTests(unittest.TestCase):
             self.assertEqual(len(item["price_quotes"]), 1)
             self.assertEqual(item["photos"][0]["image_url"], "https://cdn.example.com/orig-1.jpg")
             self.assertEqual(item["photos"][1]["image_url"], "https://cdn.example.com/new-2.jpg")
-            # Missing / new fields should be enriched cleanly
-            self.assertIn("1876543PE", item["oem_numbers"])
-            self.assertIn("85C", item["how_it_works"])
+            # Routine refresh does not change technical data.
+            self.assertNotIn("1876543PE", item["oem_numbers"])
+            self.assertEqual(item["how_it_works"], "")
             self.assertEqual(item["summary"], "Detailed verified Paccar thermostat overview.")
 
     def test_import_sources_and_duplicate_free_import(self):
@@ -852,6 +852,20 @@ class PartsManualTests(unittest.TestCase):
             self.assertEqual(response.mimetype,"image/jpeg")
             self.assertEqual(response.headers["Cache-Control"],"no-store")
             read.assert_called_once_with(digest)
+
+    def test_developer_maintenance_requires_role_and_confirmation(self):
+        self._login("101","manager")
+        self.assertEqual(self.client.get("/api/parts-manual/maintenance").status_code,403)
+        self.assertEqual(self.client.post("/api/parts-manual/maintenance/refresh/x").status_code,403)
+        with patch.object(api_server,"_current_viewer_role",return_value="developer"):
+            part=pm_store.create_part({"part_number":"40010140","name":"Slack Adjuster"})
+            data=self.client.get("/api/parts-manual/maintenance").get_json()
+            self.assertIn(part["id"],data["ids"])
+            self.assertEqual(self.client.post("/api/parts-manual/maintenance",json={"action":"delete_all"}).status_code,400)
+            self.assertEqual(self.client.post("/api/parts-manual/maintenance",json={"action":"delete_all","confirmation":"DELETE ALL PARTS","expected_count":2}).status_code,409)
+            self.assertIsNotNone(pm_store.get_part(part["id"]))
+            # Destructive action is tested against the isolated temporary test DB.
+            self.assertEqual(self.client.post("/api/parts-manual/maintenance",json={"action":"delete_all","confirmation":"DELETE ALL PARTS","expected_count":1}).get_json()["deleted"],1)
 
 if __name__ == "__main__":
     unittest.main()

@@ -130,3 +130,18 @@ class VisualV2Tests(unittest.TestCase):
                             self.assertIsNone(registry.read_asset(key))
             finally:
                 db.close_all_connections()
+
+
+    def test_source_bound_image_during_vision_outage(self):
+        p=photo("Haldex 40010140 Slack Adjuster","good.jpg",_structured=True,_explicit_identity=True)
+        kwargs=dict(loader=lambda url:(b"image","hash",500,500),cache_get=lambda key:None,cache_put=lambda *args:None)
+        out=v.verify_candidates("40010140","Slack Adjuster","Haldex",[p],vision=lambda *args:None,**kwargs)
+        self.assertEqual(out[0]["verification"],"source_matched")
+        self.assertEqual(v.verify_candidates("40010140","Slack Adjuster","Haldex",[p],vision=lambda *args:"wrong",**kwargs),[])
+
+    def test_legacy_fallback_excludes_unrelated_or_new_rows(self):
+        from backend.storage import parts_visual_store as g
+        item={"part_number":"40010140","name":"Haldex Automatic Slack Adjuster","manufacturer":"Haldex","created_at":"2026-12-01 10:00:00","photos":[photo("Haldex 40010140 Slack Adjuster","good.jpg"),photo("Purina Dog Food","dog.jpg")]}
+        with patch.dict("os.environ",{"PARTS_VISUAL_LEGACY_CUTOFF":"2026-12-08 16:10:00"}):
+            self.assertEqual(len(g.legacy_source_matches(item)),1)
+            self.assertEqual(g.legacy_source_matches({**item,"created_at":"2026-12-08 16:20:00"}),[])

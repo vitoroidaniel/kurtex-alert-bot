@@ -3475,6 +3475,7 @@ def api_parts_manual():
             "items": present_many(items),
             "total": len(items),
             "can_manage": _is_parts_manager(user),
+            "can_maintain": _current_viewer_role(user) == "developer",
             "active_import": pm_store.get_import_lock(),
             "serper_configured": bool(os.getenv("SERPER_API_KEY", "").strip()),
             "ai_configured": bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN),
@@ -3553,9 +3554,9 @@ def api_parts_manual_refresh_ai(part_id):
     existing = pm_store.get_part(part_id)
     if not existing:
         return jsonify({"ok": False, "error": "Part not found"}), 404
-    ai_callable = _parts_manual_ai_call if (CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN) else None
+    ai_callable = None  # price and photos use deterministic search, no text generation
     try:
-        saved_user_urls = [s["url"] for s in (existing.get("sources") or []) if s.get("url") and s.get("origin") == "user"]
+        saved_user_urls = [s["url"] for s in (existing.get("sources") or []) if s.get("url")]
         res = enrich_part_with_ai(
             part_number=existing.get("part_number") or "",
             name=existing.get("name") or "",
@@ -3569,74 +3570,61 @@ def api_parts_manual_refresh_ai(part_id):
             force_visual=True,
         )
         draft = res["draft"]
-        merged = dict(existing)
 
-        # Preserve curated identity fields when already set; only fill blank fields
-        for field in ("part_number", "name", "manufacturer", "equipment_type", "related_context", "location", "compatibility"):
-            if not (existing.get(field) or "").strip() and (draft.get(field) or "").strip():
-                merged[field] = draft[field]
-        if (not existing.get("category") or existing.get("category") == "other") and draft.get("category"):
-            merged["category"] = draft["category"]
-
-        # Keep only product-matched photos. Never restore weak results to fill
-        # an empty gallery, even when the new search returns no photos.
+        # Routine refresh is not a technical re-enrichment. Update only dynamic
+        # price and photo fields; never rewrite identity, descriptions or specs.
         from backend.ai.parts_ai_lookup import filter_product_photos
         from backend.ai import parts_visual_search
-        merged["photos"] = filter_product_photos(
-            ((draft.get("photos") or []) or (existing.get("photos") or [])) if parts_visual_search.enabled() else (existing.get("photos") or []) + (draft.get("photos") or []),
-            merged.get("part_number") or "",
-            merged.get("name") or "",
-            merged.get("manufacturer") or "",
-        )
+        merged = {}
+        incoming = filter_product_photos(draft.get("photos") or [], existing["part_number"], existing["name"], existing["manufacturer"])
+        if incoming:
+            merged["photos"] = incoming if parts_visual_search.enabled() else filter_product_photos((existing.get("photos") or []) + incoming, existing["part_number"], existing["name"], existing["manufacturer"])
+        if draft.get("price_quotes"):
+            merged["price_quotes"] = draft["price_quotes"]
+            if draft.get("estimated_price"):
+                merged["estimated_price"] = draft["estimated_price"]
 
-        # Update pricing only when refresh finds verified shop quotes; never wipe saved price to empty
-        new_quotes = draft.get("price_quotes") or []
-        if new_quotes:
-            merged["price_quotes"] = new_quotes
-            merged["estimated_price"] = draft.get("estimated_price") or existing.get("estimated_price") or ""
-        elif draft.get("estimated_price") and not (existing.get("estimated_price") or "").strip():
-            merged["estimated_price"] = draft["estimated_price"]
-
-        # Union OEM cross-references & sources while preserving existing order
-        existing_oems = list(existing.get("oem_numbers") or [])
-        primary_norm = pm_store.normalize_part_number(merged.get("part_number") or "")
-        seen_oem = {pm_store.normalize_part_number(x) for x in existing_oems}
-        for code in (draft.get("oem_numbers") or []):
-            n = pm_store.normalize_part_number(code)
-            if n and n not in seen_oem and n != primary_norm:
-                seen_oem.add(n)
-                existing_oems.append(code)
-        merged["oem_numbers"] = existing_oems[:25]
-
-        existing_sources = [s for s in (existing.get("sources") or []) if isinstance(s, dict) and s.get("url")]
-        seen_src = {s["url"] for s in existing_sources}
-        for s in (draft.get("sources") or []):
-            u = s.get("url") if isinstance(s, dict) else ""
-            if u and u not in seen_src and len(existing_sources) < 10:
-                seen_src.add(u)
-                existing_sources.append(s)
-        merged["sources"] = existing_sources
-
-        # Enrich prose & diagnostic checklists only when empty or meaningfully richer (never downgrade/wipe)
-        for txt_field in ("summary", "how_it_works"):
-            old_val = (existing.get(txt_field) or "").strip()
-            new_val = (draft.get(txt_field) or "").strip()
-            if new_val and (not old_val or len(new_val) > len(old_val) + 40):
-                merged[txt_field] = new_val
-        for list_field in ("symptoms", "checks"):
-            old_list = list(existing.get(list_field) or [])
-            new_list = list(draft.get(list_field) or [])
-            if new_list and len(new_list) > len(old_list):
-                merged[list_field] = new_list
-        if (draft.get("keywords") or "").strip() and not (existing.get("keywords") or "").strip():
-            merged["keywords"] = draft["keywords"]
-
-        updated = pm_store.update_part(part_id, merged)
+        updated = pm_store.refresh_dynamic_fields(part_id, existing, merged)
+        if updated is None:
+            return jsonify({"ok":False,"error":"Part was changed or deleted during refresh. Retry."}),409
         updated = present(updated)
         return jsonify({"ok": True, "item": updated, "ai_used": res["ai_used"], "photo_count": len(updated.get("photos") or []), "web_hits": res["web_hits"], "links_parsed": res["links_parsed"]})
     except Exception as exc:
         logger.exception("Parts AI refresh failed")
         return jsonify({"ok": False, "error": str(exc) or "AI refresh failed"}), 500
+
+
+@app.route("/api/parts-manual/maintenance", methods=["GET","POST"])
+def api_parts_manual_maintenance():
+    user = session.get("user")
+    if not user:
+        return jsonify(ok=False,error="unauthorized"),401
+    if _current_viewer_role(user) != "developer":
+        return jsonify(ok=False,error="Developer access required"),403
+    from backend.storage import parts_manual_store as pm_store
+    from backend.storage.parts_visual_store import present_many
+    if request.method == "GET":
+        items=present_many(pm_store.list_parts())
+        return jsonify(ok=True,total=len(items),ids=[i["id"] for i in items],missing_ids=[i["id"] for i in items if not i["photos"]])
+    body=request.get_json(silent=True) or {}
+    if body.get("action") != "delete_all" or body.get("confirmation") != "DELETE ALL PARTS" or type(body.get("expected_count")) is not int:
+        return jsonify(ok=False,error="Explicit deletion confirmation required"),400
+    try:
+        count=pm_store.delete_all_parts(body["expected_count"])
+    except ValueError as exc:
+        return jsonify(ok=False,error=str(exc)),409
+    logger.warning("Parts catalog cleared by developer %s; count=%d",user.get("id"),count)
+    return jsonify(ok=True,deleted=count)
+
+
+@app.route("/api/parts-manual/maintenance/refresh/<part_id>",methods=["POST"])
+def api_parts_manual_maintenance_refresh(part_id):
+    user=session.get("user")
+    if not user:
+        return jsonify(ok=False,error="unauthorized"),401
+    if _current_viewer_role(user)!="developer":
+        return jsonify(ok=False,error="Developer access required"),403
+    return api_parts_manual_refresh_ai(part_id)
 
 
 def _extract_import_part_codes(raw) -> list[str]:

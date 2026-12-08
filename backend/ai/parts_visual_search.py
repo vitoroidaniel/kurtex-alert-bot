@@ -166,11 +166,13 @@ def inspect_image(jpeg, name):
         with urllib.request.urlopen(req, timeout=12) as resp:
             data = json.loads(resp.read(65537))
         if not data.get("success"):
+            log.warning("Visual model returned unsuccessful response")
             return None
         answer = str((data.get("result") or {}).get("answer") or "").strip().upper()
+        answer = answer.rstrip(".!").strip()
         return {"MATCH": "match", "WRONG": "wrong", "UNCERTAIN": "uncertain"}.get(answer)
-    except Exception:
-        log.info("Visual model unavailable")
+    except Exception as exc:
+        log.warning("Visual model unavailable: %s status=%s",type(exc).__name__,getattr(exc,"code","unknown"))
         return None
 
 
@@ -219,6 +221,7 @@ def structured_supplier_photos(url, part_number, name, manufacturer):
     title = product.get("name") or ""
     mpn = product.get("mpn") or ""
     brand = product.get("brand") or ""
+    explicit_identity = bool(mpn and old.normalize_part_number(mpn)==old.normalize_part_number(part_number))
     images = product.get("images") or []
     # An explicitly marked product OpenGraph image is allowed only on an exact
     # supplier product URL. No generic DOM, banner or thumbnail scraping.
@@ -234,18 +237,18 @@ def structured_supplier_photos(url, part_number, name, manufacturer):
     # Explicit manufacturer part numbers override a conflicting page title or SKU.
     if mpn and norm(mpn) != norm(part_number):
         return []
-    if not mpn and not old._photo_code_match(part_number, title):
+    if not mpn and not old._photo_code_match(part_number, title) and not any(old.normalize_part_number(code)==norm(part_number) for code in product.get("oem_numbers",[])):
         return []
     if manufacturer and brand and norm(manufacturer) != norm(brand):
         return []
     if not title or spec_conflict(name,title):
         return []
-    if not mpn and manufacturer and not old._extract_tokens(manufacturer) <= old._extract_tokens(title):
+    if not mpn and manufacturer and not brand and not old._extract_tokens(manufacturer) <= old._extract_tokens(title):
         return []
     title = (part_number + " " + title)[:160]
     return [
         {"image_url": image, "thumbnail_url": image, "source_url": final,
-         "title": title, "source": urlsplit(final).hostname, "_structured": True}
+         "title": title, "source": urlsplit(final).hostname, "_structured": True, "_explicit_identity": explicit_identity}
         for image in images[:4]
         if old.photo_matches_product({"image_url": image, "source_url": final, "title": title}, part_number, name, manufacturer)
     ]
@@ -269,7 +272,8 @@ def discover_supplier_photos(part_number, name, manufacturer, web_results, sourc
     def load(url):
         try:
             return structured_supplier_photos(url, part_number, name, manufacturer)
-        except Exception:
+        except Exception as exc:
+            log.info("Supplier product lookup failed: %s (%s)",urlsplit(url).hostname,type(exc).__name__)
             return []
     with ThreadPoolExecutor(max_workers=3) as pool:
         return [p for group in pool.map(load, urls[:6]) for p in group]
@@ -278,7 +282,7 @@ def discover_supplier_photos(part_number, name, manufacturer, web_results, sourc
 def verify_candidates(part_number, name, manufacturer, candidates, *, loader=prepare_image, vision=inspect_image, cache_get=_cache_get, cache_put=_cache_put, snapshotter=None):
     """Identity and component checks are mandatory. Scores rank accepted images only."""
     from backend.ai import parts_ai_lookup as old
-    if len(old.normalize_part_number(part_number)) < 4 or len(old._extract_tokens(name)) < 2:
+    if len(old.normalize_part_number(part_number)) < 4 or not old._extract_tokens(name):
         return []
     queue = []
     seen = set()
@@ -324,11 +328,16 @@ def verify_candidates(part_number, name, manufacturer, candidates, *, loader=pre
                 if verdict in ("match", "wrong", "uncertain"):
                     cache_put(key, verdict)
             if verdict != "match":
-                return None
+                # Explicit primary manufacturer MPN with product-bound image is
+                # usable as a source match during provider outages only.
+                if verdict is not None or not p.get("_structured") or not p.get("_explicit_identity"):
+                    return None
             score = 70 + (15 if p.get("_structured") else 0) + (10 if supplier_host(p.get("source_url", "")) else 0) + (5 if min(w,h) >= 300 else 0)
             # Never label as exact visual identification; only source evidence + component match.
             result = {k: p[k] for k in ("image_url", "source_url", "title", "source") if k in p}
             result["thumbnail_url"] = result["image_url"]
+            if verdict != "match":
+                result["verification"] = "source_matched"
             return score, digest, result, jpeg
         except Exception:
             return None
@@ -347,7 +356,7 @@ def verify_candidates(part_number, name, manufacturer, candidates, *, loader=pre
             continue
         if ph is not None:
             perceptual.append(ph)
-        if snapshotter:
+        if snapshotter and photo.get("verification") != "source_matched":
             asset = snapshotter(jpeg, photo["source_url"])
             if asset:
                 photo["asset_id"] = asset
@@ -393,6 +402,7 @@ def search(part_number, name, manufacturer, candidates, web_results=(), source_u
         # the actual image to the identifier before any visual inference.
         page_urls = list(source_urls or []) + [p.get("source_url","") for p in candidates]
         supplier = discover_supplier_photos(part_number,name,manufacturer,web_results,page_urls)
+        log.info("Visual search: supplier candidates=%d",len(supplier))
         accepted = verify_candidates(part_number,name,manufacturer,supplier,snapshotter=registry.snapshot)
         if not accepted and os.getenv("SERPER_API_KEY","").strip():
             extra,_ = old.search_part_images(part_number,name,manufacturer,limit=8)
@@ -401,6 +411,10 @@ def search(part_number, name, manufacturer, candidates, web_results=(), source_u
                 extra_pages = discover_supplier_photos(part_number,name,manufacturer,(),urls)
                 attempted = {p.get("image_url") for p in supplier}
                 accepted = verify_candidates(part_number,name,manufacturer,[p for p in extra_pages if p.get("image_url") not in attempted],snapshotter=registry.snapshot)
+            if not accepted:
+                # Raw discovery may be inspected only with independent exact
+                # supplier URL + title evidence AND a successful vision match.
+                accepted = verify_candidates(part_number,name,manufacturer,extra,snapshotter=registry.snapshot)
         if not accepted and cached:
             accepted = [p for p in cached if p.get("asset_id")]
         if accepted:
