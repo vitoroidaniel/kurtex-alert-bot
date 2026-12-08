@@ -538,6 +538,8 @@ def update_part(part_id: str, body: dict) -> dict | None:
 def delete_part(part_id: str) -> bool:
     init()
     with write_tx() as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parts_manual_photos'").fetchone():
+            db.execute("DELETE FROM parts_manual_photos WHERE part_id=?", (part_id,))
         cur = db.execute("DELETE FROM parts_manual_items WHERE id=?", (part_id,))
         return cur.rowcount > 0
 
@@ -690,6 +692,8 @@ def delete_all_parts(expected_count):
         count=db.execute("SELECT COUNT(*) FROM parts_manual_items").fetchone()[0]
         if count!=expected_count:
             raise ValueError("Catalog changed. Reopen the menu and confirm again.")
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parts_manual_photos'").fetchone():
+            db.execute("DELETE FROM parts_manual_photos")
         db.execute("DELETE FROM parts_manual_items")
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parts_visual_gallery'").fetchone():
             db.execute("DELETE FROM parts_visual_gallery")
