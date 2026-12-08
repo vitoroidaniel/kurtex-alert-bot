@@ -21,7 +21,7 @@ import urllib.request
 from backend.storage.db import read_conn, write_tx
 
 log = logging.getLogger(__name__)
-VERSION = "visual-v3.0"
+VERSION = "visual-v2.4"  # Preserve existing visual verdict cache; model contract unchanged.
 MODEL = "@cf/moondream/moondream3.1-9B-A2B"
 SUPPLIERS = (
     "haldex.com", "bendix.com", "firestoneip.com", "meritor.com",
@@ -405,6 +405,16 @@ def verify_candidates(part_number, name, manufacturer, candidates, *, loader=pre
     queue = [group[i] for i in range(max((len(g) for g in grouped.values()),default=0)) for group in grouped.values() if i<len(group)]
     def check(p):
         try:
+            title=p.get("title","")
+            brand=old._extract_tokens(manufacturer)
+            exact_title=old._photo_code_match(part_number,title)
+            exact_path=old._photo_code_match(part_number,urlsplit(p["source_url"]).path)
+            known_supplier=supplier_host(p["source_url"])
+            brand_component=bool(brand) and brand<=old._extract_tokens(title) and component_agrees(name,title,manufacturer)
+            # The supplier's internal SKU may differ from the OEM part number.
+            strong_listing=known_supplier and exact_title and exact_path and brand_component
+            strong_product=p.get("_structured") and p.get("_explicit_identity") and known_supplier
+            fast_listing=prefer_source and exact_title and brand_component and (known_supplier or exact_path)
             try:
                 jpeg, digest, w, h = loader(p["image_url"])
             except Exception:
@@ -420,8 +430,7 @@ def verify_candidates(part_number, name, manufacturer, candidates, *, loader=pre
             # A primary product image bound to an exact manufacturer identifier
             # on a known supplier page does not need a second AI classification.
             # Never override a previously recorded explicit negative verdict.
-            strong_source = bool(p.get("_structured") and p.get("_explicit_identity")
-                                 and supplier_host(p.get("source_url","")))
+            strong_source = bool(strong_product or fast_listing)
             if verdict is None and not (prefer_source and strong_source):
                 if _VISION_SLOTS.acquire(timeout=2):
                     try:
@@ -433,13 +442,8 @@ def verify_candidates(part_number, name, manufacturer, candidates, *, loader=pre
             if verdict != "match":
                 if verdict is not None:
                     return None
-                title=p.get("title","")
-                brand=old._extract_tokens(manufacturer)
-                exact_title=old._photo_code_match(part_number,title)
-                exact_path=old._photo_code_match(part_number,urlsplit(p["source_url"]).path)
-                strong_listing=supplier_host(p["source_url"]) and exact_title and exact_path and component_agrees(name,title,manufacturer) and bool(brand) and brand<=old._extract_tokens(title)
-                strong_product=p.get("_structured") and p.get("_explicit_identity") and supplier_host(p["source_url"])
-                if not (strong_product or strong_listing):
+                if not (strong_product or strong_listing or fast_listing):
+                    log.info("Visual candidate rejected: no source or visual confirmation")
                     return None
             score = (70 if verdict=="match" else 35) + (15 if p.get("_structured") else 0) + (10 if supplier_host(p.get("source_url", "")) else 0) + (5 if min(w,h) >= 300 else 0)
             # Never label as exact visual identification; only source evidence + component match.
@@ -449,7 +453,7 @@ def verify_candidates(part_number, name, manufacturer, candidates, *, loader=pre
                 result["verification"] = "source_matched"
             return score, digest, result, jpeg
         except Exception as exc:
-            log.info("Visual candidate unavailable: %s",type(exc).__name__)
+            log.warning("Visual candidate unavailable: %s status=%s",type(exc).__name__,getattr(exc,"code","unknown"))
             return None
     with ThreadPoolExecutor(max_workers=4) as pool:
         checked = [r for r in pool.map(check, queue[:MAX_CANDIDATES]) if r]
