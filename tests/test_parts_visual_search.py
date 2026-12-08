@@ -240,3 +240,12 @@ class VisualV2Tests(unittest.TestCase):
             result=v.structured_supplier_photos(url,"40010140","Slack Adjuster","Haldex")
             self.assertEqual(len(result),1)
             self.assertTrue(result[0]["_explicit_identity"])
+
+
+    def test_exact_supplier_listing_uses_source_evidence_even_with_internal_sku(self):
+        p={**photo("Haldex 40010140 Automatic Slack Adjuster","good.jpg"),"source_url":"https://www.finditparts.com/products/internal-789"}
+        kwargs=dict(loader=lambda url:(b"image","hash",500,500),vision=lambda *args:self.fail("Exact source match should not need AI"),cache_put=lambda *args:None,prefer_source=True)
+        result=v.verify_candidates("40010140","Slack Adjuster","Haldex",[p],cache_get=lambda key:None,**kwargs)
+        self.assertEqual(result[0]["verification"],"source_matched")
+        self.assertEqual(v.verify_candidates("40010140","Slack Adjuster","Haldex",[p],cache_get=lambda key:"wrong",**kwargs),[])
+        self.assertEqual(v.verify_candidates("40010140","10 Spline Slack Adjuster","Haldex",[{**p,"title":"Haldex 40010140 28 Spline Slack Adjuster"}],cache_get=lambda key:None,**kwargs),[])
