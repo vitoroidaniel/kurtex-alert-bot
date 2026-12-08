@@ -135,8 +135,9 @@ def process(ident,lease,ai_fn):
                             owned=db.execute("SELECT 1 FROM parts_import_jobs WHERE id=? AND lease=? AND lease_until>?",(ident,lease,time.time())).fetchone()
                         if not owned:
                             return
-                        created=parts.create_part(draft,actor_id=row["actor_id"],actor_name=row["actor_name"])
-                        result={"part_number":pn,"status":"imported","name":created["name"],"id":created["id"]}
+                        created=parts.create_part(draft,actor_id=row["actor_id"],actor_name=row["actor_name"],import_job=(ident,lease,pn))
+                        if created:
+                            result={"part_number":pn,"status":"imported","name":created["name"],"id":created["id"]}
             except Exception:
                 log.exception("Parts import item failed: %s",pn)
                 result={"part_number":pn,"status":"failed","name":"Import failed"}
