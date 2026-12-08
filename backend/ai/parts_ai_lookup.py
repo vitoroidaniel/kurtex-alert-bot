@@ -339,6 +339,80 @@ def _extract_tokens(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]{2,}", (text or "").lower()) if w not in stop}
 
 
+
+# Photo evidence is deliberately stricter than catalog search or price lookup.
+_PHOTO_OFF_TOPIC = re.compile(
+    r"\b(?:purina|pedigree|dog food|cat food|pet food|pets? warehouse|kibble|"
+    r"dog treats?|cat litter|pet supplies|shampoo|cosmetics|perfume|"
+    r"chicken rice|smartblend|cereal|sneakers|dress|furniture|"
+    r"stock photo|wallpaper|banner|placeholder|logo|"
+    r"trailer for sale|truck for sale|dealership)\b", re.I)
+_PHOTO_FAMILIES = (
+    r"\bslack adjusters?\b", r"\b(?:air springs?|air bags?)\b",
+    r"\bbrake chambers?\b", r"\b(?:air dryers?|desiccant cartridges?)\b",
+    r"\b(?:oil|fuel|hydraulic|air|coolant) filters?\b",
+    r"\bthermostats?\b", r"\b(?:pressure|temperature|speed) sensors?\b",
+    r"\b(?:hub caps?|wheel seals?)\b", r"\b(?:alternators?|starters?)\b",
+)
+
+def _photo_code_match(code: str, value: str) -> bool:
+    code = normalize_part_number(code)
+    if len(code) < 4:
+        return False
+    # Do not match numeric substrings or arbitrary supplier IDs as part numbers.
+    from urllib.parse import unquote
+    hay = unquote(str(value or "")).lower()
+    pattern = r"(?<![a-z0-9])" + r"[-_. /]*".join(map(re.escape, code.lower())) + r"(?![a-z0-9])"
+    return bool(re.search(pattern, hay))
+
+def photo_matches_product(photo: dict, part_number: str, name: str = "", manufacturer: str = "") -> bool:
+    if not isinstance(photo, dict):
+        return False
+    image = str(photo.get("image_url") or "")
+    source_url = str(photo.get("source_url") or "")
+    title = str(photo.get("title") or "")
+    source = str(photo.get("source") or "")
+    if not _is_usable_image_url(image) or not source_url.startswith(("https://", "http://")):
+        return False
+    if _is_category_or_search_url(source_url):
+        return False
+    from urllib.parse import unquote
+    image_path = unquote(urlparse(image).path)
+    hay = " ".join((title, source, source_url, image_path)).replace("-", " ").replace("_", " ")
+    if _PHOTO_OFF_TOPIC.search(hay) or any(b in hay.lower() for b in BAD_WORDS):
+        return False
+    if any(b in (urlparse(source_url).hostname or "").lower() for b in BAD_IMAGE_HOSTS):
+        return False
+    context = f"{name} {manufacturer}".strip()
+    if context and _is_mismatched_accessory(context, title):
+        return False
+    expected = {p for p in _PHOTO_FAMILIES if re.search(p, context, re.I)}
+    actual = {p for p in _PHOTO_FAMILIES if re.search(p, title, re.I)}
+    if expected and actual and not expected.intersection(actual):
+        return False
+    if len(normalize_part_number(part_number)) >= 4:
+        # A product page URL by itself is not evidence for every image on that page.
+        return _photo_code_match(part_number, title) or _photo_code_match(part_number, image_path)
+    # For name-only searches require the manufacturer and all meaningful name words.
+    words = {w for w in _extract_tokens(name) if len(w) >= 3 and not w.isdigit()}
+    brand = _extract_tokens(manufacturer)
+    title_words = _extract_tokens(title)
+    return bool(len(words) >= 2 and brand and brand <= title_words and words <= title_words)
+
+def filter_product_photos(photos, part_number: str, name: str = "", manufacturer: str = "") -> list[dict]:
+    result = []
+    seen = set()
+    for photo in photos or []:
+        if not photo_matches_product(photo, part_number, name, manufacturer):
+            continue
+        url = photo["image_url"]
+        if url not in seen:
+            seen.add(url)
+            result.append(photo)
+        if len(result) >= 8:
+            break
+    return result
+
 def search_part_images(
     part_number: str = "",
     name: str = "",
@@ -358,7 +432,7 @@ def search_part_images(
     if not pn and not nm:
         return [], "missing_query"
 
-    cache_key = f"pm-img-v3|{pn}|{nm}|{mfg}|{cat}|{limit}".lower()
+    cache_key = f"pm-img-v4-strict|{pn}|{nm}|{mfg}|{cat}|{limit}".lower()
     cached = _IMAGE_CACHE.get(cache_key)
     if cached and time.time() - cached[0] < 7 * 86400:
         return cached[1], "serper_cache"
@@ -366,12 +440,10 @@ def search_part_images(
     ctx = CATEGORY_HINTS.get(cat, "heavy duty replacement part")
     queries: list[str] = []
     if pn:
-        # 1. Exact quoted part number; 2. Unquoted PN + brand/name (handles space/dash variants); 3. Component product fallback
-        queries.append(f'"{pn}"')
+        # Require the requested identifier even for contextual searches.
+        queries.append(f'"{pn}" {mfg} {nm} heavy duty truck part'.strip())
         if mfg or nm:
-            queries.append(f"{pn} {mfg} {nm}".strip())
-        if nm:
-            queries.append(f"{mfg} {nm} part".strip())
+            queries.append(f'"{pn}" {mfg} {nm}'.strip())
     else:
         queries.append(f"{mfg} {nm} replacement part".strip())
         queries.append(f"{mfg} {nm} {ctx}".strip())
@@ -437,15 +509,8 @@ def search_part_images(
             if not pn_matched and any(bv in hay for bv in BAD_VEHICLE_IMAGE_TERMS):
                 continue
 
-            # Smart relevance gate: accept exact PN, partial numeric PN core, component-name hits, or parts-store fallback
-            if pn_norm and len(pn_norm) >= 4:
-                if not (pn_matched or pn_partial or comp_hits >= 1):
-                    # When we only had a bare PN with no name yet (Stage 1), require PN match or parts-store page
-                    if comp_tokens or not is_parts_site:
-                        continue
-            else:
-                if comp_tokens and comp_hits == 0:
-                    continue
+            if not photo_matches_product({"image_url": img_url, "source_url": src_url, "title": title, "source": source}, pn, nm, mfg):
+                continue
 
             score = max(0, 16 - rank) + (10 if q_idx == 0 else (5 if q_idx == 1 else 0))
             if pn_matched:
@@ -467,7 +532,7 @@ def search_part_images(
                 "image_url": img_url,
                 "thumbnail_url": thumb_url if _is_usable_image_url(thumb_url) else img_url,
                 "source_url": src_url,
-                "title": (title or f"{mfg} {nm or pn}".strip())[:160],
+                "title": title[:160],
                 "source": (source or host)[:80],
                 "_score": score,
             }
@@ -984,7 +1049,10 @@ def _extract_product_ld(blobs: list[str], base_url: str) -> dict:
             walk(node["@graph"])
         t = node.get("@type")
         types = [t] if isinstance(t, str) else (t if isinstance(t, list) else [])
-        if any("product" in str(x).lower() for x in types):
+        if any(str(x).lower().rsplit("/", 1)[-1] == "product" for x in types):
+            if out.get("_product_seen"):
+                return
+            out["_product_seen"] = True
             if node.get("name") and not out.get("name"):
                 out["name"] = str(node["name"]).strip()[:160]
             if node.get("description") and not out.get("description"):
@@ -1129,13 +1197,18 @@ def parse_reference_url(url: str, timeout: float = 5.0) -> dict | None:
             "source": (parser.meta.get("og:site_name") or host)[:80],
         })
 
+    # Only use images belonging to the primary structured Product. Arbitrary
+    # DOM images can be recommendations, ads, accessories or another product.
+    product_title = (title + (" " + str(ld["mpn"]) if ld.get("mpn") and not _photo_code_match(ld["mpn"], title) else ""))[:160]
     for im in ld.get("images") or []:
-        add_photo(im, title)
-    for meta_key in ("og:image", "twitter:image"):
-        if parser.meta.get(meta_key):
-            add_photo(urljoin(url, parser.meta[meta_key]), title)
-    for img_u, alt in parser.images[:6]:
-        add_photo(img_u, alt or title)
+        add_photo(im, product_title)
+    if not photos:
+        for meta_key in ("og:image", "twitter:image"):
+            if parser.meta.get(meta_key):
+                add_photo(urljoin(url, parser.meta[meta_key]), title)
+    for img_u, alt in parser.images[:20]:
+        if ld.get("mpn") and _photo_code_match(ld["mpn"], alt):
+            add_photo(img_u, alt)
 
     attrs = dict(ld.get("specs") or {})
     if ld.get("brand"):
@@ -1549,7 +1622,7 @@ def enrich_part_with_ai(
         if not isinstance(ph, dict):
             return
         u = str(ph.get("image_url") or "").strip()
-        if not u or u in seen_final or not _is_usable_image_url(u) or len(final_photos) >= 8:
+        if not u or u in seen_final or len(final_photos) >= 8 or not photo_matches_product(ph, target_pn, nm or draft.get("name") or "", mfg or draft.get("manufacturer") or ""):
             return
         seen_final.add(u)
         final_photos.append(ph)
@@ -1568,7 +1641,7 @@ def enrich_part_with_ai(
                 "image_url": u,
                 "thumbnail_url": u,
                 "source_url": item.get("url") or u,
-                "title": item.get("title") or draft.get("name") or target_pn,
+                "title": item.get("title") or "",
                 "source": item.get("shop") or item.get("source") or "",
             })
 
@@ -1581,19 +1654,6 @@ def enrich_part_with_ai(
             limit=8,
         )
         for ep in extra_photos:
-            _add_final_photo(ep)
-
-    # Fallback for rare branded part numbers: search using official name + manufacturer (or top OEM cross-ref)
-    if len(final_photos) < 3 and draft.get("name"):
-        oem_fallback = (draft.get("oem_numbers") or [""])[0]
-        extra_oem, _ = search_part_images(
-            oem_fallback,
-            draft.get("name") or "",
-            draft.get("manufacturer") or "",
-            draft.get("category") or cat,
-            limit=6,
-        )
-        for ep in extra_oem:
             _add_final_photo(ep)
 
     photos = final_photos[:8]
@@ -1626,6 +1686,7 @@ def enrich_part_with_ai(
 
     cleaned = clean_payload({
         **draft,
+        "part_number": target_pn,
         "photos": photos,
         "sources": sources,
     })

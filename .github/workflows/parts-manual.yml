@@ -1,0 +1,21 @@
+name: Parts Manual regression
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'backend/ai/parts_ai_lookup.py'
+      - 'backend/storage/parts_manual_store.py'
+      - 'api/server.py'
+      - 'tests/test_parts_manual.py'
+      - '.github/workflows/parts-manual.yml'
+  workflow_dispatch:
+jobs:
+  parts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_parts_manual.py -v

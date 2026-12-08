@@ -268,6 +268,7 @@ def clean_payload(body: dict) -> dict:
     eq_type = _clean_text(body.get("equipment_type"), 20).lower()
     if eq_type not in EQUIPMENT_TYPES:
         eq_type = ""
+    from backend.ai.parts_ai_lookup import filter_product_photos
     return {
         "part_number": part_number,
         "part_number_norm": normalize_part_number(part_number),
@@ -287,7 +288,7 @@ def clean_payload(body: dict) -> dict:
         "checks": _clean_str_list(body.get("checks"), max_items=15, max_len=260),
         "recommended_action": _clean_multiline(body.get("recommended_action"), 2000),
         "specs": _clean_specs(body.get("specs")),
-        "photos": _clean_photos(body.get("photos")),
+        "photos": filter_product_photos(_clean_photos(body.get("photos")), part_number, name, _clean_text(body.get("manufacturer"), 80)),
         "sources": _clean_sources(body.get("sources")),
         "keywords": _clean_text(body.get("keywords"), 500),
     }
@@ -301,6 +302,7 @@ def _row_to_dict(row) -> dict:
         except Exception:
             return fallback
 
+    from backend.ai.parts_ai_lookup import filter_product_photos
     return {
         "id": row["id"],
         "part_number": row["part_number"],
@@ -320,7 +322,7 @@ def _row_to_dict(row) -> dict:
         "checks": _jload(row["checks_json"], []),
         "recommended_action": row["recommended_action"],
         "specs": _jload(row["specs_json"], []),
-        "photos": _jload(row["photos_json"], []),
+        "photos": filter_product_photos(_jload(row["photos_json"], []), row["part_number"], row["name"], row["manufacturer"]),
         "sources": _jload(row["sources_json"], []),
         "keywords": row["keywords"],
         "created_by": row["created_by"],

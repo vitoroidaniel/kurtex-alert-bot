@@ -53,8 +53,8 @@ class PartsManualTests(unittest.TestCase):
             "recommended_action": "Replace damaged air spring and verify ride height.",
             "specs": [{"label": "Extended Height", "value": "23.0 in"}, {"label": "Type", "value": "Rolling Lobe"}],
             "photos": [
-                {"image_url": "https://example.com/air1.jpg", "source_url": "https://finditparts.com/9781", "title": "Firestone 9781"},
-                {"image_url": "https://example.com/air2.jpg", "source_url": "https://fleetpride.com/9781", "title": "Side view"},
+                {"image_url": "https://example.com/air1.jpg", "source_url": "https://finditparts.com/9781", "title": "Firestone W01-358-9781"},
+                {"image_url": "https://example.com/air2.jpg", "source_url": "https://fleetpride.com/9781", "title": "Firestone W01-358-9781 Side view"},
             ],
             "keywords": "airbag suspension bellows",
         })
@@ -455,7 +455,7 @@ class PartsManualTests(unittest.TestCase):
             "related_context": "Paccar MX13 engine",
             "estimated_price": "$85.94",
             "price_quotes": [{"shop": "FinditParts", "price": "$85.94", "price_num": 85.94, "url": "https://www.finditparts.com/p/1", "source": "finditparts.com", "origin": "distributor"}],
-            "photos": [{"image_url": "https://cdn.example.com/orig-1.jpg", "thumbnail_url": "https://cdn.example.com/orig-1.jpg", "source_url": "https://www.finditparts.com/p/1", "title": "Original Photo", "source": "FinditParts"}],
+            "photos": [{"image_url": "https://cdn.example.com/orig-1.jpg", "thumbnail_url": "https://cdn.example.com/orig-1.jpg", "source_url": "https://www.finditparts.com/p/1", "title": "Paccar 2180879PE Original Photo", "source": "FinditParts"}],
             "oem_numbers": ["2124041PE"],
             "summary": "Detailed verified Paccar thermostat overview.",
         })
@@ -473,7 +473,7 @@ class PartsManualTests(unittest.TestCase):
                 "related_context": "",
                 "estimated_price": "",
                 "price_quotes": [],
-                "photos": [{"image_url": "https://cdn.example.com/new-2.jpg", "thumbnail_url": "https://cdn.example.com/new-2.jpg", "source_url": "https://www.fleetpride.com/p/2", "title": "Extra Photo", "source": "FleetPride"}],
+                "photos": [{"image_url": "https://cdn.example.com/new-2.jpg", "thumbnail_url": "https://cdn.example.com/new-2.jpg", "source_url": "https://www.fleetpride.com/p/2", "title": "Paccar 2180879PE Extra Photo", "source": "FleetPride"}],
                 "oem_numbers": ["2124041PE", "1876543PE"],
                 "summary": "Short.",
                 "how_it_works": "Opens at 85C to allow coolant flow through the radiator.",
@@ -683,10 +683,9 @@ class PartsManualTests(unittest.TestCase):
                 limit=8,
             )
             self.assertEqual(provider, "serper")
-            self.assertEqual(len(photos), 2)
-            # Exact PN match ranks #1, component-matched shop photo #2; trailer & banner & placeholder rejected
+            self.assertEqual(len(photos), 1)
+            # Only the full part-number match is retained; related products are rejected.
             self.assertEqual(photos[0]["image_url"], "https://cdn.finditparts.com/products/meritor-kit11333.jpg")
-            self.assertEqual(photos[1]["image_url"], "https://cdn.mytruckshop.example/meritor-valve.jpg")
 
     def test_enrich_scrapes_product_photos_from_top_web_pages(self):
         fake_web = [
@@ -789,3 +788,34 @@ class PartsManualTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_visual_reference_rejects_unrelated_products_and_legacy_photos(self):
+        from backend.ai import parts_ai_lookup as pal
+        pn = "40010140"
+        name = 'Haldex 5" / 6" Arm 28 Spline Automatic Slack Adjuster'
+        good = {"image_url": "https://cdn.example.com/40010140-front.jpg", "source_url": "https://www.finditparts.com/products/40010140", "title": "Haldex 40010140 Slack Adjuster", "source": "FinditParts"}
+        dog = {"image_url": "https://pets.example.com/purina.jpg", "source_url": "https://pets.example.com/40010140", "title": "Purina ONE Chicken Rice Dry Dog Food", "source": "Pets Warehouse"}
+        generic = {"image_url": "https://cdn.example.com/other.jpg", "source_url": "https://www.finditparts.com/products/40010140", "title": "Haldex Automatic Slack Adjuster", "source": "FinditParts"}
+        wrong = {**good, "image_url": "https://cdn.example.com/40010140.jpg", "title": "Haldex 40010140 Air Spring"}
+        adjacent = {**good, "image_url": "https://cdn.example.com/400101400.jpg", "title": "Haldex 400101400 Slack Adjuster"}
+        self.assertEqual(pal.filter_product_photos([dog, generic, wrong, adjacent, good], pn, name, "Haldex"), [good])
+        self._login("101", "super_admin", "Manager Dan")
+        created = self.client.post("/api/parts-manual", json={"part_number": pn, "name": name, "manufacturer": "Haldex", "photos": [dog, good]}).get_json()["item"]
+        self.assertEqual(len(created["photos"]), 1)
+        # Simulate historical stored data created before the strict validation.
+        with kurtex_db.write_tx() as db:
+            db.execute("UPDATE parts_manual_items SET photos_json=? WHERE id=?", (json.dumps([dog, generic, good]), created["id"]))
+        item = pm_store.get_part(created["id"])
+        self.assertEqual([p["image_url"] for p in item["photos"]], [good["image_url"]])
+        fake = {"draft": {"photos": [dog, generic]}, "ai_used": False, "photo_count": 2, "web_hits": 0, "links_parsed": 0}
+        with patch.object(pal, "enrich_part_with_ai", return_value=fake):
+            res = self.client.post("/api/parts-manual/"+created["id"]+"/refresh-ai")
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual([p["image_url"] for p in res.get_json()["item"]["photos"]], [good["image_url"]])
+
+    def test_visual_reference_accepts_normalized_codes_not_substrings(self):
+        from backend.ai import parts_ai_lookup as pal
+        self.assertTrue(pal._photo_code_match("W01-358-9781", "Firestone W013589781"))
+        self.assertTrue(pal._photo_code_match("4324711000", "WABCO 432 471 100 0"))
+        self.assertFalse(pal._photo_code_match("40010140", "400101400"))
+        self.assertFalse(pal._photo_code_match("40010140", "X40010140"))
