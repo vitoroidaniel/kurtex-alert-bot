@@ -3722,7 +3722,7 @@ def _discover_part_import_sources() -> list[dict]:
             "total_unique": len(deduped),
             "new_count": new_cnt,
             "duplicate_count": dup_cnt,
-            "items": deduped[:200],
+            "items": deduped,
         }
 
     sources: list[dict] = []
@@ -3879,6 +3879,52 @@ def _import_busy_response(active_lock: dict):
         "error": f"{who} is already importing parts{progress}. Please wait until the current import finishes.",
         "active_import": active_lock,
     }), 409
+
+
+@app.route("/api/parts-manual/import-job", methods=["GET","POST"])
+def api_parts_manual_import_job():
+    user=session.get("user")
+    if not user:
+        return jsonify(ok=False,error="unauthorized"),401
+    from backend.storage import parts_import_jobs as jobs, parts_manual_store as store
+    actor_id=str(user.get("id") or "")
+    actor_name=str(user.get("name") or user.get("first_name") or user.get("username") or "Agent")[:80]
+    if request.method=="GET":
+        return jsonify(ok=True,job=jobs.latest(actor_id),active_import=store.get_import_lock())
+    body=request.get_json(silent=True) or {}
+    try:
+        action=body.get("action","start")
+        if action=="stop":
+            return jsonify(ok=True,job=jobs.stop(actor_id,str(body.get("job_id") or "")))
+        if action=="retry":
+            job=jobs.retry(actor_id,actor_name,str(body.get("job_id") or ""))
+        elif action=="start":
+            ids=body.get("source_ids")
+            if not isinstance(ids,list) or not ids or any(not isinstance(i,str) for i in ids):
+                return jsonify(ok=False,error="Select at least one list"),400
+            selected=[source for source in _discover_part_import_sources() if source["id"] in set(ids)]
+            if len(selected)!=len(set(ids)):
+                return jsonify(ok=False,error="Selected lists changed. Refresh the selection."),409
+            seen=set()
+            items=[]
+            skipped=0
+            for source in selected:
+                for item in source["items"]:
+                    key=store.normalize_part_number(item["part_number"])
+                    if item.get("already_exists") or key in seen:
+                        skipped+=1
+                        continue
+                    seen.add(key)
+                    items.append(item)
+            if not items:
+                return jsonify(ok=False,error="All selected parts are already in the catalog"),400
+            job=jobs.create(actor_id,actor_name,selected[0]["name"] if len(selected)==1 else f"{len(selected)} selected lists",items,skipped)
+        else:
+            return jsonify(ok=False,error="Unknown import action"),400
+        jobs.start_worker(_parts_manual_ai_call if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN else None)
+        return jsonify(ok=True,job=job),202
+    except ValueError as exc:
+        return jsonify(ok=False,error=str(exc)),409
 
 
 @app.route("/api/parts-manual/import-status", methods=["GET"])
@@ -6847,6 +6893,8 @@ def run_api_server():
     atexit.register(stop_api_server)
     _api_stopping = False
     Thread(target=_learning_sync_worker, daemon=True, name="maintenance-learning-sync").start()
+    from backend.storage import parts_import_jobs
+    parts_import_jobs.start_worker(_parts_manual_ai_call if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN else None)
     if os.getenv("KURTEX_API_SERVER", "gunicorn").lower() == "werkzeug":
         logging.getLogger("werkzeug").setLevel(logging.ERROR)
         app.run(host="0.0.0.0", port=API_PORT, debug=False, use_reloader=False, threaded=True)
