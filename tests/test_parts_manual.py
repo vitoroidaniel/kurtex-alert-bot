@@ -732,6 +732,60 @@ class PartsManualTests(unittest.TestCase):
             self.assertEqual(draft["photos"][0]["image_url"], "https://cdn.bigrigworld.com/kit11333-main.jpg")
             self.assertEqual(draft["estimated_price"], "$89.50")
 
+    def test_edit_and_refresh_keep_catalog_position_stable(self):
+        self._login("101", "super_admin", "Manager Dan")
+        p1 = self.client.post("/api/parts-manual", json={"part_number": "FIRST-100", "name": "First Part", "category": "air"}).get_json()["item"]
+        p2 = self.client.post("/api/parts-manual", json={"part_number": "SECOND-200", "name": "Second Part", "category": "air"}).get_json()["item"]
+        p3 = self.client.post("/api/parts-manual", json={"part_number": "THIRD-300", "name": "Third Part", "category": "air"}).get_json()["item"]
+
+        before = [x["id"] for x in self.client.get("/api/parts-manual").get_json()["items"]]
+        self.assertEqual(before, [p3["id"], p2["id"], p1["id"]])
+
+        # Edit the oldest part -> position in catalog MUST remain identical
+        self.client.put(f"/api/parts-manual/{p1['id']}", json={"location": "Rear axle"})
+        after_edit = [x["id"] for x in self.client.get("/api/parts-manual").get_json()["items"]]
+        self.assertEqual(after_edit, before)
+
+        # AI Refresh on the oldest part -> position MUST still remain identical
+        with patch("backend.ai.parts_ai_lookup.search_part_web", return_value=([], "serper")), \
+             patch("backend.ai.parts_ai_lookup.search_part_shopping", return_value=([], "serper_shopping")), \
+             patch("backend.ai.parts_ai_lookup.search_part_images", return_value=([], "serper")), \
+             patch.object(api_server, "CLOUDFLARE_ACCOUNT_ID", ""), \
+             patch.object(api_server, "CLOUDFLARE_API_TOKEN", ""):
+            self.client.post(f"/api/parts-manual/{p1['id']}/refresh-ai")
+        after_refresh = [x["id"] for x in self.client.get("/api/parts-manual").get_json()["items"]]
+        self.assertEqual(after_refresh, before)
+
+    def test_commercial_truck_shop_outside_hardcoded_list_provides_verified_price(self):
+        fake_web = [
+            {
+                "title": "Paccar 2180879PE Coolant Thermostat - Truck Supply Parts",
+                "url": "https://www.trucksupplyparts.com/products/2180879pe",
+                "snippet": "OEM Paccar 2180879PE Engine Coolant Thermostat 85C — $74.25 in stock.",
+                "source": "trucksupplyparts.com",
+            },
+            {
+                "title": "2180879PE - eBay",
+                "url": "https://www.ebay.com/itm/555444",
+                "snippet": "$139.99 on eBay",
+                "source": "ebay.com",
+                "price": 139.99,
+            },
+        ]
+        self._login("101", "super_admin", "Manager Dan")
+        with patch("backend.ai.parts_ai_lookup.search_part_web", return_value=(fake_web, "serper")), \
+             patch("backend.ai.parts_ai_lookup.search_part_shopping", return_value=([], "serper_shopping")), \
+             patch("backend.ai.parts_ai_lookup.search_part_images", return_value=([], "serper")), \
+             patch("backend.ai.parts_ai_lookup.parse_reference_url", return_value=None), \
+             patch.object(api_server, "CLOUDFLARE_ACCOUNT_ID", ""), \
+             patch.object(api_server, "CLOUDFLARE_API_TOKEN", ""):
+            res = self.client.post("/api/parts-manual/ai-enrich", json={"part_number": "2180879PE"})
+            self.assertEqual(res.status_code, 200)
+            draft = res.get_json()["draft"]
+            self.assertEqual(draft["estimated_price"], "$74.25")
+            self.assertEqual(len(draft["price_quotes"]), 1)
+            self.assertEqual(draft["price_quotes"][0]["source"], "trucksupplyparts.com")
+
 
 if __name__ == "__main__":
     unittest.main()

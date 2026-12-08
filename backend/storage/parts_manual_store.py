@@ -410,12 +410,12 @@ def list_parts(q: str = "", category: str = "all") -> list[dict]:
     with read_conn() as db:
         if cat and cat != "all" and cat in CATEGORIES:
             rows = db.execute(
-                "SELECT * FROM parts_manual_items WHERE category=? ORDER BY updated_at DESC, name ASC",
+                "SELECT * FROM parts_manual_items WHERE category=? ORDER BY created_at DESC, rowid DESC, name ASC",
                 (cat,),
             ).fetchall()
         else:
             rows = db.execute(
-                "SELECT * FROM parts_manual_items ORDER BY updated_at DESC, name ASC"
+                "SELECT * FROM parts_manual_items ORDER BY created_at DESC, rowid DESC, name ASC"
             ).fetchall()
     items = [_row_to_dict(r) for r in rows]
     query = (q or "").strip()
@@ -426,7 +426,7 @@ def list_parts(q: str = "", category: str = "all") -> list[dict]:
         sc = _score_part(item, query)
         if sc > 0:
             scored.append((sc, item))
-    scored.sort(key=lambda pair: (-pair[0], pair[1].get("updated_at") or ""), reverse=False)
+    scored.sort(key=lambda pair: (-pair[0], pair[1].get("created_at") or ""), reverse=False)
     return [item for _, item in scored]
 
 

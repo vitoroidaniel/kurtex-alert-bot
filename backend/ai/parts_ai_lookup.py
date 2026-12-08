@@ -162,11 +162,47 @@ def _is_marketplace_source(source: str) -> bool:
     return any(m in low for m in MARKETPLACE_SOURCE_NAMES)
 
 
+NON_SHOP_HOST_TERMS = (
+    "forum", "reddit.", "youtube.", "youtu.be", "wikipedia.", "scribd.",
+    "manualslib.", "issuu.", "slideshare.", "quora.", "pinterest.",
+    "facebook.", "instagram.", "tiktok.", "linkedin.", "twitter.", "x.com",
+    "blogspot.", "wordpress.", "medium.", "justanswer.",
+)
+
+COMMERCIAL_SHOP_HOST_HINTS = (
+    "part", "truck", "diesel", "fleet", "tractor", "trailer", "peterbilt",
+    "kenworth", "freightliner", "volvo", "mack", "meritor", "bendix",
+    "cummins", "paccar", "chrome", "rig", "supply", "shop", "store",
+    "auto", "motor", "brake", "suspension", "hydraul", "equip", "heavy",
+    "trp", "oem", "industrial", "commercial",
+)
+
+
+def _is_non_shop_url(url: str) -> bool:
+    if not url:
+        return True
+    parsed = urlparse(str(url))
+    host = (parsed.hostname or "").lower()
+    path = (parsed.path or "").lower()
+    if path.endswith(".pdf"):
+        return True
+    return any(bad in host for bad in NON_SHOP_HOST_TERMS)
+
+
 def _is_distributor_url(url: str) -> bool:
-    if not url or _is_marketplace_url(url):
+    if not url or _is_marketplace_url(url) or _is_non_shop_url(url):
         return False
     host = (urlparse(str(url or "")).hostname or "").lower()
     return any(d in host for d in DISTRIBUTOR_PRICE_DOMAINS)
+
+
+def _is_commercial_shop_url(url: str) -> bool:
+    if not url or _is_marketplace_url(url) or _is_non_shop_url(url):
+        return False
+    if _is_distributor_url(url):
+        return True
+    host = (urlparse(str(url or "")).hostname or "").lower()
+    return any(h in host for h in COMMERCIAL_SHOP_HOST_HINTS)
 
 
 def _is_category_or_search_url(url: str) -> bool:
@@ -465,12 +501,7 @@ def search_part_web(
     if pn:
         queries.append(f'"{pn}" {mfg} {nm} specs cross reference truck part'.strip())
         queries.append(f'{pn} {mfg} {nm} heavy duty replacement compatibility troubleshooting'.strip())
-        queries.append(
-            f'"{pn}" price (site:finditparts.com OR site:fleetpride.com OR site:peterbiltparts.com '
-            f'OR site:bigrigworld.com OR site:ohiopeterbilt.com OR site:rushtruckcenters.com '
-            f'OR site:kenworthparts.com OR site:jittruckparts.com OR site:partshawk.com '
-            f'OR site:truckpro.com OR site:class8truckparts.com OR site:heavydutypros.com)'
-        )
+        queries.append(f'"{pn}" price -site:ebay.com -site:amazon.com -site:walmart.com')
     else:
         queries.append(f'{mfg} {nm} {hint} heavy duty truck part specs OEM'.strip())
         queries.append(f'{mfg} {nm} semi truck failure symptoms diagnostic checks'.strip())
@@ -537,8 +568,7 @@ def search_part_shopping(
     queries: list[str] = []
     if pn:
         queries.append(f'"{pn}"')
-        if mfg:
-            queries.append(f'"{pn}" {mfg}')
+        queries.append(f"{pn} {mfg}".strip())
     else:
         queries.append(f"{mfg} {nm} truck part".strip())
 
@@ -830,8 +860,11 @@ class _PartPageParser(HTMLParser):
         self.json_ld_raw: list[str] = []
         self.images: list[tuple[str, str]] = []
         self.text_chunks: list[str] = []
+        self.micro_prices: list[str] = []
         self._in_title = False
         self._in_ld = False
+        self._in_price_tag = ""
+        self._price_buf: list[str] = []
         self._ld_buf: list[str] = []
         self._skip_depth = 0
         self._text_len = 0
@@ -857,7 +890,18 @@ class _PartPageParser(HTMLParser):
                 "product:price:currency", "og:price:currency", "price", "pricecurrency",
             ) and content:
                 self.meta.setdefault(key, content[:600])
-        elif t == "img" and self._skip_depth == 0 and len(self.images) < 20:
+        elif self._skip_depth == 0:
+            # Capture structured e-commerce microdata / data-price attributes on product elements
+            if amap.get("itemprop", "").lower() == "price":
+                if amap.get("content"):
+                    self.micro_prices.append(amap["content"][:40])
+                elif not self._in_price_tag:
+                    self._in_price_tag = t
+                    self._price_buf = []
+            for p_attr in ("data-price-amount", "data-product-price", "data-price"):
+                if amap.get(p_attr) and len(self.micro_prices) < 4:
+                    self.micro_prices.append(amap[p_attr][:40])
+        if t == "img" and self._skip_depth == 0 and len(self.images) < 20:
             raw_src = amap.get("data-zoom-image") or amap.get("data-large-src") or amap.get("data-src") or amap.get("src") or ""
             if raw_src and not raw_src.startswith("data:"):
                 abs_url = urljoin(self.base_url, raw_src)
@@ -876,6 +920,12 @@ class _PartPageParser(HTMLParser):
                 self.json_ld_raw.append(blob)
             self._ld_buf = []
             return
+        if self._in_price_tag and t == self._in_price_tag:
+            raw_p = "".join(self._price_buf).strip()
+            if raw_p and len(self.micro_prices) < 4:
+                self.micro_prices.append(raw_p[:40])
+            self._in_price_tag = ""
+            self._price_buf = []
         if t in ("script", "style", "nav", "footer", "svg", "noscript", "iframe") and self._skip_depth > 0:
             self._skip_depth -= 1
         elif t == "title":
@@ -888,6 +938,8 @@ class _PartPageParser(HTMLParser):
         if self._in_title:
             self.title += data
             return
+        if self._in_price_tag:
+            self._price_buf.append(data)
         if self._skip_depth == 0 and self._text_len < 3400:
             clean = re.sub(r"\s+", " ", data).strip()
             if clean:
@@ -1105,6 +1157,11 @@ def parse_reference_url(url: str, timeout: float = 5.0) -> dict | None:
             pv = _parse_usd_price(parser.meta.get(mk))
             if pv is not None and pv not in prices:
                 prices.append(pv)
+        if not prices:
+            for mp in parser.micro_prices:
+                pv = _parse_usd_price(mp)
+                if pv is not None and pv not in prices:
+                    prices.append(pv)
     est_price = _summarize_prices(prices)
     if est_price:
         attrs.setdefault("Price", est_price)
@@ -1339,14 +1396,14 @@ def enrich_part_with_ai(
             continue
         _record_quote(shop_quotes_by_key, u, item.get("price_num"), item.get("shop") or src, "distributor")
 
-    # 3. Verified commercial distributor organic search results (exact PN match, non-category, non-accessory)
+    # 3. Verified commercial shop organic search results (exact PN match, non-category, non-accessory, non-marketplace)
     dist_urls_to_probe: list[str] = []
     seen_probe_hosts: set[str] = set()
     for r in web_results:
         u = r.get("url") or ""
         title = r.get("title") or ""
         snippet = r.get("snippet") or ""
-        if not u or _is_marketplace_url(u) or not _is_distributor_url(u) or _is_category_or_search_url(u):
+        if not u or _is_marketplace_url(u) or _is_non_shop_url(u) or not _is_commercial_shop_url(u) or _is_category_or_search_url(u):
             continue
         if _is_mismatched_accessory(part_ctx, title):
             continue
@@ -1431,8 +1488,29 @@ def enrich_part_with_ai(
                 for ph in (probed.get("photos") or [])[:4]:
                     if ph.get("image_url") and _is_usable_image_url(ph["image_url"]):
                         probed_dist_photos.append(ph)
-                if probed.get("prices") and _is_distributor_url(p_url) and not _is_marketplace_url(p_url):
+                if probed.get("prices") and not _is_marketplace_url(p_url) and not _is_non_shop_url(p_url):
                     _record_quote(dist_quotes_by_key, p_url, probed["prices"][0], probed.get("source") or "", "distributor")
+
+    # 5. OEM cross-reference pricing fallback: if primary PN returned 0 shop prices, query top verified OEM number on Google Shopping
+    if not user_quotes_by_key and not shop_quotes_by_key and not dist_quotes_by_key:
+        for oem_code in (draft.get("oem_numbers") or [])[:2]:
+            oem_clean = str(oem_code or "").strip()
+            if len(normalize_part_number(oem_clean)) < 5 or normalize_part_number(oem_clean) == normalize_part_number(target_pn):
+                continue
+            oem_shop, _ = search_part_shopping(oem_clean, draft.get("name") or nm, draft.get("manufacturer") or mfg, 8)
+            for item in oem_shop:
+                u = item.get("url") or ""
+                src = item.get("source") or item.get("shop") or ""
+                title = item.get("title") or ""
+                if _is_marketplace_url(u) or _is_marketplace_source(src):
+                    continue
+                if not _text_matches_part_number(oem_clean, f"{title} {u}"):
+                    continue
+                if _is_mismatched_accessory(part_ctx, title):
+                    continue
+                _record_quote(shop_quotes_by_key, u, item.get("price_num"), item.get("shop") or src, "distributor")
+            if shop_quotes_by_key:
+                break
 
     # Merge quotes by priority: user link > Google Shopping commercial listings > verified distributor organic/JSON-LD
     merged_quotes: dict[str, dict] = {}
