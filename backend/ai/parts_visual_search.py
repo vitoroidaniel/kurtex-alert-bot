@@ -74,14 +74,17 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
 
 
 def _download(url, cap, kinds, supplier_only=False):
+    deadline = time.monotonic() + 12
     for _ in range(4):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Visual fetch deadline")
         p = urlsplit(url)
         if p.scheme != "https" or not p.hostname or p.username or p.password or p.port not in (None, 443):
             raise ValueError("Expected public HTTPS URL")
         if supplier_only and not supplier_host(url):
             raise ValueError("Supplier redirect outside approved domains")
         ip = _public_address(p.hostname, 443)
-        conn = _PinnedHTTPS(p.hostname, ip, 5)
+        conn = _PinnedHTTPS(p.hostname, ip, min(5, max(.1, deadline-time.monotonic())))
         try:
             path = p.path or "/"
             if p.query:
@@ -101,10 +104,17 @@ def _download(url, cap, kinds, supplier_only=False):
                 raise ValueError("Unexpected content type")
             if int(response.getheader("Content-Length") or 0) > cap:
                 raise ValueError("Response exceeds limit")
-            raw = response.read(cap + 1)
-            if len(raw) > cap:
+            chunks = bytearray()
+            while len(chunks) <= cap:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Visual fetch deadline")
+                chunk = response.read1(min(65536, cap+1-len(chunks)))
+                if not chunk:
+                    break
+                chunks.extend(chunk)
+            if len(chunks)>cap:
                 raise ValueError("Response exceeds limit")
-            return raw, url
+            return bytes(chunks), url
         finally:
             conn.close()
     raise ValueError("Too many redirects")
@@ -186,6 +196,18 @@ def _cache_put(key, verdict):
         log.warning("Visual verification cache unavailable")
 
 
+def spec_conflict(expected, actual):
+    # Only reject explicit mutually incompatible specifications. Never infer
+    # compatibility from image appearance or from missing metadata.
+    def numbers(text, pattern):
+        return {int(x) for x in re.findall(pattern, text or "", re.I)}
+    for pattern in (r"\b(\d{1,3})\s*[- ]?\s*splines?\b",r"\b(\d{1,3})\s*[- ]?\s*(?:volts?|v)\b",r"\b(\d{1,3})\s*[- ]?\s*(?:pins?|teeth)\b"):
+        a,b = numbers(expected,pattern), numbers(actual,pattern)
+        if a and b and a.isdisjoint(b):
+            return True
+    return False
+
+
 def structured_supplier_photos(url, part_number, name, manufacturer):
     from backend.ai import parts_ai_lookup as old
     if not supplier_host(url):
@@ -197,6 +219,17 @@ def structured_supplier_photos(url, part_number, name, manufacturer):
     title = product.get("name") or ""
     mpn = product.get("mpn") or ""
     brand = product.get("brand") or ""
+    images = product.get("images") or []
+    # An explicitly marked product OpenGraph image is allowed only on an exact
+    # supplier product URL. No generic DOM, banner or thumbnail scraping.
+    if not product.get("_product_seen") and not title:
+        if parser.meta.get("og:type","").lower() != "product":
+            return []
+        title = parser.meta.get("og:title","")
+        if not old._photo_code_match(part_number,urlsplit(final).path):
+            return []
+        image = parser.meta.get("og:image","")
+        images = [urljoin(final,image)] if image else []
     norm = old.normalize_part_number
     # Explicit manufacturer part numbers override a conflicting page title or SKU.
     if mpn and norm(mpn) != norm(part_number):
@@ -205,7 +238,7 @@ def structured_supplier_photos(url, part_number, name, manufacturer):
         return []
     if manufacturer and brand and norm(manufacturer) != norm(brand):
         return []
-    if not title:
+    if not title or spec_conflict(name,title):
         return []
     if not mpn and manufacturer and not old._extract_tokens(manufacturer) <= old._extract_tokens(title):
         return []
@@ -213,7 +246,7 @@ def structured_supplier_photos(url, part_number, name, manufacturer):
     return [
         {"image_url": image, "thumbnail_url": image, "source_url": final,
          "title": title, "source": urlsplit(final).hostname, "_structured": True}
-        for image in (product.get("images") or [])[:4]
+        for image in images[:4]
         if old.photo_matches_product({"image_url": image, "source_url": final, "title": title}, part_number, name, manufacturer)
     ]
 
@@ -254,7 +287,7 @@ def verify_candidates(part_number, name, manufacturer, candidates, *, loader=pre
             continue
         # Search image title or manufacturer structured Product must identify the part.
         # A filename alone could be a coincidentally matching merchant asset ID.
-        if not old._photo_code_match(part_number, p.get("title", "")):
+        if not old._photo_code_match(part_number, p.get("title", "")) or spec_conflict(name,p.get("title","")):
             continue
         if not p.get("_structured"):
             # Image-search results are lower-quality evidence: require a real
@@ -271,6 +304,11 @@ def verify_candidates(part_number, name, manufacturer, candidates, *, loader=pre
         seen.add(url)
         queue.append(p)
     queue.sort(key=lambda p: (not bool(p.get("_structured")), not supplier_host(p.get("source_url", ""))))
+    # Round-robin sources so one supplier gallery cannot exhaust the whole budget.
+    grouped = {}
+    for p in queue:
+        grouped.setdefault(p.get("source_url",""), []).append(p)
+    queue = [group[i] for i in range(max((len(g) for g in grouped.values()),default=0)) for group in grouped.values() if i<len(group)]
     def check(p):
         try:
             jpeg, digest, w, h = loader(p["image_url"])
@@ -351,20 +389,24 @@ def search(part_number, name, manufacturer, candidates, web_results=(), source_u
     try:
         # Search structured supplier products first. Only spend image-search
         # calls on gaps; never accept an unverified image to fill the gallery.
-        supplier = discover_supplier_photos(part_number,name,manufacturer,web_results,source_urls)
-        accepted = verify_candidates(part_number,name,manufacturer,supplier + list(candidates),snapshotter=registry.snapshot)
+        # Search results are discovery only; product-page metadata must bind
+        # the actual image to the identifier before any visual inference.
+        page_urls = list(source_urls or []) + [p.get("source_url","") for p in candidates]
+        supplier = discover_supplier_photos(part_number,name,manufacturer,web_results,page_urls)
+        accepted = verify_candidates(part_number,name,manufacturer,supplier,snapshotter=registry.snapshot)
         if not accepted and os.getenv("SERPER_API_KEY","").strip():
             extra,_ = old.search_part_images(part_number,name,manufacturer,limit=8)
-            attempted = {p.get("image_url") for p in supplier + list(candidates)}
-            fresh = [p for p in extra if p.get("image_url") not in attempted]
-            if fresh:
-                accepted = verify_candidates(part_number,name,manufacturer,fresh,snapshotter=registry.snapshot)
+            urls = [p.get("source_url","") for p in extra if p.get("source_url","") not in page_urls]
+            if urls:
+                extra_pages = discover_supplier_photos(part_number,name,manufacturer,(),urls)
+                attempted = {p.get("image_url") for p in supplier}
+                accepted = verify_candidates(part_number,name,manufacturer,[p for p in extra_pages if p.get("image_url") not in attempted],snapshotter=registry.snapshot)
+        if not accepted and cached:
+            accepted = [p for p in cached if p.get("asset_id")]
         if accepted:
             registry.save_gallery(part_number,name,manufacturer,accepted)
-        # On transient failure retain still-valid immutable snapshots, but never
-        # revive unverified legacy URLs or previously verified mutable URLs.
-        elif cached:
-            accepted = [p for p in cached if p.get("asset_id")]
+        elif force:
+            registry.invalidate_gallery(part_number,name,manufacturer)
         log.info("Parts visual v2: elapsed_ms=%d accepted=%d",int((time.monotonic()-started)*1000),len(accepted))
         return accepted
     finally:

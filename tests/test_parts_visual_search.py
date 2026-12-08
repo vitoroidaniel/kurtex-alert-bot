@@ -77,3 +77,27 @@ class VisualV2Tests(unittest.TestCase):
             self.assertEqual(payload["task"],"query")
             self.assertEqual(payload["image"],"data:image/jpeg;base64,dGVzdA==")
             self.assertFalse(payload["stream"])
+
+
+    def test_conflicting_spline_and_voltage(self):
+        self.assertTrue(v.spec_conflict("28 spline adjuster","10 spline adjuster"))
+        self.assertTrue(v.spec_conflict("24V motor","12 volt motor"))
+        self.assertFalse(v.spec_conflict("28 spline adjuster","automatic slack adjuster"))
+
+    def test_raw_search_image_is_not_passed_to_vision(self):
+        from backend.storage import parts_visual_store as registry
+        candidate=photo("Haldex 40010140 Slack Adjuster","wrong.jpg")
+        with patch.object(registry,"get_gallery",return_value=None), patch.object(v,"discover_supplier_photos",return_value=[]), patch.dict("os.environ",{"SERPER_API_KEY":""}), patch.object(v,"verify_candidates",return_value=[]) as verify:
+            self.assertEqual(v.search("40010140","Slack Adjuster","Haldex",[candidate]),[])
+            self.assertEqual(verify.call_args.args[3],[])
+
+    def test_forced_empty_refresh_invalidates_mutable_gallery(self):
+        from backend.storage import parts_visual_store as registry
+        with patch.object(registry,"get_gallery",return_value=[photo("Haldex 40010140 Slack Adjuster","old.jpg")]), patch.object(v,"discover_supplier_photos",return_value=[]), patch.dict("os.environ",{"SERPER_API_KEY":""}), patch.object(v,"verify_candidates",return_value=[]), patch.object(registry,"invalidate_gallery") as invalidate:
+            self.assertEqual(v.search("40010140","Slack Adjuster","Haldex",[],force=True),[])
+            invalidate.assert_called_once()
+
+    def test_gallery_cache_bypasses_search(self):
+        from backend.storage import parts_visual_store as registry
+        with patch.object(registry,"get_gallery",return_value=[{"image_url":"https://example.com/a.jpg"}]), patch.object(v,"discover_supplier_photos",side_effect=AssertionError("No lookup on cache hit")):
+            self.assertEqual(len(v.search("40010140","Slack Adjuster","Haldex",[])),1)

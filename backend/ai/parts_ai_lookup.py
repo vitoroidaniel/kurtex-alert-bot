@@ -950,7 +950,7 @@ class _PartPageParser(HTMLParser):
             key = (amap.get("property") or amap.get("name") or amap.get("itemprop") or "").lower()
             content = amap.get("content", "")
             if key in (
-                "description", "og:title", "og:description", "og:image", "og:site_name",
+                "description", "og:title", "og:description", "og:image", "og:site_name", "og:type",
                 "twitter:image", "twitter:title", "product:price:amount", "og:price:amount",
                 "product:price:currency", "og:price:currency", "price", "pricecurrency",
             ) and content:

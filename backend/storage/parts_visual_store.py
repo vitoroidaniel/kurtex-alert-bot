@@ -14,7 +14,7 @@ from backend.storage import attachment_bucket
 
 log = logging.getLogger(__name__)
 REGISTRY_VERSION = "visual-v2.2"
-REMOTE_TTL = 12 * 3600
+REMOTE_TTL = 7 * 86400
 SNAPSHOT_TTL = 30 * 86400
 MAX_SNAPSHOT = 1024 * 1024
 PREFIX = "parts-visual/v2"
@@ -99,21 +99,58 @@ def save_gallery(pn, name, manufacturer, photos):
         log.warning("Visual gallery registry unavailable")
 
 
+def invalidate_gallery(pn,name,manufacturer):
+    try:
+        with write_tx() as db:
+            _schema(db)
+            db.execute("DELETE FROM parts_visual_gallery WHERE identity=?",(identity_key(pn,name,manufacturer),))
+    except Exception:
+        log.warning("Could not invalidate visual gallery")
+
+
+def _present_photos(item, photos):
+    result = []
+    for p in photos:
+        if not isinstance(p,dict) or not p.get("image_url"):
+            continue
+        entry = {k:p[k] for k in ("image_url","thumbnail_url","source_url","title","source") if k in p}
+        asset = p.get("asset_id")
+        if isinstance(asset,str) and re.fullmatch(r"[a-f0-9]{64}",asset):
+            if attachment_bucket.enabled() and _copy_allowed(p.get("source_url","")):
+                entry["display_url"] = "/api/parts-manual/visual-assets/" + asset
+            else:
+                # No longer licensed/configured: do not serve the saved copy.
+                continue
+        result.append(entry)
+    return {**item,"photos":result}
+
+
+def present_many(items):
+    from backend.ai.parts_visual_search import enabled
+    if not enabled() or not items:
+        return items
+    keys = [identity_key(i.get("part_number",""),i.get("name",""),i.get("manufacturer","")) for i in items]
+    galleries = {}
+    try:
+        with read_conn() as db:
+            for start in range(0,len(keys),400):
+                batch = keys[start:start+400]
+                for row in db.execute("SELECT identity,photos_json FROM parts_visual_gallery WHERE expires_at>? AND identity IN ("+",".join("?" for _ in batch)+")",(int(time.time()),*batch)):
+                    photos=json.loads(row["photos_json"])
+                    if isinstance(photos,list):
+                        galleries[row["identity"]]=photos
+    except Exception:
+        log.debug("Visual gallery table unavailable")
+    return [_present_photos(i,galleries.get(k,[])) for i,k in zip(items,keys)]
+
+
 def present(item):
     """Use server-recorded accepted photos, never client assertions or old search results."""
     from backend.ai.parts_visual_search import enabled
     if not item or not enabled():
         return item
     photos = get_gallery(item.get("part_number",""),item.get("name",""),item.get("manufacturer","")) or []
-    result = []
-    for p in photos:
-        # Remote URLs remain original provenance; snapshots have stable local delivery.
-        entry = {k:p[k] for k in ("image_url","thumbnail_url","source_url","title","source") if k in p}
-        asset = p.get("asset_id")
-        if isinstance(asset,str) and re.fullmatch(r"[a-f0-9]{64}",asset):
-            entry["display_url"] = "/api/parts-manual/visual-assets/" + asset
-        result.append(entry)
-    return {**item,"photos":result}
+    return _present_photos(item,photos)
 
 
 def read_asset(digest):

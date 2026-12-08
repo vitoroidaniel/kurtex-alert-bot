@@ -3465,14 +3465,14 @@ def api_parts_manual():
     if not user:
         return jsonify({"ok": False, "error": "unauthorized"}), 401
     from backend.storage import parts_manual_store as pm_store
-    from backend.storage.parts_visual_store import present
+    from backend.storage.parts_visual_store import present, present_many
     if request.method == "GET":
         q = (request.args.get("q") or "").strip()
         category = (request.args.get("category") or "all").strip().lower()
         items = pm_store.list_parts(q=q, category=category)
         return jsonify({
             "ok": True,
-            "items": [present(item) for item in items],
+            "items": present_many(items),
             "total": len(items),
             "can_manage": _is_parts_manager(user),
             "active_import": pm_store.get_import_lock(),
