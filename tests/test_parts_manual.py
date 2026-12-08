@@ -623,6 +623,60 @@ class PartsManualTests(unittest.TestCase):
             self.assertEqual([q["shop"] for q in draft["price_quotes"]], ["Peterbilt Parts", "FleetPride"])
             self.assertEqual([q["price"] for q in draft["price_quotes"]], ["$57.86", "$81.47"])
 
+    def test_kit11333_image_search_rejects_trailers_banners_and_keeps_product_photos(self):
+        from backend.ai import parts_ai_lookup as pal
+        pal._IMAGE_CACHE.clear()
+        fake_images_resp = {
+            "images": [
+                {
+                    "title": "53ft Dry Van Semi Trailer For Sale",
+                    "imageUrl": "https://cdn.trailerlot.example/semi-trailer.jpg",
+                    "thumbnailUrl": "https://cdn.trailerlot.example/semi-trailer-t.jpg",
+                    "link": "https://www.trailerlot.example/dry-van-trailer",
+                    "source": "TrailerLot",
+                    "imageWidth": 800,
+                    "imageHeight": 600,
+                },
+                {
+                    "title": "Store Banner Header",
+                    "imageUrl": "https://cdn.finditparts.com/wide-banner.jpg",
+                    "link": "https://www.finditparts.com/products/kit11333",
+                    "source": "FinditParts",
+                    "imageWidth": 1200,
+                    "imageHeight": 240,
+                },
+                {
+                    "title": "Meritor KIT11333 Genuine Suspension Height Control Valve Kit",
+                    "imageUrl": "https://cdn.finditparts.com/products/meritor-kit11333.jpg",
+                    "thumbnailUrl": "https://cdn.finditparts.com/products/meritor-kit11333-t.jpg",
+                    "link": "https://www.finditparts.com/products/meritor-kit11333",
+                    "source": "FinditParts",
+                    "imageWidth": 640,
+                    "imageHeight": 640,
+                },
+                {
+                    "title": "No Image Placeholder",
+                    "imageUrl": "https://cdn.fleetpride.com/assets/no-image-placeholder.png",
+                    "link": "https://www.fleetpride.com/parts/kit11333",
+                    "source": "FleetPride",
+                    "imageWidth": 400,
+                    "imageHeight": 400,
+                },
+            ]
+        }
+        with patch.dict("os.environ", {"SERPER_API_KEY": "test-key"}), \
+             patch("backend.ai.parts_ai_lookup._serper_post", return_value=fake_images_resp):
+            photos, provider = pal.search_part_images(
+                part_number="KIT11333",
+                name="Meritor Genuine Suspension Height Control Valve Kit",
+                manufacturer="Meritor",
+                category="trailer",
+                limit=8,
+            )
+            self.assertEqual(provider, "serper")
+            self.assertEqual(len(photos), 1)
+            self.assertEqual(photos[0]["image_url"], "https://cdn.finditparts.com/products/meritor-kit11333.jpg")
+
 
 if __name__ == "__main__":
     unittest.main()

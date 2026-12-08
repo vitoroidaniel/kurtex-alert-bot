@@ -281,8 +281,20 @@ def _is_usable_image_url(url: str) -> bool:
     return True
 
 
+BAD_VEHICLE_IMAGE_TERMS = (
+    "for sale", "dry van", "flatbed trailer", "reefer trailer", "box truck",
+    "semi truck", "semi trailer", "dealership", "trucking company", "highway",
+    "fleet photo", "stock photo", "wallpaper", "youtube", "blog post",
+    "owner operator", "freight broker", "logistics", "dot inspection",
+)
+
+
 def _extract_tokens(text: str) -> set[str]:
-    stop = {"and", "the", "for", "with", "heavy", "duty", "truck", "semi", "part", "oem", "replacement", "new"}
+    stop = {
+        "and", "the", "for", "with", "heavy", "duty", "truck", "semi", "trailer",
+        "tractor", "reefer", "fleet", "commercial", "vehicle", "part", "parts",
+        "oem", "genuine", "replacement", "new", "unit", "kit",
+    }
     return {w for w in re.findall(r"[a-z0-9]{2,}", (text or "").lower()) if w not in stop}
 
 
@@ -293,7 +305,7 @@ def search_part_images(
     category: str = "",
     limit: int = 8,
 ) -> tuple[list[dict], str]:
-    """Multi-query Serper Google Images lookup tuned for 98%+ heavy-duty truck part photo accuracy."""
+    """Multi-query Serper Google Images lookup tuned for high-precision heavy-duty part product photos."""
     api_key = os.getenv("SERPER_API_KEY", "").strip()
     if not api_key:
         return [], "serper_not_configured"
@@ -305,22 +317,21 @@ def search_part_images(
     if not pn and not nm:
         return [], "missing_query"
 
-    cache_key = f"pm-img|{pn}|{nm}|{mfg}|{cat}|{limit}".lower()
+    cache_key = f"pm-img-v2|{pn}|{nm}|{mfg}|{cat}|{limit}".lower()
     cached = _IMAGE_CACHE.get(cache_key)
     if cached and time.time() - cached[0] < 7 * 86400:
         return cached[1], "serper_cache"
 
-    ctx = CATEGORY_HINTS.get(cat, "heavy duty semi truck part")
+    ctx = CATEGORY_HINTS.get(cat, "heavy duty replacement part")
     queries: list[str] = []
-    if pn and mfg:
-        queries.append(f'"{pn}" {mfg} {nm} truck part'.strip())
-        queries.append(f'{pn} {mfg} {nm} replacement part'.strip())
-    elif pn:
-        queries.append(f'"{pn}" {nm} truck part'.strip())
-        queries.append(f'{pn} {nm} {ctx}'.strip())
+    if pn:
+        # Always quote the exact part number and avoid generic whole-vehicle words ("trailer", "semi truck")
+        if mfg or nm:
+            queries.append(f'"{pn}" {mfg} {nm}'.strip())
+        queries.append(f'"{pn}"')
     else:
-        queries.append(f'{mfg} {nm} {ctx}'.strip())
-        queries.append(f'{mfg} {nm} heavy duty truck part'.strip())
+        queries.append(f"{mfg} {nm} replacement part".strip())
+        queries.append(f"{mfg} {nm} {ctx}".strip())
 
     # Deduplicate queries while preserving order
     unique_queries = list(dict.fromkeys(q for q in queries if q))
@@ -332,7 +343,7 @@ def search_part_images(
         ))
 
     pn_norm = normalize_part_number(pn)
-    req_tokens = _extract_tokens(f"{nm} {mfg}")
+    comp_tokens = _extract_tokens(f"{nm} {mfg}")
     candidates: dict[str, dict] = {}
 
     for q_idx, data in enumerate(responses):
@@ -355,41 +366,48 @@ def search_part_images(
             height = int(item.get("imageHeight") or 0)
             if (width and width < 160) or (height and height < 130):
                 continue
+            # Reject wide website hero banners or tall sidebar strips (real part photos are near-square)
+            if width and height:
+                ratio = max(width, height) / max(1, min(width, height))
+                if ratio > 2.6:
+                    continue
 
             hay = f"{title} {source} {src_url} {img_url}".lower()
             if any(b in hay for b in BAD_WORDS):
                 continue
+            if any(w in title.lower() for w in ("logo", "banner", "icon", "placeholder")):
+                continue
 
-            hay_norm = normalize_part_number(f"{title} {src_url}")
             host = (urlparse(src_url).hostname or "").lower()
             trusted = any(dom in host or dom in source.lower() for dom in TRUSTED_DOMAINS)
-            auto_terms = any(w in hay for w in (
-                "truck", "diesel", "semi", "trailer", "tractor", "reefer", "freightliner",
-                "cummins", "bendix", "detroit", "paccar", "volvo", "mack", "hendrickson",
-                "meritor", "wabco", "thermoking", "carrier", "brake", "air", "engine",
-                "filter", "valve", "sensor", "pump", "bearing", "seal", "part", "oem",
-            ))
+            pn_matched = bool(pn_norm and len(pn_norm) >= 4 and _text_matches_part_number(pn, f"{title} {src_url} {img_url}"))
+            comp_hits = len(comp_tokens & _extract_tokens(f"{title} {src_url}")) if comp_tokens else 0
+
+            # Reject whole-vehicle / editorial stock photos unless the exact part number is matched
+            if not pn_matched and any(bv in hay for bv in BAD_VEHICLE_IMAGE_TERMS):
+                continue
+
+            if pn_norm and len(pn_norm) >= 4:
+                if not pn_matched:
+                    # Without an exact PN match, require BOTH a trusted parts distributor AND strong component-name overlap
+                    min_hits = 2 if len(comp_tokens) >= 2 else 1
+                    if not (trusted and comp_tokens and comp_hits >= min_hits):
+                        continue
+            else:
+                if comp_tokens and comp_hits == 0:
+                    continue
 
             score = max(0, 16 - rank) + (8 if q_idx == 0 else 0)
-            if pn_norm and len(pn_norm) >= 3:
-                if pn_norm in hay_norm:
-                    score += 45
-                elif len(pn_norm) >= 5 and pn_norm[-5:] in hay_norm:
-                    score += 22
-            if req_tokens:
-                hits = len(req_tokens & _extract_tokens(hay))
-                score += hits * 10
-                if not pn_norm and hits == 0 and not trusted:
-                    continue
+            if pn_matched:
+                score += 80
+            if comp_hits:
+                score += comp_hits * 12
             if trusted:
-                score += 22
-            if auto_terms:
-                score += 10
+                score += 24
+            if _is_distributor_url(src_url):
+                score += 14
             if width >= 360 and height >= 280:
                 score += 8
-            # Reject clearly off-topic results when we didn't match PN or trusted domains
-            if not (pn_norm and pn_norm in hay_norm) and not trusted and not auto_terms:
-                continue
 
             entry = {
                 "image_url": img_url,
@@ -539,6 +557,7 @@ def search_part_shopping(
             if key in seen_keys:
                 continue
             seen_keys.add(key)
+            img_u = str(item.get("imageUrl") or "").strip()
             out.append({
                 "shop": shop,
                 "price": _fmt_usd(price_num),
@@ -546,6 +565,7 @@ def search_part_shopping(
                 "url": link if link.startswith(("http://", "https://")) else "",
                 "source": (host or source)[:80],
                 "title": title[:180],
+                "image_url": img_u if _is_usable_image_url(img_u) else "",
                 "origin": "distributor",
                 "_is_dist": _is_distributor_url(link),
             })
@@ -1122,8 +1142,9 @@ def enrich_part_with_ai(
     with ThreadPoolExecutor(max_workers=max(3, 3 + len(user_urls))) as pool:
         url_futs = [pool.submit(parse_reference_url, u) for u in user_urls]
         web_fut = pool.submit(search_part_web, pn, nm or search_hint, mfg, f"{rel_ctx} {extra}".strip()) if (pn or nm or search_hint) else None
-        shop_fut = pool.submit(search_part_shopping, pn, nm or search_hint, mfg, 12) if (pn or nm) else None
-        img_fut = pool.submit(search_part_images, pn, nm or search_hint, mfg, cat, 8) if (pn or nm or search_hint) else None
+        shop_fut = pool.submit(search_part_shopping, pn, nm, mfg, 12) if (pn or nm) else None
+        # NEVER pass related_context (e.g. "Trailer" or "Unit 1204") as part name to image search!
+        img_fut = pool.submit(search_part_images, pn, nm, mfg, cat, 8) if (pn or nm) else None
 
         for uf in url_futs:
             res = uf.result()
@@ -1353,13 +1374,14 @@ def enrich_part_with_ai(
                 seen_probe_hosts.add(h_probe)
                 dist_urls_to_probe.append(u)
 
-    # 4. Probe up to 3 exact-PN commercial distributor product pages for JSON-LD Product.offers if < 3 shops so far
+    # 4. Probe up to 3 exact-PN commercial distributor product pages for JSON-LD Product.offers & product photos
+    probed_dist_photos: list[dict] = []
     have_primary = len(set(user_quotes_by_key.keys()) | set(shop_quotes_by_key.keys()) | set(dist_quotes_by_key.keys()))
     if have_primary < 3 and dist_urls_to_probe:
         probe_list = dist_urls_to_probe[: max(1, 3 - have_primary)]
         with ThreadPoolExecutor(max_workers=len(probe_list)) as pool:
             for probed in pool.map(lambda link: parse_reference_url(link, timeout=3.5), probe_list):
-                if not probed or not probed.get("prices"):
+                if not probed:
                     continue
                 p_url = probed.get("url") or ""
                 p_title = probed.get("title") or ""
@@ -1368,7 +1390,11 @@ def enrich_part_with_ai(
                     continue
                 if _is_mismatched_accessory(part_ctx, p_title):
                     continue
-                _record_quote(dist_quotes_by_key, p_url, probed["prices"][0], probed.get("source") or "", "distributor")
+                for ph in (probed.get("photos") or [])[:3]:
+                    if ph.get("image_url") and _is_usable_image_url(ph["image_url"]):
+                        probed_dist_photos.append(ph)
+                if probed.get("prices"):
+                    _record_quote(dist_quotes_by_key, p_url, probed["prices"][0], probed.get("source") or "", "distributor")
 
     # Merge quotes by priority: user link > Google Shopping commercial listings > verified distributor organic/JSON-LD
     merged_quotes: dict[str, dict] = {}
@@ -1398,21 +1424,63 @@ def enrich_part_with_ai(
                 merged_oems.append(code)
     draft["oem_numbers"] = merged_oems[:20]
 
-    # Stage 3: If we still have < 3 carousel photos, run a targeted image pass using AI-extracted official name + part number
-    if len(photos) < 3 and (draft.get("name") or draft.get("part_number")):
+    # Stage 3: Assemble highest-accuracy product photos (user links > probed distributor JSON-LD > Google Images > Google Shopping)
+    # Run targeted image pass using AI-extracted official name + manufacturer whenever we still need more verified photos
+    final_photos: list[dict] = []
+    seen_final: set[str] = set()
+
+    def _add_final_photo(ph: dict) -> None:
+        if not isinstance(ph, dict):
+            return
+        u = str(ph.get("image_url") or "").strip()
+        if not u or u in seen_final or not _is_usable_image_url(u) or len(final_photos) >= 8:
+            return
+        seen_final.add(u)
+        final_photos.append(ph)
+
+    for page in parsed_user_pages:
+        for ph in page.get("photos") or []:
+            _add_final_photo(ph)
+    for ph in probed_dist_photos:
+        _add_final_photo(ph)
+    for ph in photos:
+        _add_final_photo(ph)
+    for item in shopping_results:
+        u = str(item.get("image_url") or "").strip()
+        if u:
+            _add_final_photo({
+                "image_url": u,
+                "thumbnail_url": u,
+                "source_url": item.get("url") or u,
+                "title": item.get("title") or draft.get("name") or target_pn,
+                "source": item.get("shop") or item.get("source") or "",
+            })
+
+    if len(final_photos) < 4 and (draft.get("name") or target_pn):
         extra_photos, _ = search_part_images(
-            draft.get("part_number") or pn,
+            target_pn,
             draft.get("name") or nm,
             draft.get("manufacturer") or mfg,
             draft.get("category") or cat,
             limit=8,
         )
         for ep in extra_photos:
-            if ep["image_url"] not in seen_photo_urls:
-                photos.append(ep)
-                seen_photo_urls.add(ep["image_url"])
-                if len(photos) >= 8:
-                    break
+            _add_final_photo(ep)
+
+    # Last fallback for rare branded part numbers: search using official name + manufacturer (or top OEM cross-ref)
+    if len(final_photos) < 2 and draft.get("name"):
+        oem_fallback = (draft.get("oem_numbers") or [""])[0]
+        extra_oem, _ = search_part_images(
+            oem_fallback,
+            draft.get("name") or "",
+            draft.get("manufacturer") or "",
+            draft.get("category") or cat,
+            limit=6,
+        )
+        for ep in extra_oem:
+            _add_final_photo(ep)
+
+    photos = final_photos[:8]
 
     # Always preserve user-submitted links first in sources, followed by top web references
     sources: list[dict] = []

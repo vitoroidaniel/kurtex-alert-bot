@@ -3560,19 +3560,59 @@ def api_parts_manual_refresh_ai(part_id):
         if (not existing.get("category") or existing.get("category") == "other") and draft.get("category"):
             merged["category"] = draft["category"]
 
-        # Preserve existing valid photos in place (dropping placeholder/logo URLs); append new unique photos
-        from backend.ai.parts_ai_lookup import _is_usable_image_url
-        existing_photos = [
-            p for p in (existing.get("photos") or [])
-            if isinstance(p, dict) and p.get("image_url") and _is_usable_image_url(p["image_url"])
+        # Preserve good existing photos (matching PN/OEM, user link, or trusted distributor without vehicle stock terms);
+        # replace clearly off-topic existing photos (e.g. generic trailer photos) whenever refresh finds verified product photos.
+        from backend.ai.parts_ai_lookup import (
+            BAD_VEHICLE_IMAGE_TERMS,
+            _is_distributor_url,
+            _is_usable_image_url,
+            _text_matches_part_number,
+        )
+        check_codes = [c for c in ([merged.get("part_number") or ""] + list(existing.get("oem_numbers") or [])) if len(pm_store.normalize_part_number(c)) >= 4]
+        user_url_set = set(saved_user_urls)
+
+        def _photo_matches_part(ph: dict) -> bool:
+            hay = f"{ph.get('title','')} {ph.get('source_url','')} {ph.get('image_url','')}"
+            return bool(check_codes and any(_text_matches_part_number(c, hay) for c in check_codes))
+
+        verified_existing = []
+        weak_existing = []
+        for ph in (existing.get("photos") or []):
+            if not (isinstance(ph, dict) and ph.get("image_url") and _is_usable_image_url(ph["image_url"])):
+                continue
+            hay_low = f"{ph.get('title','')} {ph.get('source_url','')} {ph.get('image_url','')}".lower()
+            is_user = ph.get("source_url") in user_url_set
+            is_pn = _photo_matches_part(ph)
+            is_bad_vehicle = (not is_pn) and any(bv in hay_low for bv in BAD_VEHICLE_IMAGE_TERMS)
+            is_trusted = _is_distributor_url(ph.get("source_url") or "")
+            if is_user or is_pn or (is_trusted and not is_bad_vehicle):
+                verified_existing.append(ph)
+            else:
+                weak_existing.append(ph)
+
+        new_photos = [
+            ph for ph in (draft.get("photos") or [])
+            if isinstance(ph, dict) and ph.get("image_url") and _is_usable_image_url(ph["image_url"])
         ]
-        seen_imgs = {p["image_url"] for p in existing_photos}
-        for ph in (draft.get("photos") or []):
-            u = ph.get("image_url") if isinstance(ph, dict) else ""
-            if u and u not in seen_imgs and len(existing_photos) < 8:
-                seen_imgs.add(u)
-                existing_photos.append(ph)
-        merged["photos"] = existing_photos
+        new_verified = [ph for ph in new_photos if _photo_matches_part(ph)]
+
+        # Put PN-verified existing first, then PN-verified new, then trusted existing, then remaining new
+        merged_photos = []
+        seen_imgs: set[str] = set()
+        for bucket in (
+            [ph for ph in verified_existing if _photo_matches_part(ph) or ph.get("source_url") in user_url_set],
+            [ph for ph in verified_existing if not (_photo_matches_part(ph) or ph.get("source_url") in user_url_set)],
+            new_verified,
+            new_photos,
+        ):
+            for ph in bucket:
+                u = ph["image_url"]
+                if u not in seen_imgs and len(merged_photos) < 8:
+                    seen_imgs.add(u)
+                    merged_photos.append(ph)
+        if not merged_photos:
+            merged_photos = weak_existing[:8]
+        merged["photos"] = merged_photos
 
         # Update pricing only when refresh finds verified shop quotes; never wipe saved price to empty
         new_quotes = draft.get("price_quotes") or []
