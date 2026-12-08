@@ -101,3 +101,32 @@ class VisualV2Tests(unittest.TestCase):
         from backend.storage import parts_visual_store as registry
         with patch.object(registry,"get_gallery",return_value=[{"image_url":"https://example.com/a.jpg"}]), patch.object(v,"discover_supplier_photos",side_effect=AssertionError("No lookup on cache hit")):
             self.assertEqual(len(v.search("40010140","Slack Adjuster","Haldex",[])),1)
+
+
+    def test_snapshot_is_opt_in_and_checksum_checked(self):
+        import os
+        import tempfile
+        import io
+        import hashlib
+        from backend.storage import parts_visual_store as registry
+        from backend.storage import db
+        data=b"mock JPEG"
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ,{"DATA_DIR":temp,"PARTS_VISUAL_COPY_DOMAINS":"","KURTEX_S3_ENABLED":"1"}):
+            db.close_all_connections()
+            try:
+                with patch.object(registry.attachment_bucket,"_verified_put") as put:
+                    self.assertIsNone(registry.snapshot(data,"https://haldex.com/products/40010140"))
+                    put.assert_not_called()
+                    with patch.dict(os.environ,{"PARTS_VISUAL_COPY_DOMAINS":"haldex.com"}):
+                        self.assertIsNone(registry.snapshot(data,"https://haldex.com.evil.example/part"))
+                        key=registry.snapshot(data,"https://haldex.com/products/40010140")
+                        self.assertEqual(key,hashlib.sha256(data).hexdigest())
+                        self.assertEqual(registry.snapshot(data,"https://haldex.com/products/40010140"),key)
+                        put.assert_called_once()
+                        with patch.object(registry.attachment_bucket,"client") as client, patch.object(registry.attachment_bucket,"bucket",return_value="mock"):
+                            client.return_value.get_object.return_value={"Body":io.BytesIO(data)}
+                            self.assertEqual(registry.read_asset(key),data)
+                            client.return_value.get_object.return_value={"Body":io.BytesIO(b"wrong")}
+                            self.assertIsNone(registry.read_asset(key))
+            finally:
+                db.close_all_connections()

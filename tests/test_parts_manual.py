@@ -818,5 +818,40 @@ class PartsManualTests(unittest.TestCase):
         self.assertFalse(pal._photo_code_match("40010140", "X40010140"))
 
 
+    def test_v2_gallery_registry_hides_legacy_and_untrusted_client_photos(self):
+        from backend.storage import parts_visual_store as visual
+        self._login()
+        p={"part_number":"40010140","name":"Haldex Automatic Slack Adjuster","manufacturer":"Haldex",
+           "photos":[{"image_url":"https://cdn.example.com/wrong.jpg","title":"Haldex 40010140 Slack Adjuster","source_url":"https://finditparts.com/products/40010140"}]}
+        good={"image_url":"https://cdn.example.com/good.jpg","title":"Haldex 40010140 Slack Adjuster","source_url":"https://finditparts.com/products/40010140","source":"FinditParts"}
+        with patch.dict(os.environ,{"PARTS_VISUAL_V2":"1"}):
+            result=self.client.post("/api/parts-manual",json=p)
+            self.assertEqual(result.status_code,201)
+            item=result.get_json()["item"]
+            self.assertEqual(item["photos"],[])
+            self.assertTrue(pm_store.get_part(item["id"])["photos"])
+            visual.save_gallery(p["part_number"],p["name"],p["manufacturer"],[good])
+            listing=self.client.get("/api/parts-manual").get_json()["items"]
+            self.assertEqual(listing[0]["photos"][0]["image_url"],good["image_url"])
+            detail=self.client.get("/api/parts-manual/"+item["id"]).get_json()["item"]
+            self.assertEqual(detail["photos"][0]["image_url"],good["image_url"])
+            updated=self.client.put("/api/parts-manual/"+item["id"],json={"location":"Rear axle"}).get_json()["item"]
+            self.assertEqual(updated["photos"][0]["image_url"],good["image_url"])
+            visual.invalidate_gallery(p["part_number"],p["name"],p["manufacturer"])
+            self.assertEqual(self.client.get("/api/parts-manual/"+item["id"]).get_json()["item"]["photos"],[])
+
+    def test_v2_snapshot_api_requires_auth_and_serves_verified_bytes(self):
+        digest="a"*64
+        path="/api/parts-manual/visual-assets/"+digest
+        self.assertEqual(self.client.get(path).status_code,401)
+        self._login()
+        with patch("backend.storage.parts_visual_store.read_asset",return_value=b"jpeg") as read:
+            response=self.client.get(path)
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.data,b"jpeg")
+            self.assertEqual(response.mimetype,"image/jpeg")
+            self.assertIn("private",response.headers["Cache-Control"])
+            read.assert_called_once_with(digest)
+
 if __name__ == "__main__":
     unittest.main()

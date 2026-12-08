@@ -7,3 +7,5 @@ Pipeline: exact part identity -> structured supplier Product images -> restricte
 Snapshots are optional, private, content-addressed and served only to authenticated users. Set PARTS_VISUAL_COPY_DOMAINS to an explicit comma-separated list of supplier domains for which the operator has established copying rights, and enable existing KURTEX_S3_* configuration. Empty allowlist means no copying. Remote URLs remain mutable; only snapshots freeze the verified bytes. Bucket failures do not prevent verified remote results. No agent feedback or manual approval workflow.
 
 Automated regressions only; no live product accuracy benchmark. Verify deployment and environment configuration before activation. Roll back by setting PARTS_VISUAL_V2=0. The previous search remains available for unrelated generic image lookup endpoints.
+
+Existing catalog batch refresh: `python -m backend.ai.revalidate_part_visuals --limit 20 --offset 0` previews the bounded batch; add `--apply` to perform lookups. The command updates only the verified gallery registry, skips valid cached galleries and does not modify technical/price data. No automatic full-catalog paid search is triggered.

@@ -3523,6 +3523,7 @@ def api_parts_manual_item(part_id):
     if not user:
         return jsonify({"ok": False, "error": "unauthorized"}), 401
     from backend.storage import parts_manual_store as pm_store
+    from backend.storage.parts_visual_store import present
     existing = pm_store.get_part(part_id)
     if not existing:
         return jsonify({"ok": False, "error": "Part not found"}), 404
@@ -3547,6 +3548,7 @@ def api_parts_manual_refresh_ai(part_id):
     if not user:
         return jsonify({"ok": False, "error": "unauthorized"}), 401
     from backend.storage import parts_manual_store as pm_store
+    from backend.storage.parts_visual_store import present
     from backend.ai.parts_ai_lookup import enrich_part_with_ai
     existing = pm_store.get_part(part_id)
     if not existing:
