@@ -293,9 +293,15 @@ def _serper_post(endpoint: str, payload: dict, api_key: str, timeout: float = 6.
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            data=json.loads(resp.read().decode("utf-8"))
+            if not isinstance(data,dict):
+                logger.warning("Serper %s returned unexpected response type",endpoint)
+                return {}
+            if data.get("error") or data.get("message") or (data.get("statusCode") and data.get("statusCode") != 200):
+                logger.warning("Serper %s returned provider error status=%s",endpoint,data.get("statusCode","unknown"))
+            return data
     except Exception as exc:
-        logger.info("Serper %s lookup failed for %r: %s", endpoint, payload.get("q"), exc)
+        logger.warning("Serper %s lookup failed: %s status=%s", endpoint,type(exc).__name__,getattr(exc,"code","unknown"))
         return {}
 
 

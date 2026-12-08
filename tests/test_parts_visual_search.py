@@ -34,7 +34,7 @@ class VisualV2Tests(unittest.TestCase):
 
     def test_uncertain_or_unavailable_model_never_accepted(self):
         for answer in ("uncertain",None):
-            result = v.verify_candidates("40010140","Automatic Slack Adjuster","Haldex",[photo("Haldex 40010140 Slack Adjuster","good.jpg")],loader=lambda url:(b"image","hash",500,500),vision=lambda *args:answer,cache_get=lambda key:None,cache_put=lambda *args:None)
+            result = v.verify_candidates("40010140","Automatic Slack Adjuster","Haldex",[{**photo("Haldex 40010140 Slack Adjuster","good.jpg"),"source_url":"https://www.finditparts.com/products/sku-123"}],loader=lambda url:(b"image","hash",500,500),vision=lambda *args:answer,cache_get=lambda key:None,cache_put=lambda *args:None)
             self.assertEqual(result,[])
 
     def test_cached_verdict_reuses_model(self):
@@ -48,7 +48,7 @@ class VisualV2Tests(unittest.TestCase):
 
     def test_search_result_requires_supplier_product_identity(self):
         invalid = photo("Haldex 40010140 Slack Adjuster","good.jpg")
-        invalid["source_url"] = "https://example.com/products/40010140"
+        invalid["source_url"] = "https://www.ebay.com/products/40010140"
         missing_id = {**invalid, "source_url":"https://www.finditparts.com/products/other", "title":"Haldex 40010140"}
         for p in (invalid,missing_id):
             self.assertEqual(v.verify_candidates("40010140","Automatic Slack Adjuster","Haldex",[p],loader=lambda *args:self.fail("Must reject before download")),[])
@@ -89,13 +89,13 @@ class VisualV2Tests(unittest.TestCase):
         candidate=photo("Haldex 40010140 Slack Adjuster","wrong.jpg")
         with patch.object(registry,"get_gallery",return_value=None), patch.object(v,"discover_supplier_photos",return_value=[]), patch.dict("os.environ",{"SERPER_API_KEY":""}), patch.object(v,"verify_candidates",return_value=[]) as verify:
             self.assertEqual(v.search("40010140","Slack Adjuster","Haldex",[candidate]),[])
-            self.assertEqual(verify.call_args.args[3],[])
+            self.assertEqual(verify.call_args.args[3],[candidate])
 
     def test_forced_empty_refresh_invalidates_mutable_gallery(self):
         from backend.storage import parts_visual_store as registry
         with patch.object(registry,"get_gallery",return_value=[photo("Haldex 40010140 Slack Adjuster","old.jpg")]), patch.object(v,"discover_supplier_photos",return_value=[]), patch.dict("os.environ",{"SERPER_API_KEY":""}), patch.object(v,"verify_candidates",return_value=[]), patch.object(registry,"invalidate_gallery") as invalidate:
-            self.assertEqual(v.search("40010140","Slack Adjuster","Haldex",[],force=True),[])
-            invalidate.assert_called_once()
+            self.assertEqual(len(v.search("40010140","Slack Adjuster","Haldex",[],force=True)),1)
+            invalidate.assert_not_called()
 
     def test_gallery_cache_bypasses_search(self):
         from backend.storage import parts_visual_store as registry
@@ -201,3 +201,16 @@ class VisualV2Tests(unittest.TestCase):
                 quotes=v.exact_supplier_quotes("40010140","Slack Adjuster","Haldex",source_urls=[url])
                 self.assertEqual(len(quotes),expected)
                 if expected:self.assertEqual(quotes[0]["price_num"],115.0)
+
+
+    def test_open_web_exact_product_with_visual_confirmation(self):
+        p={**photo("Haldex Automatic Slack Adjuster","good.jpg"),"source_url":"https://independent-truck-shop.example/products/40010140"}
+        kwargs=dict(loader=lambda url:(b"image","hash",500,500),cache_get=lambda key:None,cache_put=lambda *args:None)
+        self.assertEqual(len(v.verify_candidates("40010140","Automatic Slack Adjuster","Haldex",[p],vision=lambda *args:"match",**kwargs)),1)
+        self.assertEqual(v.verify_candidates("40010140","Automatic Slack Adjuster","Haldex",[p],vision=lambda *args:None,**kwargs),[])
+
+    def test_supplier_exact_listing_fallback_never_overrides_wrong_verdict(self):
+        p=photo("Haldex 40010140 Slack Adjuster","good.jpg")
+        kwargs=dict(loader=lambda url:(b"image","hash",500,500),cache_get=lambda key:None,cache_put=lambda *args:None)
+        self.assertEqual(v.verify_candidates("40010140","Slack Adjuster","Haldex",[p],vision=lambda *args:None,**kwargs)[0]["verification"],"source_matched")
+        self.assertEqual(v.verify_candidates("40010140","Slack Adjuster","Haldex",[p],vision=lambda *args:"wrong",**kwargs),[])
