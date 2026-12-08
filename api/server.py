@@ -5715,9 +5715,10 @@ _FLEET_CACHE = {"key": None, "payload": None}
 def api_fleet():
     if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
     try:
-        cache_key = (str(DATA_DIR), kurtex_db.get_version("cases_version", DATA_DIR))
+        cache_key = ("v2", str(DATA_DIR), kurtex_db.get_version("cases_version", DATA_DIR))
         if _FLEET_CACHE["key"] == cache_key and _FLEET_CACHE["payload"] is not None:
             return jsonify(_FLEET_CACHE["payload"])
+        from backend.ai.fleet_expenses import amount_cents
         cases = [c for c in load_cases() if c.get("vehicle_type")]
         total         = len(cases)
         truck_count   = sum(1 for c in cases if c.get("vehicle_type") == "truck")
@@ -5725,9 +5726,165 @@ def api_fleet():
         reefer_count  = sum(1 for c in cases if c.get("vehicle_type") == "reefer")
         unit_counts   = Counter((c.get("unit_number","").strip(), c.get("vehicle_type","")) for c in cases if c.get("unit_number","").strip())
         truck_breakdowns = Counter(c.get("unit_number","").strip() for c in cases if c.get("vehicle_type") == "truck" and c.get("unit_number","").strip())
-        driver_counts = Counter(c.get("report_driver","").strip() for c in cases if c.get("report_driver","").strip())
-        issue_counts  = Counter((c.get("issue_text","").strip() or "")[:40] for c in cases if c.get("issue_text","").strip())
         load_counts   = Counter(c.get("load_type","").strip() for c in cases if c.get("load_type","").strip())
+
+        active_statuses = {"open", "assigned", "reported", "missed"}
+        placeholder_re = re.compile(r"^(?:-|—|–|n/?a|none|unknown|not set|unassigned)$", re.I)
+
+        def _clean_issue_label(raw):
+            txt = re.sub(r"(?:^|\s)#repairs\b[\s:,-]*", " ", str(raw or ""), flags=re.I)
+            txt = re.sub(r"\s+", " ", txt).strip()
+            txt = re.sub(r"^(?:issue|problem|complaint|driver reports?|reported issue)\s*[:\-]\s*", "", txt, flags=re.I).strip()
+            return txt
+
+        def _case_cost_cents(c):
+            raw = c.get("amount")
+            if raw is None or str(raw).strip() == "":
+                raw = c.get("repair_amount")
+            cents = amount_cents(raw)
+            return cents if cents and cents > 0 else 0
+
+        driver_buckets = {}
+        issue_buckets = {}
+        total_fleet_cost_cents = 0
+        priced_case_count = 0
+
+        for c in sorted(cases, key=lambda x: x.get("opened_at","")):
+            st = (c.get("status") or "open").strip().lower()
+            is_act = st in active_statuses
+            unit = (c.get("unit_number") or "").strip()
+            vtype = (c.get("vehicle_type") or "").strip().lower()
+            opened_at = c.get("opened_at") or ""
+            cost_cents = _case_cost_cents(c)
+            if cost_cents > 0:
+                total_fleet_cost_cents += cost_cents
+                priced_case_count += 1
+            shop = (c.get("shop_info") or c.get("shop_name") or "").strip()
+            if shop and placeholder_re.match(shop):
+                shop = ""
+            clean_iss = _clean_issue_label(c.get("issue_text") or c.get("description") or "")
+
+            drv = (c.get("report_driver") or c.get("driver_name") or "").strip()
+            if drv and not placeholder_re.match(drv):
+                dkey = drv.casefold()
+                db = driver_buckets.get(dkey)
+                if not db:
+                    db = {
+                        "name": drv,
+                        "count": 0,
+                        "active_count": 0,
+                        "resolved_count": 0,
+                        "units": Counter(),
+                        "vtypes": Counter(),
+                        "issues": Counter(),
+                        "shops": Counter(),
+                        "latest_at": "",
+                        "latest_issue": "",
+                        "last_case_id": "",
+                        "total_cost_cents": 0,
+                    }
+                    driver_buckets[dkey] = db
+                db["count"] += 1
+                if is_act:
+                    db["active_count"] += 1
+                else:
+                    db["resolved_count"] += 1
+                if unit:
+                    db["units"][(unit, vtype)] += 1
+                if vtype:
+                    db["vtypes"][vtype] += 1
+                if clean_iss:
+                    db["issues"][clean_iss[:110]] += 1
+                if shop:
+                    db["shops"][shop[:60]] += 1
+                db["total_cost_cents"] += cost_cents
+                if opened_at >= db["latest_at"]:
+                    db["latest_at"] = opened_at
+                    db["latest_issue"] = clean_iss[:140] or db["latest_issue"]
+                    db["last_case_id"] = c.get("id", "") or db["last_case_id"]
+
+            if clean_iss and not placeholder_re.match(clean_iss):
+                ikey = re.sub(r"[^a-z0-9]+", " ", clean_iss.lower()).strip()[:64]
+                if ikey:
+                    ib = issue_buckets.get(ikey)
+                    if not ib:
+                        cat_name = ""
+                        try:
+                            cat_name, _ = _resolve_case_category(c)
+                        except Exception:
+                            cat_name = ""
+                        ib = {
+                            "label": clean_iss[:140],
+                            "count": 0,
+                            "active_count": 0,
+                            "resolved_count": 0,
+                            "units": Counter(),
+                            "vtypes": Counter(),
+                            "drivers": Counter(),
+                            "latest_at": "",
+                            "total_cost_cents": 0,
+                            "category": str(cat_name or "").strip(),
+                        }
+                        issue_buckets[ikey] = ib
+                    ib["count"] += 1
+                    if is_act:
+                        ib["active_count"] += 1
+                    else:
+                        ib["resolved_count"] += 1
+                    if unit:
+                        ib["units"][(unit, vtype)] += 1
+                    if vtype:
+                        ib["vtypes"][vtype] += 1
+                    if drv and not placeholder_re.match(drv):
+                        ib["drivers"][drv] += 1
+                    ib["total_cost_cents"] += cost_cents
+                    if opened_at >= ib["latest_at"]:
+                        ib["latest_at"] = opened_at
+                    if len(clean_iss) < len(ib["label"]) and len(clean_iss) >= 8:
+                        ib["label"] = clean_iss[:140]
+
+        top_drivers = []
+        for db in sorted(driver_buckets.values(), key=lambda x: (-x["count"], -x["active_count"], x["name"].lower()))[:15]:
+            primary_vt = db["vtypes"].most_common(1)[0][0] if db["vtypes"] else ""
+            top_iss = db["issues"].most_common(1)[0][0] if db["issues"] else db["latest_issue"]
+            top_drivers.append({
+                "unit": db["name"],
+                "driver": db["name"],
+                "vtype": primary_vt,
+                "count": db["count"],
+                "active_count": db["active_count"],
+                "resolved_count": db["resolved_count"],
+                "unit_count": len(db["units"]),
+                "units": [{"unit": u, "vtype": vt, "count": cnt} for (u, vt), cnt in db["units"].most_common(4)],
+                "top_issue": top_iss,
+                "latest_issue": db["latest_issue"] or top_iss,
+                "latest_date": fmt_dt(db["latest_at"]) if db["latest_at"] else "",
+                "last_case_id": db["last_case_id"],
+                "total_cost_cents": db["total_cost_cents"],
+                "shops": [sh for sh, _ in db["shops"].most_common(2)],
+            })
+
+        top_issues = []
+        for ib in sorted(issue_buckets.values(), key=lambda x: (-x["count"], -x["active_count"], x["label"].lower()))[:12]:
+            primary_vt = ib["vtypes"].most_common(1)[0][0] if ib["vtypes"] else ""
+            share_pct = round((ib["count"] / total) * 100, 1) if total else 0
+            top_issues.append({
+                "unit": ib["label"],
+                "issue": ib["label"],
+                "vtype": primary_vt,
+                "count": ib["count"],
+                "share_pct": share_pct,
+                "active_count": ib["active_count"],
+                "resolved_count": ib["resolved_count"],
+                "unit_count": len(ib["units"]),
+                "sample_units": [{"unit": u, "vtype": vt, "count": cnt} for (u, vt), cnt in ib["units"].most_common(4)],
+                "vtypes": dict(ib["vtypes"]),
+                "driver_count": len(ib["drivers"]),
+                "latest_date": fmt_dt(ib["latest_at"]) if ib["latest_at"] else "",
+                "total_cost_cents": ib["total_cost_cents"],
+                "category": ib["category"],
+            })
+
         latest_by_unit = {}
         active_by_unit = {}
         for c in sorted(cases, key=lambda x: x.get("opened_at","")):
@@ -5737,7 +5894,6 @@ def api_fleet():
                 latest_by_unit[(unit, vtype)] = c
                 if c["status"] in ("open","assigned","reported","missed"): active_by_unit[(unit,vtype)] = c
         fleet_status = []
-        active_statuses = {"open", "assigned", "reported", "missed"}
         for (unit, vtype), c in latest_by_unit.items():
             c = active_by_unit.get((unit,vtype), c)
             status = c.get("status") or "open"
@@ -5766,8 +5922,15 @@ def api_fleet():
             "repaired_units": repaired_units,
             "top_units":    [{"unit":u,"vtype":vt,"count":cnt} for (u,vt),cnt in unit_counts.most_common(10)],
             "top_broken_trucks": [{"unit":u,"vtype":"truck","count":cnt} for u,cnt in truck_breakdowns.most_common(10)],
-            "top_drivers":  [{"unit":n,"vtype":"","count":cnt} for n,cnt in driver_counts.most_common(10)],
-            "top_issues":   [{"unit":iss,"vtype":"","count":cnt} for iss,cnt in issue_counts.most_common(8)],
+            "top_drivers":  top_drivers,
+            "top_issues":   top_issues,
+            "insights_summary": {
+                "unique_drivers": len(driver_buckets),
+                "active_driver_cases": sum(db["active_count"] for db in driver_buckets.values()),
+                "unique_issues": len(issue_buckets),
+                "priced_cases": priced_case_count,
+                "total_cost_cents": total_fleet_cost_cents,
+            },
             "load_types":   [{"unit":lt,"vtype":"","count":cnt} for lt,cnt in load_counts.most_common(6)],
             "fleet_status": fleet_status,
         }
@@ -6778,7 +6941,9 @@ def _terms(text):
 def api_recurring_problems():
     if not session.get("user"): return jsonify({"error":"unauthorized"}),401
     try:
+        from backend.ai.fleet_expenses import amount_cents
         cases=load_cases(); groups=defaultdict(list)
+        active_statuses={"open","assigned","reported","missed"}
         for c in cases:
             unit=(c.get("unit_number") or "").strip()
             if not unit: continue
@@ -6798,11 +6963,36 @@ def api_recurring_problems():
         rows=[]
         for (unit,label),items in groups.items():
             if len(items)<2: continue
-            latest=max((x.get("opened_at") or "") for x in items)
+            dated=[x.get("opened_at") or "" for x in items if x.get("opened_at")]
+            latest=max(dated) if dated else ""
+            earliest=min(dated) if dated else ""
             vtype=next(((x.get("vehicle_type") or "").strip().lower() for x in items if (x.get("vehicle_type") or "").strip()), "")
-            rows.append({"unit":unit,"vehicle_type":vtype,"problem":label,"count":len(items),"latest":fmt_dt(latest),"cases":[serialize_case(x) for x in sorted(items,key=lambda z:z.get("opened_at","") or "",reverse=True)[:4]]})
-        rows.sort(key=lambda x:(-x["count"],x["unit"]))
-        return jsonify({"items":rows[:30]})
+            open_count=sum(1 for x in items if (x.get("status") or "").strip().lower() in active_statuses)
+            cost_cents=0
+            drivers=[]
+            seen_drv=set()
+            for x in sorted(items,key=lambda z:z.get("opened_at","") or "",reverse=True):
+                raw_amt=x.get("amount")
+                if raw_amt is None or str(raw_amt).strip()=="": raw_amt=x.get("repair_amount")
+                cents=amount_cents(raw_amt)
+                if cents and cents>0: cost_cents+=cents
+                drv=(x.get("report_driver") or x.get("driver_name") or "").strip()
+                if drv and drv.lower() not in {"-","—","n/a","none","unknown"} and drv.lower() not in seen_drv:
+                    seen_drv.add(drv.lower()); drivers.append(drv)
+            rows.append({
+                "unit":unit,
+                "vehicle_type":vtype,
+                "problem":label,
+                "count":len(items),
+                "open_count":open_count,
+                "first_date":fmt_dt(earliest) if earliest else "",
+                "latest":fmt_dt(latest) if latest else "",
+                "total_cost_cents":cost_cents,
+                "drivers":drivers[:3],
+                "cases":[serialize_case(x) for x in sorted(items,key=lambda z:z.get("opened_at","") or "",reverse=True)[:5]],
+            })
+        rows.sort(key=lambda x:(-x["open_count"],-x["count"],x["unit"]))
+        return jsonify({"items":rows[:60]})
     except Exception as e:
         logger.error("recurring problems error: %s",e); return jsonify({"items":[]})
 
