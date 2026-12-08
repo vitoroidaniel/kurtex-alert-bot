@@ -8,6 +8,8 @@ on:
       - 'backend/storage/parts_visual_store.py'
       - 'tests/test_parts_visual_search.py'
       - 'backend/storage/parts_manual_store.py'
+      - 'backend/storage/parts_import_jobs.py'
+      - 'tests/test_parts_import_jobs.py'
       - 'api/server.py'
       - 'tests/test_parts_manual.py'
       - '.github/workflows/parts-manual.yml'
