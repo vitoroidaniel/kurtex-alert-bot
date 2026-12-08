@@ -40,8 +40,11 @@ def enabled():
 
 
 def supplier_host(url):
-    host = (urlsplit(url).hostname or "").lower()
-    return any(host == d or host.endswith("." + d) for d in SUPPLIERS)
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+        return any(host == d or host.endswith("." + d) for d in SUPPLIERS)
+    except (ValueError, TypeError):
+        return False
 
 
 def _public_address(host, port):
@@ -246,6 +249,15 @@ def verify_candidates(part_number, name, manufacturer, candidates, *, loader=pre
         # A filename alone could be a coincidentally matching merchant asset ID.
         if not old._photo_code_match(part_number, p.get("title", "")):
             continue
+        if not p.get("_structured"):
+            # Image-search results are lower-quality evidence: require a real
+            # supplier domain and a matching identifier in its product URL too.
+            source_url = p.get("source_url", "")
+            if not supplier_host(source_url) or not old._photo_code_match(part_number, urlsplit(source_url).path):
+                continue
+            brand_tokens = old._extract_tokens(manufacturer)
+            if brand_tokens and not brand_tokens <= old._extract_tokens(p.get("title", "")):
+                continue
         url = p["image_url"]
         if url in seen:
             continue

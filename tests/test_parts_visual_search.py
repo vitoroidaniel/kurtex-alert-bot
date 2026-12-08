@@ -45,3 +45,35 @@ class VisualV2Tests(unittest.TestCase):
         from backend.ai import parts_ai_lookup as old
         with patch.object(v,"_download",return_value=(b"<html></html>","https://haldex.com/product")), patch.object(old,"_extract_product_ld",return_value={"mpn":"9999","name":"40010140 Slack Adjuster","images":["https://cdn.example.com/good.jpg"]}):
             self.assertEqual(v.structured_supplier_photos("https://haldex.com/product","40010140","Slack Adjuster","Haldex"),[])
+
+    def test_search_result_requires_supplier_product_identity(self):
+        invalid = photo("Haldex 40010140 Slack Adjuster","good.jpg")
+        invalid["source_url"] = "https://example.com/products/40010140"
+        missing_id = {**invalid, "source_url":"https://www.finditparts.com/products/other"}
+        for p in (invalid,missing_id):
+            self.assertEqual(v.verify_candidates("40010140","Automatic Slack Adjuster","Haldex",[p],loader=lambda *args:self.fail("Must reject before download")),[])
+
+    def test_prepare_image_normalizes_and_hashes(self):
+        from PIL import Image
+        import io
+        raw = io.BytesIO()
+        Image.new("RGBA",(640,480),(40,100,140,255)).save(raw,format="PNG")
+        with patch.object(v,"_download",return_value=(raw.getvalue(),"https://cdn.example.com/p.png")):
+            jpeg,digest,w,h=v.prepare_image("https://cdn.example.com/p.png")
+            self.assertEqual((w,h),(640,480))
+            self.assertEqual(len(digest),64)
+            self.assertTrue(jpeg.startswith(b"\xff\xd8"))
+
+    def test_model_response_contract(self):
+        import json
+        import os
+        import io
+        from unittest.mock import MagicMock
+        response=MagicMock()
+        response.__enter__.return_value=io.BytesIO(json.dumps({"success":True,"result":{"answer":"MATCH"}}).encode())
+        with patch.dict(os.environ,{"CLOUDFLARE_ACCOUNT_ID":"test","CLOUDFLARE_API_TOKEN":"test"}), patch.object(v.urllib.request,"urlopen",return_value=response) as call:
+            self.assertEqual(v.inspect_image(b"test","Slack Adjuster"),"match")
+            payload=json.loads(call.call_args.args[0].data)
+            self.assertEqual(payload["task"],"query")
+            self.assertEqual(payload["image"],"data:image/jpeg;base64,dGVzdA==")
+            self.assertFalse(payload["stream"])
