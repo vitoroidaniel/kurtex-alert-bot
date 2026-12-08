@@ -850,7 +850,7 @@ class PartsManualTests(unittest.TestCase):
             self.assertEqual(response.status_code,200)
             self.assertEqual(response.data,b"jpeg")
             self.assertEqual(response.mimetype,"image/jpeg")
-            self.assertIn("private",response.headers["Cache-Control"])
+            self.assertEqual(response.headers["Cache-Control"],"no-store")
             read.assert_called_once_with(digest)
 
 if __name__ == "__main__":
