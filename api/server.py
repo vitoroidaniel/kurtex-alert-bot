@@ -3485,17 +3485,18 @@ def api_parts_manual_photos(part_id):
     if not store.get_part(part_id):
         return jsonify(ok=False,error="Part not found"),404
     try:
+        added=None
         uploaded=request.files.get("image")
         if uploaded is not None:
-            photos.add(part_id,str(user.get("id") or ""),raw=uploaded.stream.read(photos.MAX_UPLOAD+1))
+            added=photos.add(part_id,str(user.get("id") or ""),raw=uploaded.stream.read(photos.MAX_UPLOAD+1))
         else:
             body=request.get_json(silent=True) or {}
             action=body.get("action","add")
             if action=="add":
-                photos.add(part_id,str(user.get("id") or ""),url=body.get("url"))
+                added=photos.add(part_id,str(user.get("id") or ""),url=body.get("url"))
             else:
                 photos.change(part_id,str(body.get("photo_id") or ""),action)
-        return jsonify(ok=True,item=present(store.get_part(part_id)))
+        return jsonify(ok=True,added=added,item=present(store.get_part(part_id)))
     except ValueError as exc:
         return jsonify(ok=False,error=str(exc)),400
 
