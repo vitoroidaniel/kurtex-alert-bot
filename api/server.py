@@ -2754,7 +2754,7 @@ def api_overview_preferences():
 # All appearance and notification settings belong to the account, not to a tab.
 # Only known fields are accepted; no session credentials or arbitrary JSON are stored.
 _INTERFACE_BOOL_FIELDS = (
-    "reduceMotion", "fixedSidebar", "compactSidebar", "rememberPage",
+    "reduceMotion", "fixedSidebar", "compactSidebar", "rememberPage", "winter2026",
     "notifyNew", "notifyReported", "notifyAssigned", "notifyReassigned",
     "notifyMissed", "notifyResolved", "notifyPriority", "notifyIntelligence", "notifySound",
 )
