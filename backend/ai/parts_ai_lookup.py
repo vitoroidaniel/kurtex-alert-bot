@@ -22,6 +22,11 @@ _IMAGE_CACHE: dict[str, tuple[float, list[dict]]] = {}
 TRUSTED_DOMAINS = (
     "finditparts.com", "fleetpride.com", "bendix.com", "cummins.com", "detroitdiesel.com",
     "freightliner.com", "dtnatechlit.com", "paccar.com", "kenworth.com", "peterbilt.com",
+    "peterbiltparts.com", "kenworthparts.com", "bigrigworld.com", "rushtruckcenters.com",
+    "velocitytruckcenters.com", "trpparts.com", "coxfleet.com", "aurorapartstogo.com",
+    "heavydutypros.com", "midwestwheel.com", "bergeytruckcenters.com", "khtruckparts.com",
+    "fortpro.com", "dandlers.com", "allprodiesel.net", "tzparts.com",
+    "trucksupplyparts.com", "texastruckmarket.com", "harbortruckparts.com", "dualane.com",
     "volvotrucks.us", "macktrucks.com", "thermoking.com", "carrier.com", "hendrickson-intl.com",
     "safholland.com", "meritor.com", "meritorpartsxpress.com", "wabco", "haldex.com",
     "dormanproducts.com", "dayco.com", "gates.com", "donaldson.com", "baldwinfilters.com",
@@ -317,7 +322,7 @@ def search_part_images(
     if not pn and not nm:
         return [], "missing_query"
 
-    cache_key = f"pm-img-v2|{pn}|{nm}|{mfg}|{cat}|{limit}".lower()
+    cache_key = f"pm-img-v3|{pn}|{nm}|{mfg}|{cat}|{limit}".lower()
     cached = _IMAGE_CACHE.get(cache_key)
     if cached and time.time() - cached[0] < 7 * 86400:
         return cached[1], "serper_cache"
@@ -325,10 +330,12 @@ def search_part_images(
     ctx = CATEGORY_HINTS.get(cat, "heavy duty replacement part")
     queries: list[str] = []
     if pn:
-        # Always quote the exact part number and avoid generic whole-vehicle words ("trailer", "semi truck")
-        if mfg or nm:
-            queries.append(f'"{pn}" {mfg} {nm}'.strip())
+        # 1. Exact quoted part number; 2. Unquoted PN + brand/name (handles space/dash variants); 3. Component product fallback
         queries.append(f'"{pn}"')
+        if mfg or nm:
+            queries.append(f"{pn} {mfg} {nm}".strip())
+        if nm:
+            queries.append(f"{mfg} {nm} part".strip())
     else:
         queries.append(f"{mfg} {nm} replacement part".strip())
         queries.append(f"{mfg} {nm} {ctx}".strip())
@@ -343,6 +350,7 @@ def search_part_images(
         ))
 
     pn_norm = normalize_part_number(pn)
+    pn_digits = re.sub(r"[^0-9]", "", pn_norm)
     comp_tokens = _extract_tokens(f"{nm} {mfg}")
     candidates: dict[str, dict] = {}
 
@@ -380,30 +388,40 @@ def search_part_images(
 
             host = (urlparse(src_url).hostname or "").lower()
             trusted = any(dom in host or dom in source.lower() for dom in TRUSTED_DOMAINS)
+            is_parts_site = trusted or any(k in host for k in ("part", "truck", "diesel", "fleet", "tractor", "auto", "meritor", "bendix", "cummins", "paccar"))
             pn_matched = bool(pn_norm and len(pn_norm) >= 4 and _text_matches_part_number(pn, f"{title} {src_url} {img_url}"))
+            pn_partial = bool(
+                not pn_matched
+                and len(pn_digits) >= 5
+                and pn_digits in re.sub(r"[^0-9]", "", f"{title} {src_url}")
+            )
             comp_hits = len(comp_tokens & _extract_tokens(f"{title} {src_url}")) if comp_tokens else 0
 
-            # Reject whole-vehicle / editorial stock photos unless the exact part number is matched
+            # Always reject whole-vehicle / editorial stock photos unless the exact part number is matched
             if not pn_matched and any(bv in hay for bv in BAD_VEHICLE_IMAGE_TERMS):
                 continue
 
+            # Smart relevance gate: accept exact PN, partial numeric PN core, component-name hits, or parts-store fallback
             if pn_norm and len(pn_norm) >= 4:
-                if not pn_matched:
-                    # Without an exact PN match, require BOTH a trusted parts distributor AND strong component-name overlap
-                    min_hits = 2 if len(comp_tokens) >= 2 else 1
-                    if not (trusted and comp_tokens and comp_hits >= min_hits):
+                if not (pn_matched or pn_partial or comp_hits >= 1):
+                    # When we only had a bare PN with no name yet (Stage 1), require PN match or parts-store page
+                    if comp_tokens or not is_parts_site:
                         continue
             else:
                 if comp_tokens and comp_hits == 0:
                     continue
 
-            score = max(0, 16 - rank) + (8 if q_idx == 0 else 0)
+            score = max(0, 16 - rank) + (10 if q_idx == 0 else (5 if q_idx == 1 else 0))
             if pn_matched:
-                score += 80
+                score += 100
+            elif pn_partial:
+                score += 50
             if comp_hits:
-                score += comp_hits * 12
+                score += comp_hits * 20
             if trusted:
                 score += 24
+            elif is_parts_site:
+                score += 12
             if _is_distributor_url(src_url):
                 score += 14
             if width >= 360 and height >= 280:
@@ -1374,11 +1392,31 @@ def enrich_part_with_ai(
                 seen_probe_hosts.add(h_probe)
                 dist_urls_to_probe.append(u)
 
-    # 4. Probe up to 3 exact-PN commercial distributor product pages for JSON-LD Product.offers & product photos
+    # 4. Scrape up to 4 top exact-PN product pages from web_results in parallel for real vendor JSON-LD/og:image product photos & verified distributor prices
     probed_dist_photos: list[dict] = []
     have_primary = len(set(user_quotes_by_key.keys()) | set(shop_quotes_by_key.keys()) | set(dist_quotes_by_key.keys()))
-    if have_primary < 3 and dist_urls_to_probe:
-        probe_list = dist_urls_to_probe[: max(1, 3 - have_primary)]
+    scrape_urls: list[str] = list(dist_urls_to_probe)
+    seen_scrape_hosts: set[str] = {_host_from_url(u) for u in scrape_urls if u}
+    for r in web_results:
+        if len(scrape_urls) >= 4:
+            break
+        u = r.get("url") or ""
+        if not u or u in scrape_urls or _is_category_or_search_url(u) or u.lower().endswith(".pdf"):
+            continue
+        if any(skip in (urlparse(u).hostname or "").lower() for skip in ("youtube.", "facebook.", "instagram.", "reddit.", "scribd.")):
+            continue
+        title = r.get("title") or ""
+        if target_pn and not _text_matches_part_number(target_pn, f"{title} {u}"):
+            continue
+        if _is_mismatched_accessory(part_ctx, title):
+            continue
+        h_s = _host_from_url(u)
+        if h_s and h_s not in seen_scrape_hosts:
+            seen_scrape_hosts.add(h_s)
+            scrape_urls.append(u)
+
+    if scrape_urls and (have_primary < 3 or len(photos) < 5):
+        probe_list = scrape_urls[:4]
         with ThreadPoolExecutor(max_workers=len(probe_list)) as pool:
             for probed in pool.map(lambda link: parse_reference_url(link, timeout=3.5), probe_list):
                 if not probed:
@@ -1390,10 +1428,10 @@ def enrich_part_with_ai(
                     continue
                 if _is_mismatched_accessory(part_ctx, p_title):
                     continue
-                for ph in (probed.get("photos") or [])[:3]:
+                for ph in (probed.get("photos") or [])[:4]:
                     if ph.get("image_url") and _is_usable_image_url(ph["image_url"]):
                         probed_dist_photos.append(ph)
-                if probed.get("prices"):
+                if probed.get("prices") and _is_distributor_url(p_url) and not _is_marketplace_url(p_url):
                     _record_quote(dist_quotes_by_key, p_url, probed["prices"][0], probed.get("source") or "", "distributor")
 
     # Merge quotes by priority: user link > Google Shopping commercial listings > verified distributor organic/JSON-LD
@@ -1456,7 +1494,7 @@ def enrich_part_with_ai(
                 "source": item.get("shop") or item.get("source") or "",
             })
 
-    if len(final_photos) < 4 and (draft.get("name") or target_pn):
+    if len(final_photos) < 6 and (draft.get("name") or target_pn):
         extra_photos, _ = search_part_images(
             target_pn,
             draft.get("name") or nm,
@@ -1467,8 +1505,8 @@ def enrich_part_with_ai(
         for ep in extra_photos:
             _add_final_photo(ep)
 
-    # Last fallback for rare branded part numbers: search using official name + manufacturer (or top OEM cross-ref)
-    if len(final_photos) < 2 and draft.get("name"):
+    # Fallback for rare branded part numbers: search using official name + manufacturer (or top OEM cross-ref)
+    if len(final_photos) < 3 and draft.get("name"):
         oem_fallback = (draft.get("oem_numbers") or [""])[0]
         extra_oem, _ = search_part_images(
             oem_fallback,

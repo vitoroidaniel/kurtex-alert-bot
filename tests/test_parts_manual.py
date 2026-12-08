@@ -655,6 +655,15 @@ class PartsManualTests(unittest.TestCase):
                     "imageHeight": 640,
                 },
                 {
+                    "title": "Meritor Height Control Valve Assembly",
+                    "imageUrl": "https://cdn.mytruckshop.example/meritor-valve.jpg",
+                    "thumbnailUrl": "https://cdn.mytruckshop.example/meritor-valve-t.jpg",
+                    "link": "https://www.mytruckshop.example/product/valve-11333",
+                    "source": "MyTruckShop",
+                    "imageWidth": 500,
+                    "imageHeight": 500,
+                },
+                {
                     "title": "No Image Placeholder",
                     "imageUrl": "https://cdn.fleetpride.com/assets/no-image-placeholder.png",
                     "link": "https://www.fleetpride.com/parts/kit11333",
@@ -674,8 +683,54 @@ class PartsManualTests(unittest.TestCase):
                 limit=8,
             )
             self.assertEqual(provider, "serper")
-            self.assertEqual(len(photos), 1)
+            self.assertEqual(len(photos), 2)
+            # Exact PN match ranks #1, component-matched shop photo #2; trailer & banner & placeholder rejected
             self.assertEqual(photos[0]["image_url"], "https://cdn.finditparts.com/products/meritor-kit11333.jpg")
+            self.assertEqual(photos[1]["image_url"], "https://cdn.mytruckshop.example/meritor-valve.jpg")
+
+    def test_enrich_scrapes_product_photos_from_top_web_pages(self):
+        fake_web = [
+            {
+                "title": "Meritor KIT11333 Height Control Valve Kit - Big Rig World",
+                "url": "https://www.bigrigworld.com/meritor-kit11333",
+                "snippet": "Genuine Meritor KIT11333 suspension height control valve kit.",
+                "source": "bigrigworld.com",
+            }
+        ]
+        scraped_page = {
+            "url": "https://www.bigrigworld.com/meritor-kit11333",
+            "source": "Big Rig World",
+            "title": "Meritor KIT11333 Height Control Valve Kit",
+            "snippet": "Genuine Meritor height control valve kit",
+            "parsed": True,
+            "attributes": {},
+            "photos": [
+                {
+                    "image_url": "https://cdn.bigrigworld.com/kit11333-main.jpg",
+                    "thumbnail_url": "https://cdn.bigrigworld.com/kit11333-main.jpg",
+                    "source_url": "https://www.bigrigworld.com/meritor-kit11333",
+                    "title": "Meritor KIT11333 Height Control Valve Kit",
+                    "source": "Big Rig World",
+                }
+            ],
+            "oem_numbers": ["KIT11333"],
+            "prices": [89.50],
+            "prices_verified": True,
+            "origin": "user",
+        }
+        self._login("101", "super_admin", "Manager Dan")
+        with patch("backend.ai.parts_ai_lookup.search_part_web", return_value=(fake_web, "serper")), \
+             patch("backend.ai.parts_ai_lookup.search_part_shopping", return_value=([], "serper_shopping")), \
+             patch("backend.ai.parts_ai_lookup.search_part_images", return_value=([], "serper")), \
+             patch("backend.ai.parts_ai_lookup.parse_reference_url", return_value=scraped_page), \
+             patch.object(api_server, "CLOUDFLARE_ACCOUNT_ID", ""), \
+             patch.object(api_server, "CLOUDFLARE_API_TOKEN", ""):
+            res = self.client.post("/api/parts-manual/ai-enrich", json={"part_number": "KIT11333"})
+            self.assertEqual(res.status_code, 200)
+            draft = res.get_json()["draft"]
+            self.assertEqual(len(draft["photos"]), 1)
+            self.assertEqual(draft["photos"][0]["image_url"], "https://cdn.bigrigworld.com/kit11333-main.jpg")
+            self.assertEqual(draft["estimated_price"], "$89.50")
 
 
 if __name__ == "__main__":
