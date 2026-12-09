@@ -99,6 +99,43 @@ class BackupOperationsTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     ops.apply_restore("point","case-1","expenses",result["revision"],"invalid",actor)
 
+    def test_restore_deleted_case_and_refuse_duplicate(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(ops,"DATA",Path(folder)), patch.dict(os.environ,{"DATA_DIR":folder}):
+            from backend.storage import db
+            path=Path(folder)
+            with db.write_tx(path) as conn:
+                db.append_case_event(conn,"deleted-1","deleted",created_at="2026-12-09")
+            ops.install_audit()
+            saved={"id":"deleted-1","status":"done","amount":"450$","unit_number":"T450","issue_text":"Recovered issue",
+                   "workspace_notes":[{"id":"n-1","text":"Original note"}],"workspace_history":[]}
+            actor={"id":42,"name":"Developer"}
+            with patch.object(ops,"historical_case",return_value=(saved,"hash")), patch.object(ops,"run_backup",return_value="rollback"):
+                p=ops.preview("point","deleted-1","deleted_case")
+                self.assertEqual(p["revision"],"deleted")
+                self.assertTrue(ops.apply_restore("point","deleted-1","deleted_case",p["revision"],p["checksum"],actor)["changed"])
+                with db.read_conn(path) as conn:
+                    case,_=ops.live_case(conn,"deleted-1")
+                    self.assertEqual(case["amount"],"450$")
+                    self.assertEqual(conn.execute("SELECT body FROM case_notes WHERE id='n-1'").fetchone()[0],"Original note")
+                with self.assertRaises(ValueError):
+                    ops.apply_restore("point","deleted-1","deleted_case",p["revision"],p["checksum"],actor)
+
+    def test_database_expense_constraints(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(ops,"DATA",Path(folder)):
+            path=Path(folder)/"kurtex.sqlite3"
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("CREATE TABLE cases(id TEXT PRIMARY KEY,amount TEXT,data_json TEXT,updated_at TEXT)")
+                conn.execute("INSERT INTO cases VALUES(?,?,?,?)",("one","450$",json.dumps({"amount":"450$"}),"start"))
+                conn.commit()
+            ops.install_audit()
+            with closing(sqlite3.connect(path)) as conn:
+                for invalid in ("-5","NaN","1.2.3","123.456","10000001","20USD"):
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        conn.execute("UPDATE cases SET data_json=? WHERE id='one'",(json.dumps({"expenses":[{"type":"Other","amount":invalid}]}),))
+                conn.execute("UPDATE cases SET data_json=? WHERE id='one'",(json.dumps({"amount":"450$","expenses":[{"type":"Other","amount":"450.00"}]}),))
+                conn.commit()
+                self.assertEqual(conn.execute("SELECT json_extract(data_json,'$.expenses[0].amount') FROM cases").fetchone()[0],"450.00")
+
     def test_field_groups_exclude_case_identity_and_notes(self):
         data=ops.select_fields({"unit_number":"123","vehicle_type":"truck","id":"wrong","workspace_notes":[1]},"equipment")
         self.assertEqual(data,{"unit_number":"123","vehicle_type":"truck"})
