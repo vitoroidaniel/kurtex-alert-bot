@@ -292,3 +292,28 @@ class VisualV2Tests(unittest.TestCase):
         err = HTTPError("https://google.serper.dev/search", 400, "bad request", {}, io.BytesIO(b'{"message":"Not enough credits"}'))
         with patch.object(old.urllib.request, "urlopen", side_effect=err), patch.object(old,"_secondary_search",return_value=None):
             self.assertEqual(old._serper_post("search", {"q":"40010140"}, "test"), {"_provider_error":"quota"})
+
+
+    def test_unverified_review_is_separate_from_automatic_matching(self):
+        from backend.ai import parts_ai_lookup as old
+        hit={"title":"Haldex 40010140","imageUrl":"https://cdn.example.com/part.jpg",
+             "thumbnailUrl":"https://cdn.example.com/thumb.jpg","link":"https://example.com/product/40010140"}
+        review=[]
+        with patch.dict("os.environ",{"SERPER_API_KEY":"test"}), patch.object(old,"_serper_post",return_value={"images":[hit]}):
+            accepted=v.image_discovery("40010140","Automatic Slack Adjuster","Haldex",review=review)
+        self.assertEqual(accepted,[])
+        self.assertEqual(len(review),1)
+        self.assertEqual(review[0]["verification"],"unverified")
+
+    def test_review_rejects_unsafe_urls_and_conflicting_specs(self):
+        p=photo("Haldex 40010140 28 Spline Slack Adjuster","good.jpg")
+        self.assertIsNone(v.review_candidate(p,"40010140","10 Spline Slack Adjuster","Haldex"))
+        self.assertIsNone(v.review_candidate({**p,"image_url":"javascript:alert(1)"},"40010140","Slack Adjuster","Haldex"))
+
+    def test_accepted_source_slug_identity_survives_final_product_filter(self):
+        from backend.ai import parts_ai_lookup as old
+        p={**photo("Haldex Automatic Slack Adjuster","good.jpg"),"source_url":"https://independent-truck-shop.example/products/40010140"}
+        out=v.verify_candidates("40010140","Automatic Slack Adjuster","Haldex",[p],
+            loader=lambda url:(b"image","hash",500,500),vision=lambda *args:"match",
+            cache_get=lambda key:None,cache_put=lambda *args:None)
+        self.assertEqual(len(old.filter_product_photos(out,"40010140","Automatic Slack Adjuster","Haldex")),1)
