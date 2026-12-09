@@ -225,6 +225,12 @@ def install_audit():
         ):
             conn.execute("CREATE TRIGGER IF NOT EXISTS financial_audit_"+name+" AFTER "+event+" ON cases"+condition+
                          " BEGIN INSERT INTO financial_audit(case_id,event,before_json,after_json,created_at) VALUES("+caseid+",'"+name+"',"+before+","+after+",strftime('%Y-%m-%dT%H:%M:%fZ','now')); END")
+        conn.execute("""CREATE TRIGGER IF NOT EXISTS financial_audit_projected_amount AFTER UPDATE OF amount ON cases
+            WHEN OLD.amount IS NOT NEW.amount AND OLD.data_json IS NEW.data_json
+            BEGIN INSERT INTO financial_audit(case_id,event,before_json,after_json,created_at)
+            VALUES(NEW.id,\'projected_amount\',json_object(\'amount\',OLD.amount),json_object(\'amount\',NEW.amount),strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\')); END""")
+        for verb in ("UPDATE","DELETE"):
+            conn.execute("CREATE TRIGGER IF NOT EXISTS financial_audit_no_"+verb.lower()+" BEFORE "+verb+" ON financial_audit BEGIN SELECT RAISE(ABORT, \'Financial audit is append-only\'); END")
         conn.commit()
 
 def live_case(conn, cid):
@@ -250,7 +256,10 @@ def historical_case(prefix, cid):
 def select_fields(case, group):
     if group not in FIELDS:
         raise ValueError("Unsupported field group.")
-    values = {key:case.get(key) for key in FIELDS[group]}
+    values = {key:case.get(key, [] if key == "expenses" else "") for key in FIELDS[group]}
+    for key in values:
+        if values[key] is None:
+            values[key] = [] if key == "expenses" else ""
     if group == "expenses":
         from backend.ai.fleet_expenses import case_total_cents
         cents = case_total_cents(case)
