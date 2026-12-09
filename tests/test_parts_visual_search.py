@@ -249,3 +249,46 @@ class VisualV2Tests(unittest.TestCase):
         self.assertEqual(result[0]["verification"],"source_matched")
         self.assertEqual(v.verify_candidates("40010140","Slack Adjuster","Haldex",[p],cache_get=lambda key:"wrong",**kwargs),[])
         self.assertEqual(v.verify_candidates("40010140","10 Spline Slack Adjuster","Haldex",[{**p,"title":"Haldex 40010140 28 Spline Slack Adjuster"}],cache_get=lambda key:None,**kwargs),[])
+
+
+    def test_recovery_checks_candidates_beyond_first_batch(self):
+        candidates = [photo("Haldex 40010140 Slack Adjuster", "candidate-%d.jpg" % i) for i in range(10)]
+        def load(url):
+            if not url.endswith("candidate-9.jpg"):
+                raise ValueError("Image unavailable")
+            return b"good", "good", 500, 500
+        result = v.verify_candidates("40010140", "Slack Adjuster", "Haldex", candidates,
+            loader=load, vision=lambda *args:"match", cache_get=lambda key:None,
+            cache_put=lambda *args:None)
+        self.assertEqual([p["image_url"] for p in result], [candidates[9]["image_url"]])
+
+    def test_serper_retries_bad_request_with_minimal_query(self):
+        import io
+        import json
+        from urllib.error import HTTPError
+        from unittest.mock import MagicMock
+        from backend.ai import parts_ai_lookup as old
+        response = MagicMock()
+        response.__enter__.return_value = io.BytesIO(b'{"images":[]}')
+        err = HTTPError("https://google.serper.dev/images", 400, "bad request", {}, io.BytesIO(b'{"message":"invalid parameter"}'))
+        with patch.object(old.urllib.request, "urlopen", side_effect=[err,response]) as call:
+            self.assertEqual(old._serper_post("images", {"q":"40010140", "num":20}, "test"), {"images":[]})
+            self.assertEqual(json.loads(call.call_args.args[0].data), {"q":"40010140"})
+
+    def test_quota_failure_uses_secondary_without_retrying_primary(self):
+        import io
+        from urllib.error import HTTPError
+        from backend.ai import parts_ai_lookup as old
+        err = HTTPError("https://google.serper.dev/images", 400, "bad request", {}, io.BytesIO(b'{"message":"Not enough credits"}'))
+        result = {"images":[{"imageUrl":"https://example.com/part.jpg"}]}
+        with patch.object(old.urllib.request, "urlopen", side_effect=err) as call, patch.object(old,"_secondary_search",return_value=result):
+            self.assertEqual(old._serper_post("images", {"q":"40010140"}, "test"), result)
+            call.assert_called_once()
+
+    def test_provider_error_is_not_an_empty_success(self):
+        import io
+        from urllib.error import HTTPError
+        from backend.ai import parts_ai_lookup as old
+        err = HTTPError("https://google.serper.dev/search", 400, "bad request", {}, io.BytesIO(b'{"message":"Not enough credits"}'))
+        with patch.object(old.urllib.request, "urlopen", side_effect=err), patch.object(old,"_secondary_search",return_value=None):
+            self.assertEqual(old._serper_post("search", {"q":"40010140"}, "test"), {"_provider_error":"quota"})

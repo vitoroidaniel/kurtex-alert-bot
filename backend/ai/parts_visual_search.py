@@ -39,6 +39,7 @@ SUPPLIERS = (
 MAX_BYTES = 4 * 1024 * 1024
 MAX_PIXELS = 12_000_000
 MAX_CANDIDATES = 8
+MAX_RECOVERY_CANDIDATES = 24
 CACHE_TTL = 7 * 86400
 _VISION_SLOTS = BoundedSemaphore(4)
 _SEARCH_SLOTS = BoundedSemaphore(2)
@@ -326,7 +327,7 @@ def image_discovery(part_number,name,manufacturer):
     """Collect Google Images and Shopping images independently of price parsing."""
     from backend.ai import parts_ai_lookup as old
     key=os.getenv("SERPER_API_KEY","").strip()
-    if not key:
+    if not old.search_provider_configured():
         log.warning("Visual search provider is not configured")
         return []
     pn=re.sub(r"[^a-zA-Z0-9._ /-]","",part_number)[:80]
@@ -361,10 +362,10 @@ def discover_supplier_photos(part_number, name, manufacturer, web_results, sourc
     for url in candidates:
         if isinstance(url, str) and eligible_source(url) and url not in urls and not old._is_category_or_search_url(url):
             urls.append(url)
-    if len(urls) < 4 and os.getenv("SERPER_API_KEY", "").strip():
+    if len(urls) < 4 and old.search_provider_configured():
         safe = re.sub(r"[^A-Za-z0-9._ /-]", "", part_number)[:80]
         query = '"' + safe + '" truck part product'
-        data = old._serper_post("search", {"q": query, "num": 6, "gl": "us", "hl": "en"}, os.getenv("SERPER_API_KEY"), timeout=5)
+        data = old._serper_post("search", {"q": query, "num": 6, "gl": "us", "hl": "en"}, os.getenv("SERPER_API_KEY", "").strip(), timeout=5)
         for hit in data.get("organic", []):
             url = hit.get("link", "")
             if eligible_source(url) and url not in urls and not old._is_category_or_search_url(url):
@@ -463,6 +464,11 @@ def verify_candidates(part_number, name, manufacturer, candidates, *, loader=pre
             return None
     with ThreadPoolExecutor(max_workers=4) as pool:
         checked = [r for r in pool.map(check, queue[:MAX_CANDIDATES]) if r]
+        if not checked:
+            for offset in range(MAX_CANDIDATES, min(len(queue), MAX_RECOVERY_CANDIDATES), MAX_CANDIDATES):
+                checked.extend(r for r in pool.map(check, queue[offset:offset + MAX_CANDIDATES]) if r)
+                if checked:
+                    break
     accepted = []
     hashes = set()
     perceptual = []
@@ -520,14 +526,14 @@ def search(part_number, name, manufacturer, candidates, web_results=(), source_u
         page_urls = list(source_urls or []) + [p.get("source_url","") for p in candidates]
         with ThreadPoolExecutor(max_workers=2) as pool:
             supplier_future = pool.submit(discover_supplier_photos,part_number,name,manufacturer,web_results,page_urls)
-            image_future = pool.submit(image_discovery,part_number,name,manufacturer) if os.getenv("SERPER_API_KEY","").strip() else None
+            image_future = pool.submit(image_discovery,part_number,name,manufacturer) if old.search_provider_configured() else None
             supplier = supplier_future.result()
             extra = image_future.result() if image_future else []
         # Search-result photos are independently checked using real image bytes
         # and metadata. Avoid repeating downloads and AI calls on the same candidate.
         accepted = verify_candidates(part_number,name,manufacturer,supplier+list(candidates)+extra,
                                      snapshotter=registry.snapshot,prefer_source=True)
-        if not accepted and not cached and cross_refs and os.getenv("SERPER_API_KEY","").strip():
+        if not accepted and not cached and cross_refs and old.search_provider_configured():
             # Saved OEM references are discovery hints, not claims of exact identity.
             # Each alternative must pass the normal code/component check against
             # its own identifier. Explicitly label these as reference photos.

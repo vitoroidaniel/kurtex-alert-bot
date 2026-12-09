@@ -3603,12 +3603,13 @@ def api_parts_manual_refresh_ai(part_id):
     urls=[s["url"] for s in existing.get("sources",[]) if s.get("url")]
     try:
         changes={}
-        web, _=lookup.search_part_web(pn,name,mfg)
+        web, provider=lookup.search_part_web(pn,name,mfg)
+        image_provider = None
         if mode=="photos":
             if visual.enabled():
                 found=visual.search(pn,name,mfg,existing.get("photos",[]),web,urls,force=True,cross_refs=existing.get("oem_numbers",[]))
             else:
-                found,_=lookup.search_part_images(pn,name,mfg,existing.get("category",""),8)
+                found,image_provider=lookup.search_part_images(pn,name,mfg,existing.get("category",""),8)
             incoming=lookup.filter_product_photos(found,pn,name,mfg)
             if incoming:
                 changes["photos"]=incoming if visual.enabled() else lookup.filter_product_photos(existing.get("photos",[])+incoming,pn,name,mfg)
@@ -3623,7 +3624,14 @@ def api_parts_manual_refresh_ai(part_id):
         updated=present(updated)
         count=len(updated.get("photos",[]))
         message=("Product images refreshed." if changes else "No new matching product images were found. Saved prices were not changed.") if mode=="photos" else ("Supplier prices refreshed." if changes else "No exact supplier prices were confirmed. Saved prices were not changed.")
-        return jsonify(ok=True,item=updated,mode=mode,changed=bool(changes),message=message,ai_used=False,photo_count=count,web_hits=len(web),links_parsed=0)
+        provider_problem = next((p for p in (image_provider, provider) if p and (p.startswith("provider_") or p == "serper_not_configured")), None)
+        if not changes and provider_problem:
+            message = "Online search provider is unavailable. Saved information was preserved. Contact an administrator or retry later."
+            if provider_problem == "provider_quota":
+                message = "Online search credits are exhausted. Contact an administrator. Saved information was preserved."
+            elif provider_problem in ("provider_credentials", "serper_not_configured"):
+                message = "Online search credentials need administrator attention. Saved information was preserved."
+        return jsonify(ok=True,item=updated,mode=mode,changed=bool(changes),message=message,search_status=provider_problem if not changes else None,ai_used=False,photo_count=count,web_hits=len(web),links_parsed=0)
     except Exception:
         logger.exception("Parts %s refresh failed",mode)
         return jsonify(ok=False,error="Refresh failed. Saved information was not overwritten."),500
