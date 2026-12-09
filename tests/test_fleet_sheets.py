@@ -258,3 +258,69 @@ class FleetSheetsTest(unittest.TestCase):
         self.assertEqual(col["option_colors"],{"Open":"#a1b2c3","Waiting":"#aabbcc","Done":"green"})
         self.op({"op":"column_properties","revision":d["revision"],"column":col["id"],"option_colors":{"Open":"#123456","Waiting":"url(evil)","Done":["red"]}})
         self.assertEqual(s.detail(self.sid,0,1)["sheet"]["columns"][-1]["option_colors"],{"Open":"#123456"})
+
+
+    def test_move_row_and_conflict_safe_inverse(self):
+        d=s.detail(self.sid,0,10);a,b,c=d["rows"][:3]
+        result=self.op({"op":"move_row","row":a["id"],"target":c["id"],"below":True,"cursor":d["cursor"]},False)
+        self.assertEqual([r["id"] for r in s.detail(self.sid,0,10)["rows"][:3]],[b["id"],c["id"],a["id"]])
+        with self.assertRaises(s.Conflict):
+            self.op({"op":"move_row",**result["inverse"],"cursor":d["cursor"]},False)
+        self.op({"op":"move_row",**result["inverse"],"cursor":result["cursor"]},False)
+        self.assertEqual([r["id"] for r in s.detail(self.sid,0,10)["rows"][:3]],[a["id"],b["id"],c["id"]])
+
+    def test_atomic_paste_and_restore(self):
+        a,b=s.detail(self.sid,0,2)["rows"];col=self.cols[0]["id"]
+        result=self.op({"op":"paste","edits":[{"row":a["id"],"column":col,"value":"A","revision":a["revision"]},{"row":b["id"],"column":col,"value":"B","revision":b["revision"]}]})
+        self.assertEqual([r["values"][col] for r in s.detail(self.sid,0,2)["rows"]],["A","B"])
+        inv=self.op({"op":"restore_rows","rows":result["undo_rows"]})
+        self.assertEqual([r["stored_values"] for r in s.detail(self.sid,0,2)["rows"]],[{},{}])
+        self.op({"op":"restore_rows","rows":inv["undo_rows"]})
+        self.assertEqual([r["values"][col] for r in s.detail(self.sid,0,2)["rows"]],["A","B"])
+        with self.assertRaises(s.Conflict):
+            self.op({"op":"restore_rows","rows":result["undo_rows"]})
+
+    def test_recover_deleted_row_and_protect_notes(self):
+        r=s.detail(self.sid,0,2)["rows"][0];col=self.cols[0]["id"]
+        d=self.op({"op":"cell","row":r["id"],"column":col,"value":"Keep me","revision":r["revision"]})
+        self.op({"op":"delete_row","row":r["id"],"revision":d["revision"]})
+        self.op({"op":"restore_deleted_row","row":r["id"]})
+        restored=s.detail(self.sid,0,2)["rows"][0]
+        self.assertEqual(restored["id"],r["id"])
+        self.assertEqual(restored["values"][col],"Keep me")
+        s.add_comment(self.sid,r["id"],"1","Preserve this note")
+        with self.assertRaises(ValueError):
+            self.op({"op":"delete_row","row":r["id"],"revision":restored["revision"]})
+
+    def test_new_sheet_import_is_atomic_and_idempotent(self):
+        data=[("Imported",["Unit","Notes"],[["00123","hello"],[None,"world"]])]
+        first=s.import_new_sheets(data,"1","token-one")
+        self.assertEqual(first,s.import_new_sheets(data,"1","token-one"))
+        d=s.detail(first[0]["id"],0,10)
+        self.assertEqual(d["total"],2)
+        self.assertEqual(d["rows"][0]["values"][d["sheet"]["columns"][0]["id"]],"00123")
+        self.assertEqual(s.detail(self.sid,0,1)["total"],50)
+        with self.assertRaises(ValueError):
+            s.import_new_sheets([data[0],("Bad",["A"],[["x","y"]])],"1","bad-token")
+        self.assertEqual(len([v for v in s.list_sheets("1",True) if v["name"]=="Imported"]),1)
+
+    def test_workbook_preview_and_selected_import(self):
+        import io
+        from flask import Flask
+        from openpyxl import Workbook
+        from api.routes.fleet_sheets import register
+        app=Flask(__name__)
+        register(app,lambda **kw:({"id":"1","name":"Agent","manager":False},None))
+        wb=Workbook();wb.active.title="First";wb.active.append(["Unit","Status"]);wb.active.append(["00123","Open"])
+        ws=wb.create_sheet("Second");ws.append(["Name"]);ws.append(["Item"])
+        out=io.BytesIO();wb.save(out);raw=out.getvalue()
+        client=app.test_client()
+        def submit(**extra):
+            return client.post("/api/fleet-sheets/import-workbook",data={"file":(io.BytesIO(raw),"export.xlsx"),**extra})
+        p=submit(preview="1")
+        self.assertEqual(p.status_code,200,p.get_json())
+        self.assertEqual([w["name"] for w in p.get_json()["worksheets"]],["First","Second"])
+        d=submit(selection="[1]",token="workbook-test")
+        self.assertEqual(d.status_code,201,d.get_json())
+        self.assertEqual([w["name"] for w in d.get_json()["sheets"]],["Second"])
+        self.assertEqual(submit(selection="[1]",token="workbook-test").get_json(),d.get_json())
