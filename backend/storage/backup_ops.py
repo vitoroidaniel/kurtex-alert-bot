@@ -144,7 +144,13 @@ def backup_lock():
 def status():
     path = DATA/"backup_status.json"
     try:
-        return json.loads(path.read_text())
+        data = json.loads(path.read_text())
+        data["offsite_enabled"] = os.environ.get("KURTEX_OFFSITE_ENABLED") == "1"
+        try:
+            data["restore_drill"] = json.loads((DATA/"restore_drill_status.json").read_text())
+        except (OSError,ValueError):
+            pass
+        return data
     except (OSError, ValueError):
         return {}
 
@@ -200,6 +206,11 @@ def run_backup(reason, prune=False):
             notify_failure(reason, type(exc).__name__)
             raise
         if prune:
+            try:
+                daily_restore_drill(prefix)
+            except Exception as exc:
+                notify_failure("restore drill", type(exc).__name__)
+                print("[DATABASE BACKUP] Restore drill failed",type(exc).__name__,flush=True)
             try:
                 removed = retention()
                 print("[DATABASE BACKUP] Retention removed", removed, "expired recovery points", flush=True)
@@ -460,3 +471,26 @@ def install_expense_constraints(conn):
         conn.execute("CREATE TRIGGER IF NOT EXISTS expense_shape_"+name+" BEFORE "+event+
                      " ON cases WHEN "+kind+" IS NOT NULL"+condition+" AND ("+invalid+
                      ")=1 BEGIN SELECT RAISE(ABORT,'Invalid structured repair expense'); END")
+
+def daily_restore_drill(prefix):
+    """Download and verify a recovery point once per UTC day. Never write the production DB."""
+    p=DATA/"restore_drill_status.json"
+    today=now().date().isoformat()
+    try:
+        if json.loads(p.read_text()).get("day")==today:
+            return
+    except (OSError,ValueError):
+        pass
+    s3,bucket=client()
+    point=read_manifest(s3,bucket,prefix)
+    with tempfile.TemporaryDirectory(prefix="kurtex-restore-drill-") as tmp:
+        for item in point["files"]:
+            download(s3,bucket,item,Path(tmp)/item["name"])
+        with closing(sqlite3.connect((Path(tmp)/"kurtex.sqlite3").resolve().as_uri()+"?mode=ro",uri=True)) as conn:
+            from backend.storage.migration_guard import capture
+            result=capture(conn)
+        status={"day":today,"prefix":prefix,"databases":len(point["files"]),"cases":len(result["cases"]),"cents":result["cents"]}
+    temp=DATA/(".restore-drill-"+uuid.uuid4().hex)
+    temp.write_text(json.dumps(status))
+    os.replace(temp,p)
+    print("[DATABASE BACKUP] RESTORE DRILL VERIFIED",status,flush=True)
