@@ -149,7 +149,9 @@ def status():
 
 def set_status(state, reason, detail=""):
     previous = status()
-    payload = dict(previous, state=state, reason=reason, updated_at=now().isoformat(), detail=detail)
+    stamp = now().isoformat()
+    entry = {"state":state,"reason":reason,"at":stamp,"detail":detail}
+    payload = dict(previous, state=state, reason=reason, updated_at=stamp, detail=detail, events=(previous.get("events", [])+[entry])[-100:])
     if state == "verified":
         payload["last_success"] = payload["updated_at"]
     tmp = DATA/(".backup-status-"+uuid.uuid4().hex)
@@ -283,6 +285,8 @@ def apply_restore(prefix, cid, group, revision, checksum, actor):
     if actual_checksum != checksum:
         raise ValueError("Backup changed. Preview again.")
     values = select_fields(saved,group)
+    # Verify the rollback point before any case write. Recheck revision inside the transaction.
+    run_backup("manual")
     with db.write_tx(DATA) as conn:
         case, actual_revision = live_case(conn,cid)
         if actual_revision != revision:
@@ -321,3 +325,9 @@ def stats(integrity=False):
                 "stored_amounts":conn.execute("SELECT count(*) FROM cases WHERE trim(coalesce(amount,''))!=''").fetchone()[0],
                 "page_count":conn.execute("PRAGMA page_count").fetchone()[0],
                 "audit_records":conn.execute("SELECT count(*) FROM financial_audit").fetchone()[0]}
+
+def case_history(cid):
+    from backend.storage import db
+    with db.read_conn(DATA) as conn:
+        case, _ = live_case(conn, cid)
+        return {"history": (case.get("workspace_history") or [])[-100:], "financial": audit(cid)}
