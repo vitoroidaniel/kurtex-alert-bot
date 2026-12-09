@@ -3605,9 +3605,10 @@ def api_parts_manual_refresh_ai(part_id):
         changes={}
         web, provider=lookup.search_part_web(pn,name,mfg)
         image_provider = None
+        review_candidates = []
         if mode=="photos":
             if visual.enabled():
-                found=visual.search(pn,name,mfg,existing.get("photos",[]),web,urls,force=True,cross_refs=existing.get("oem_numbers",[]))
+                found=visual.search(pn,name,mfg,existing.get("photos",[]),web,urls,force=True,cross_refs=existing.get("oem_numbers",[]),review=review_candidates)
             else:
                 found,image_provider=lookup.search_part_images(pn,name,mfg,existing.get("category",""),8)
             incoming=lookup.filter_product_photos(found,pn,name,mfg)
@@ -3631,7 +3632,9 @@ def api_parts_manual_refresh_ai(part_id):
                 message = "Online search credits are exhausted. Contact an administrator. Saved information was preserved."
             elif provider_problem in ("provider_credentials", "serper_not_configured"):
                 message = "Online search credentials need administrator attention. Saved information was preserved."
-        return jsonify(ok=True,item=updated,mode=mode,changed=bool(changes),message=message,search_status=provider_problem if not changes else None,ai_used=False,photo_count=count,web_hits=len(web),links_parsed=0)
+        if mode == "photos" and not count and review_candidates:
+            message = "Online images found. Review and confirm a matching product photo."
+        return jsonify(ok=True,item=updated,mode=mode,changed=bool(changes),message=message,review_candidates=review_candidates if not count else [],search_status=provider_problem if not changes and not review_candidates else None,ai_used=False,photo_count=count,web_hits=len(web),links_parsed=0)
     except Exception:
         logger.exception("Parts %s refresh failed",mode)
         return jsonify(ok=False,error="Refresh failed. Saved information was not overwritten."),500
