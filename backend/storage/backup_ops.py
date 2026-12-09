@@ -343,3 +343,51 @@ def case_history(cid):
     with db.read_conn(DATA) as conn:
         case, _ = live_case(conn, cid)
         return {"history": (case.get("workspace_history") or [])[-100:], "financial": audit(cid)}
+
+
+def expense_diagnostics(cid=""):
+    """Read-only audit; report data and prior edits are candidates, never live values."""
+    from collections import Counter
+    from backend.ai.fleet_expenses import resolve_case_expense
+    counts = Counter()
+    examples = []
+    with closing(sqlite3.connect((DATA/"kurtex.sqlite3").resolve().as_uri()+"?mode=ro", uri=True)) as conn:
+        query = "SELECT id, amount, data_json FROM cases"
+        rows = conn.execute(query + (" WHERE id=?" if cid else ""), (cid,) if cid else ())
+        for case_id, projected, raw in rows:
+            case = json.loads(raw)
+            resolved = resolve_case_expense(case)
+            counts["scanned"] += 1
+            counts[resolved["status"]] += 1
+            if str(case.get("shop_info") or "").strip() and resolved["status"] == "missing":
+                counts["shop_without_amount"] += 1
+            report = case.get("report_data")
+            report = report if isinstance(report, dict) else {}
+            candidates = {}
+            if str(projected or "").strip() and str(projected).strip() != str(case.get("amount") or "").strip():
+                candidates["projected_amount"] = projected
+            for key in ("amount", "repair_amount"):
+                if report.get(key) is not None and str(report[key]).strip() and str(report[key]).strip() != resolved["legacy_raw"]:
+                    candidates["report_data."+key] = report[key]
+            history = []
+            for event in case.get("workspace_history") or []:
+                if not isinstance(event, dict):
+                    continue
+                for change in event.get("changes") or []:
+                    if isinstance(change, dict) and change.get("field") in ("amount", "repair_amount", "expenses"):
+                        history.append({"date": event.get("created_at"), "field": change["field"],
+                                        "from": change.get("from"), "to": change.get("to")})
+            if candidates:
+                counts["alternate_field_candidates"] += 1
+            if history and resolved["status"] == "missing":
+                counts["missing_with_history"] += 1
+            if cid or (len(examples) < 25 and (candidates or resolved["conflicts"] or
+                       (resolved["status"] == "missing" and history))):
+                examples.append({"case_id": case_id, "resolution": resolved,
+                                 "amount": case.get("amount"), "repair_amount": case.get("repair_amount"),
+                                 "expenses": case.get("expenses"), "alternate_fields": candidates,
+                                 "history": history[-10:]})
+    if cid and not counts["scanned"]:
+        raise LookupError("Case not found in current database.")
+    return {"read_only": True, "counts": dict(counts), "examples": examples,
+            "note": "Alternate fields and history require verification; no values were restored."}

@@ -14,6 +14,16 @@ class ExpenseTests(unittest.TestCase):
         self.assertEqual(amount_cents("0"),0)
         self.assertIsNone(amount_cents("2026-12-04"))
         self.assertIsNone(amount_cents("EUR 50"))
+    def test_legacy_trailing_dollar_amounts(self):
+        for raw, expected in (("450$", 45000), ("1,200.50 $", 120050), ("450$ USD", 45000)):
+            with self.subTest(raw=raw):
+                self.assertEqual(amount_cents(raw), expected)
+                case = {"id": "legacy", "amount": raw, "shop_info": "Repair shop"}
+                result = summarize([case], lambda c: "2026-12-01", "", "2026-12-31")
+                self.assertEqual(result["total_cents"], expected)
+        for raw in ("~500", "450-500", "12,34", "450 EUR", "$450$"):
+            self.assertIsNone(amount_cents(raw))
+
     def test_dedup(self):
         c={"id":"1","amount":"10","issue_text":"tire","workspace_attachments":[{"id":"a","category":"proof","proof_type":"invoice"}]}
         x=summarize([c,c,{"id":"2","amount":""}],lambda c:"2026-12-01","","2026-12-31")

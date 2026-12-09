@@ -2969,6 +2969,8 @@ def api_developer_database():
             result = ops.stats()
         elif cmd == "db integrity":
             result = ops.stats(integrity=True)
+        elif cmd == "expense diagnostics":
+            result = ops.expense_diagnostics(cid)
         elif cmd == "expense history":
             result = {"records": ops.audit(cid or None)}
         elif cmd == "case history":
@@ -5453,6 +5455,8 @@ def api_case_detail():
         for c in matches:
             if c:
                 data = serialize_case(c)
+                from backend.ai.fleet_expenses import resolve_case_expense
+                data['expense_resolution'] = resolve_case_expense(c)
                 try:
                     ki_tags = _cached_case_intelligence_tags()
                     data["ki_tags"] = ki_tags.get(_ki_case_id(c), [])
