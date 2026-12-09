@@ -183,7 +183,8 @@ def format_expenses_summary(expenses):
 def amount_cents(value):
     if value is None or isinstance(value,bool): return None
     text=str(value).strip()
-    if not re.fullmatch(r"(?:USD\s*)?\$?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*(?:USD)?",text,re.I):return None
+    # Legacy cases may store the dollar sign after the number. Do not guess ranges or other currencies.
+    if not re.fullmatch(r"(?:USD\s*)?\$?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*\$?\s*(?:USD)?",text,re.I) or text.count("$") > 1:return None
     try:
         n=Decimal(re.sub(r"USD|\$|,|\s","",text,flags=re.I))
         return int(n*100) if 0<=n<=10000000 else None
