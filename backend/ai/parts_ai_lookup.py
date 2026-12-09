@@ -280,29 +280,94 @@ CATEGORY_HINTS = {
 }
 
 
-def _serper_post(endpoint: str, payload: dict, api_key: str, timeout: float = 6.5) -> dict:
-    req = urllib.request.Request(
-        f"https://google.serper.dev/{endpoint}",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "X-API-KEY": api_key,
-            "Content-Type": "application/json",
-            "User-Agent": "KurtexPartsManual/2.0",
-        },
-        method="POST",
-    )
+def search_provider_configured():
+    return bool(os.getenv("SERPER_API_KEY", "").strip() or os.getenv("SERPAPI_API_KEY", "").strip())
+
+
+def _search_error_kind(status, body=""):
+    """Classify provider failures without logging credentials or response bodies."""
+    text = body.lower()
+    if any(x in text for x in ("credit", "quota", "balance", "subscription", "payment")) or status == 402:
+        return "quota"
+    if status in (401, 403) or any(x in text for x in ("invalid api key", "unauthorized", "authentication")):
+        return "credentials"
+    if status == 429:
+        return "rate_limit"
+    if status == 400:
+        return "bad_request"
+    return "unavailable"
+
+
+def _secondary_search(endpoint, payload, timeout):
+    """Optional independently configured Google search provider; same normalized schema."""
+    from urllib.parse import urlencode
+    key = os.getenv("SERPAPI_API_KEY", "").strip()
+    if not key or endpoint not in ("search", "images"):
+        return None
+    params = {"engine": "google_images" if endpoint == "images" else "google",
+              "q": payload["q"], "gl": payload.get("gl", "us"),
+              "hl": payload.get("hl", "en"), "api_key": key}
     try:
+        req = urllib.request.Request("https://serpapi.com/search.json?" + urlencode(params),
+                                     headers={"Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data=json.loads(resp.read().decode("utf-8"))
-            if not isinstance(data,dict):
-                logger.warning("Serper %s returned unexpected response type",endpoint)
-                return {}
-            if data.get("error") or data.get("message") or (data.get("statusCode") and data.get("statusCode") != 200):
-                logger.warning("Serper %s returned provider error status=%s",endpoint,data.get("statusCode","unknown"))
-            return data
+            data = json.loads(resp.read(2_000_001))
+        if not isinstance(data, dict) or data.get("error"):
+            logger.warning("Secondary search %s returned provider error", endpoint)
+            return None
+        if endpoint == "search":
+            return {"organic": data.get("organic_results") or []}
+        rows = data.get("images_results") or data.get("image_results") or []
+        return {"images": [{"title": p.get("title", ""), "source": p.get("source", ""),
+                            "link": p.get("link", ""), "imageUrl": p.get("original", ""),
+                            "thumbnailUrl": p.get("thumbnail", ""),
+                            "imageWidth": p.get("original_width", 0),
+                            "imageHeight": p.get("original_height", 0)}
+                           for p in rows if isinstance(p, dict)]}
     except Exception as exc:
-        logger.warning("Serper %s lookup failed: %s status=%s", endpoint,type(exc).__name__,getattr(exc,"code","unknown"))
-        return {}
+        # Never log exception text: the URL contains the secondary API key.
+        logger.warning("Secondary search %s failed: %s status=%s", endpoint, type(exc).__name__, getattr(exc, "code", "unknown"))
+        return None
+
+
+def _serper_post(endpoint: str, payload: dict, api_key: str, timeout: float = 6.5) -> dict:
+    from urllib.error import HTTPError
+    reason = "not_configured"
+    if api_key:
+        # Retry a rejected optional-parameter request using only the query.
+        # Quota/auth failures cannot be repaired by repeating the request.
+        for attempt in range(2):
+            data_out = payload if attempt == 0 else {"q": payload["q"]}
+            req = urllib.request.Request(
+                f"https://google.serper.dev/{endpoint}",
+                data=json.dumps(data_out).encode("utf-8"),
+                headers={"X-API-KEY": api_key, "Content-Type": "application/json",
+                         "User-Agent": "KurtexPartsManual/2.0"}, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                if isinstance(data, dict) and not (data.get("error") or data.get("message") or (data.get("statusCode") and data.get("statusCode") != 200)):
+                    return data
+                reason = _search_error_kind(data.get("statusCode") if isinstance(data, dict) else None,
+                                            str(data.get("message") or data.get("error") or "") if isinstance(data, dict) else "")
+                logger.warning("Serper %s provider error: %s", endpoint, reason)
+            except HTTPError as exc:
+                try:
+                    body = exc.read(4096).decode("utf-8", errors="replace")
+                except Exception:
+                    body = ""
+                reason = _search_error_kind(exc.code, body)
+                logger.warning("Serper %s failed: HTTP %s reason=%s", endpoint, exc.code, reason)
+            except Exception as exc:
+                reason = "unavailable"
+                logger.warning("Serper %s failed: %s", endpoint, type(exc).__name__)
+            if reason != "bad_request" or attempt or set(payload) == {"q"}:
+                break
+    fallback = _secondary_search(endpoint, payload, timeout)
+    if fallback is not None:
+        logger.info("Secondary search recovered %s lookup", endpoint)
+        return fallback
+    return {"_provider_error": reason}
 
 
 BAD_IMAGE_URL_PATTERNS = (
@@ -428,7 +493,7 @@ def search_part_images(
 ) -> tuple[list[dict], str]:
     """Multi-query Serper Google Images lookup tuned for high-precision heavy-duty part product photos."""
     api_key = os.getenv("SERPER_API_KEY", "").strip()
-    if not api_key:
+    if not api_key and not search_provider_configured():
         return [], "serper_not_configured"
 
     pn = re.sub(r"[^A-Za-z0-9._\-/ ]+", "", (part_number or "")).strip()[:80]
@@ -549,6 +614,8 @@ def search_part_images(
     results = [{k: v for k, v in item.items() if k != "_score"} for item in ranked]
     if results:
         _IMAGE_CACHE[cache_key] = (time.time(), results)
+    if responses and all(d.get("_provider_error") for d in responses):
+        return [], "provider_" + str(responses[0]["_provider_error"])
     return results, "serper"
 
 
@@ -560,7 +627,7 @@ def search_part_web(
 ) -> tuple[list[dict], str]:
     """Multi-query Serper organic Google Search for part specs, OEM cross-references, and diagnostics."""
     api_key = os.getenv("SERPER_API_KEY", "").strip()
-    if not api_key:
+    if not api_key and not search_provider_configured():
         return [], "serper_not_configured"
 
     pn = re.sub(r"[^A-Za-z0-9._\-/ ]+", "", (part_number or "")).strip()[:80]
@@ -616,6 +683,8 @@ def search_part_web(
 
     results.sort(key=lambda r: (0 if _is_distributor_url(r.get("url") or "") else (1 if r.get("_trusted") else 2)))
     clean_res = [{k: v for k, v in r.items() if k != "_trusted"} for r in results[:16]]
+    if responses and all(d.get("_provider_error") for d in responses):
+        return [], "provider_" + str(responses[0]["_provider_error"])
     return clean_res, "serper"
 
 
