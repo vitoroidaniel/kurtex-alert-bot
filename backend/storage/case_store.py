@@ -866,8 +866,23 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
                         "from": previous, "to": payload["stage"], "created_at": now,
                     })
             elif payload["action"] == "edit":
-                from backend.ai.fleet_expenses import format_expenses_summary, normalize_expenses
+                from backend.ai.fleet_expenses import format_expenses_summary, normalize_expenses, case_total_cents, amount_cents
                 fields = dict(payload["fields"])
+                if "amount" in fields or "expenses" in fields:
+                    previous_total = case_total_cents(case)
+                    proposed = dict(case, **fields)
+                    # The old repair_amount alias must not hide a clear operation.
+                    if "amount" in fields:
+                        proposed.pop("repair_amount", None)
+                    if "amount" in fields and "expenses" not in fields and str(fields.get("amount") or "").strip() != str(case.get("amount") or "").strip():
+                        proposed["expenses"] = []
+                    next_total = case_total_cents(proposed)
+                    if previous_total > 0 and next_total <= 0:
+                        if payload.get("confirm_expense_clear") is not True or payload.get("revision") != workspace_revision(case):
+                            raise ValueError("Existing repair costs were preserved. Explicitly confirm removal after refreshing the case.")
+                        if "repair_amount" in case:
+                            fields["repair_amount"] = ""
+
                 if "amount" in fields and "expenses" not in fields:
                     existing_exp = case.get("expenses")
                     if isinstance(existing_exp, list) and existing_exp and str(fields.get("amount") or "").strip() != str(case.get("amount") or "").strip():

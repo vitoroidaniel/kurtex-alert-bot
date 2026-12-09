@@ -662,6 +662,8 @@ def register_workspace_routes(server):
                             if "shop_info" not in clean_fields:
                                 clean_fields["shop_info"] = ""
                     payload["fields"] = clean_fields
+                    if data.get("confirm_expense_clear") is True:
+                        payload["confirm_expense_clear"] = True
                     base_fields = data.get("base_fields")
                     if isinstance(base_fields, dict):
                         clean_base = {}
