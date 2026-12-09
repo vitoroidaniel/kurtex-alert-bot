@@ -248,3 +248,13 @@ class FleetSheetsTest(unittest.TestCase):
         rev=s.detail(sid,0,1)["sheet"]["revision"]
         for uid in ("300","301","302"):
             self.assertEqual(client.patch(route,json={"op":"column","revision":rev,"name":"Denied","type":"text"},headers={"X-Test-Actor":uid}).status_code,403)
+
+
+    def test_custom_dropdown_option_colors(self):
+        rev=s.detail(self.sid,0,1)["sheet"]["revision"]
+        self.op({"op":"column","revision":rev,"name":"Status","type":"select","options":["Open","Waiting","Done"],"option_colors":{"Open":"#A1B2C3","Waiting":"#abc","Done":"green","Unknown":"#123456"}})
+        d=s.detail(self.sid,0,1)["sheet"]
+        col=d["columns"][-1]
+        self.assertEqual(col["option_colors"],{"Open":"#a1b2c3","Waiting":"#aabbcc","Done":"green"})
+        self.op({"op":"column_properties","revision":d["revision"],"column":col["id"],"option_colors":{"Open":"#123456","Waiting":"url(evil)","Done":["red"]}})
+        self.assertEqual(s.detail(self.sid,0,1)["sheet"]["columns"][-1]["option_colors"],{"Open":"#123456"})
