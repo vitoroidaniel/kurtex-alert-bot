@@ -2955,7 +2955,10 @@ def api_developer_database():
         return jsonify(error="Invalid case or field group."), 400
     signer = URLSafeTimedSerializer(app.secret_key, salt="kurtex-recovery-v1")
     try:
-        if cmd == "backup status":
+        if cmd == "recycle list":
+            from backend.storage import recycle_bin
+            result = {"records": recycle_bin.list_deleted(ops.DATA)}
+        elif cmd == "backup status":
             result = ops.status()
         elif cmd == "logs backup":
             result = {"events": ops.status().get("events", [])}
