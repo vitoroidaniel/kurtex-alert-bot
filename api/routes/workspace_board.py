@@ -726,21 +726,16 @@ def register_workspace_routes(server):
         except Exception:
             logger.exception("Case deletion failed")
             return jsonify({"error": "The case could not be deleted. Please retry."}), 503
-        media_ids = result.pop("media_ids", [])
+        result.pop("media_ids", [])
         cleanup_pending = False
         if mode == "permanent":
+            # The recycle bin keeps the canonical case and attachment references.
+            # Keep local and object-store bytes intact until a separate reviewed purge.
             try:
                 server.fleet_knowledge_store.delete_case(case_id)
-                if folder.exists():
-                    shutil.rmtree(folder)
-                cache = _data_dir() / "telegram_media_cache"
-                for file_id in media_ids:
-                    digest = hashlib.sha256(file_id.encode()).hexdigest()
-                    for ext in (".bin", ".json"):
-                        (cache / (digest + ext)).unlink(missing_ok=True)
             except Exception:
                 cleanup_pending = True
-                logger.exception("Case deleted from database; attachment or search-index cleanup pending for %s", case_id)
+                logger.exception("Case recycled; search-index cleanup pending for %s", case_id)
         return jsonify({"ok": True, **result, "file_cleanup_pending": cleanup_pending})
 
     _ALLOWED_UPLOAD_EXTS = {
