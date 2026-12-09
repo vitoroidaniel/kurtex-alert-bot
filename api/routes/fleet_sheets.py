@@ -18,7 +18,7 @@ def register(app, actor):
 
     @bp.route("/api/fleet-sheets",methods=["GET","POST"])
     def collection():
-        user,error=actor(write=request.method=="POST",manager=request.method=="POST")
+        user,error=actor(write=request.method=="POST")
         if error: return error
         if request.method=="GET":
             return jsonify(sheets=store.list_sheets(user["id"],user["manager"]),can_manage=user["manager"])
@@ -43,7 +43,7 @@ def register(app, actor):
             body=request.get_json(silent=True)
             if not isinstance(body,dict): return jsonify(error="Invalid request"),400
             op=body.get("op","")
-            need="full" if op in ("row","add_rows","insert_row","paste","import") else "write"
+            need="full" if op in ("row","add_rows","insert_row","paste","import","rename","column","format","settings","reorder_column","resize_column","column_properties","delete_column","archive") else "write"
             _require_access(sid,user,need)
             return jsonify(store.mutate(sid,body,user["id"],user["manager"],user.get("name","")))
         except store.Missing: return jsonify(error="Sheet or row not found"),404
