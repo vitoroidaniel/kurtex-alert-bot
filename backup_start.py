@@ -1,0 +1,91 @@
+"""Verified SQLite backups; execute before importing the application."""
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import sqlite3
+import tempfile
+import threading
+import time
+import uuid
+
+DATA = Path(os.environ.get("KURTEX_BACKUP_DATA_DIR", "/app/data"))
+
+def snapshot(source, target):
+    with sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=30) as src:
+        with sqlite3.connect(target) as dst:
+            src.backup(dst, pages=256, sleep=0.1)
+            if dst.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise RuntimeError("SQLite integrity check failed: " + source.name)
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def backup(reason):
+    import boto3
+    from botocore.config import Config
+    files = sorted(DATA.glob("*.sqlite3"))
+    if not (DATA / "kurtex.sqlite3").is_file():
+        raise RuntimeError("Production database not found; refusing to start")
+    s3 = boto3.client("s3", endpoint_url=os.environ["KURTEX_BACKUP_ENDPOINT"],
+        aws_access_key_id=os.environ["KURTEX_BACKUP_ACCESS_KEY"],
+        aws_secret_access_key=os.environ["KURTEX_BACKUP_SECRET_KEY"],
+        region_name=os.environ.get("KURTEX_BACKUP_REGION", "auto"),
+        config=Config(signature_version="s3v4", s3={"addressing_style": os.environ.get("KURTEX_BACKUP_ADDRESSING", "virtual")},
+                      connect_timeout=10, read_timeout=60, retries={"max_attempts": 3}))
+    bucket = os.environ["KURTEX_BACKUP_BUCKET"]
+    now = dt.datetime.now(dt.timezone.utc)
+    stamp = now.strftime("%Y%m%dT%H%M%SZ")
+    prefix = "sqlite/" + stamp + "-" + reason + "-" + uuid.uuid4().hex[:12] + "/"
+    manifest = {"created_at": now.isoformat(), "reason": reason, "deployment": os.environ.get("RAILWAY_DEPLOYMENT_ID", ""), "commit": os.environ.get("RAILWAY_GIT_COMMIT_SHA", ""), "files": []}
+    with tempfile.TemporaryDirectory(prefix="kurtex-backup-") as directory:
+        for source in files:
+            target = Path(directory) / source.name
+            snapshot(source, target)
+            checksum = digest(target)
+            size = target.stat().st_size
+            key = prefix + source.name
+            with target.open("rb") as stream:
+                s3.put_object(Bucket=bucket, Key=key, Body=stream, Metadata={"sha256": checksum})
+            response = s3.get_object(Bucket=bucket, Key=key)
+            h = hashlib.sha256()
+            count = 0
+            body = response["Body"]
+            try:
+                for chunk in iter(lambda: body.read(1024 * 1024), b""):
+                    h.update(chunk)
+                    count += len(chunk)
+            finally:
+                body.close()
+            if count != size or h.hexdigest() != checksum:
+                raise RuntimeError("Remote backup verification failed: " + source.name)
+            manifest["files"].append({"name": source.name, "key": key, "size": size, "sha256": checksum})
+    s3.put_object(Bucket=bucket, Key=prefix+"manifest.json", Body=json.dumps(manifest).encode(), ContentType="application/json")
+    print("[DATABASE BACKUP] VERIFIED", prefix, len(files), "databases", flush=True)
+    return prefix
+
+def periodic():
+    while True:
+        time.sleep(3600)
+        try:
+            backup("hourly")
+        except Exception as exc:
+            print("[DATABASE BACKUP] FAILED:", type(exc).__name__, flush=True)
+
+def main():
+    if os.environ.get("KURTEX_BACKUP_REQUIRED") == "1":
+        backup("pre-start")
+        threading.Thread(target=periodic, daemon=True, name="database-backup").start()
+    elif os.environ.get("RAILWAY_ENVIRONMENT_NAME", "").lower() == "production":
+        raise RuntimeError("Production backups must be enabled")
+    runpy.run_path("bot.py", run_name="__main__")
+
+if __name__ == "__main__":
+    main()
