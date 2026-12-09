@@ -324,3 +324,27 @@ class FleetSheetsTest(unittest.TestCase):
         self.assertEqual(d.status_code,201,d.get_json())
         self.assertEqual([w["name"] for w in d.get_json()["sheets"]],["Second"])
         self.assertEqual(submit(selection="[1]",token="workbook-test").get_json(),d.get_json())
+
+
+    def test_direct_column_move_undo_and_conflict(self):
+        before=s.detail(self.sid,0,1)["sheet"]
+        a,b,c,*tail=[x["id"] for x in before["columns"]]
+        moved=self.op({"op":"reorder_column","column":a,"target":c,"after":True,"revision":before["revision"]},False)
+        self.assertEqual([x["id"] for x in s.detail(self.sid,0,1)["sheet"]["columns"]],[b,c,a,*tail])
+        with self.assertRaises(s.Conflict):
+            self.op({"op":"reorder_column",**moved["inverse"],"revision":before["revision"]},False)
+        restored=self.op({"op":"reorder_column",**moved["inverse"],"revision":moved["revision"]},False)
+        self.assertEqual([x["id"] for x in s.detail(self.sid,0,1)["sheet"]["columns"]],[a,b,c,*tail])
+        self.op({"op":"reorder_column",**restored["inverse"],"revision":restored["revision"]},False)
+        self.assertEqual([x["id"] for x in s.detail(self.sid,0,1)["sheet"]["columns"]],[b,c,a,*tail])
+
+    def test_fill_range_rejects_conflict_atomically(self):
+        col=self.cols[0]["id"]
+        a,b,c=s.detail(self.sid,0,3)["rows"]
+        changed=self.op({"op":"cell","row":c["id"],"column":col,"value":"Other agent","revision":c["revision"]})
+        with self.assertRaises(s.Conflict):
+            self.op({"op":"paste","edits":[{"row":b["id"],"column":col,"value":"Fill","revision":b["revision"]},{"row":c["id"],"column":col,"value":"Fill","revision":c["revision"]}]})
+        fresh=s.detail(self.sid,0,3)["rows"]
+        self.assertEqual(fresh[1]["stored_values"],{})
+        self.assertEqual(fresh[2]["values"][col],"Other agent")
+        self.assertEqual(fresh[2]["revision"],changed["revision"])
