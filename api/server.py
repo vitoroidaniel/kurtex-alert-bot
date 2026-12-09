@@ -2933,7 +2933,6 @@ def _developer_only():
 @app.route("/api/developer/database", methods=["POST"])
 def api_developer_database():
     from backend.storage import backup_ops as ops, security_events
-    from backend.storage.user_store import get_user
     from itsdangerous import URLSafeTimedSerializer, BadData
     actor = session.get("user") or {}
     if not actor.get("id"):
@@ -3003,7 +3002,8 @@ def api_developer_database():
                 raise ValueError("Preview expired. Preview again.")
             if token.get("actor") != str(actor["id"]):
                 raise ValueError("Preview belongs to another developer.")
-            result = ops.apply_restore(token["prefix"],token["case_id"],token["group"],token["revision"],token["checksum"],dict(stored,id=actor["id"]))
+            cid = token["case_id"]
+            result = ops.apply_restore(token["prefix"],cid,token["group"],token["revision"],token["checksum"],dict(stored,id=actor["id"]))
         else:
             return jsonify(error="Unsupported operation."), 400
         if isinstance(cmd,str):
