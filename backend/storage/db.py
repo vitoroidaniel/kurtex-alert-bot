@@ -834,7 +834,7 @@ def get_events_since(cursor: int, limit: int = 120, data_dir: Path | str | None 
 
 
 
-def _ensure_ready(data_dir: Path | str | None = None) -> tuple[sqlite3.Connection, Path]:
+def _ensure_ready(data_dir: Path | str | None = None, *, force_migrations: bool = False) -> tuple[sqlite3.Connection, Path]:
     d = get_data_dir(data_dir)
     db_path = d / "kurtex.sqlite3"
     marker = d / ".kurtex-db-initialized"
@@ -844,10 +844,10 @@ def _ensure_ready(data_dir: Path | str | None = None) -> tuple[sqlite3.Connectio
             f"Previously initialized database {db_path} is missing; refusing to recreate empty storage."
         )
     conn = _open_connection(db_path)
-    if resolved not in _INITIALIZED_DBS or not marker.exists():
+    if force_migrations or resolved not in _INITIALIZED_DBS or not marker.exists():
         with _INIT_LOCK:
-            if resolved not in _INITIALIZED_DBS or not marker.exists():
-                if db_path.exists() and marker.exists():
+            if force_migrations or resolved not in _INITIALIZED_DBS or not marker.exists():
+                if not force_migrations and db_path.exists() and marker.exists():
                     try:
                         meta_rows = {
                             r["key"]: r["value"]
@@ -868,6 +868,9 @@ def _ensure_ready(data_dir: Path | str | None = None) -> tuple[sqlite3.Connectio
                         conn.execute("PRAGMA journal_mode=WAL")
                         conn.execute("BEGIN IMMEDIATE")
                         try:
+                            from backend.storage import migration_guard as guard
+                            before = guard.capture(conn)
+                            fk_before = set(tuple(r) for r in conn.execute("PRAGMA foreign_key_check"))
                             for stmt in _SCHEMA_SQL.split(";"):
                                 sql = stmt.strip()
                                 if sql:
@@ -875,6 +878,10 @@ def _ensure_ready(data_dir: Path | str | None = None) -> tuple[sqlite3.Connectio
                             _migrate_bot_feedback_columns(conn)
                             _migrate_legacy_json(conn, d)
                             _migrate_live_board_schema(conn)
+                            guard.check_integrity(conn)
+                            if not set(tuple(r) for r in conn.execute("PRAGMA foreign_key_check")) <= fk_before:
+                                raise guard.MigrationSafetyError("Migration introduced foreign key violations")
+                            guard.validate(before, guard.capture(conn))
                             conn.execute("COMMIT")
                         except BaseException:
                             try:
