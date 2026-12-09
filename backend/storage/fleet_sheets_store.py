@@ -345,7 +345,20 @@ def mutate(sid,body,actor,manager,actor_name=""):
     with write_tx() as db:
         s=sheet(db,sid)
         if op in ("rename","column","archive","format","settings","reorder_column","resize_column","column_properties","delete_column"):
-            if not manager: raise PermissionError("Manager access required")
+            if not manager:
+                acc=_access_from_settings(settings(db,sid))
+                if acc["members"].get(str(actor),acc["default_level"])!="full":
+                    raise PermissionError("Full sheet access required")
+                if op in ("archive","delete_column"):
+                    raise PermissionError("Manager access required")
+                if op=="column" and body.get("locked"):
+                    raise PermissionError("Only managers can lock columns")
+                if op in ("column_properties","format"):
+                    target=next((c for c in json.loads(s["columns_json"]) if c["id"]==body.get("column")),None)
+                    if target and target.get("locked"):
+                        raise PermissionError("Column is locked")
+                    if op=="column_properties" and body.get("locked"):
+                        raise PermissionError("Only managers can lock columns")
             if type(body.get("revision")) is not int or body.get("revision")!=s["revision"]: raise Conflict()
             if op=="rename":
                 db.execute("UPDATE fleet_sheets SET name=?,revision=revision+1 WHERE id=?",(clean_name(body.get("name")),sid))
@@ -366,6 +379,8 @@ def mutate(sid,body,actor,manager,actor_name=""):
                     if not isinstance(r,dict) or not isinstance(r.get("source"),str) or not isinstance(r.get("target"),str) or r.get("source") not in checks or r.get("target") not in checks or r["source"]==r["target"]: raise ValueError("Rules require distinct checkbox columns")
                     rules.append({"source":r["source"],"target":r["target"]})
                 prev_cfg=settings(db,sid)
+                if not manager and rules!=prev_cfg.get("rules",[]):
+                    raise PermissionError("Only managers can change shared automation rules")
                 next_cfg={"views":views,"rules":rules}
                 if "access" in prev_cfg: next_cfg["access"]=prev_cfg["access"]
                 db.execute("INSERT INTO fleet_sheet_settings(sheet_id,data_json) VALUES(?,?) ON CONFLICT(sheet_id) DO UPDATE SET data_json=excluded.data_json",(sid,json.dumps(next_cfg)))
