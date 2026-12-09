@@ -175,6 +175,31 @@ def create(name,actor):
         audit(db,sid,actor,"create")
     return sid
 
+def import_new_sheets(workbooks, actor, token):
+    """Create selected worksheet grids atomically; repeated requests are idempotent."""
+    init()
+    if not isinstance(token,str) or not 1<=len(token)<=100: raise ValueError("Invalid import token")
+    if not 1<=len(workbooks)<=20: raise ValueError("Select 1–20 worksheets")
+    with write_tx() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS fleet_sheet_import_receipts(actor TEXT NOT NULL, token TEXT NOT NULL, result_json TEXT NOT NULL, PRIMARY KEY(actor,token))")
+        receipt=db.execute("SELECT result_json FROM fleet_sheet_import_receipts WHERE actor=? AND token=?",(actor,token)).fetchone()
+        if receipt: return json.loads(receipt[0])
+        result=[]
+        for name,headers,records in workbooks:
+            name=clean_name(name)
+            if not 1<=len(headers)<=100 or len(records)>2000: raise ValueError("Import limit: 100 columns and 2,000 rows per worksheet")
+            cols=[{"id":uuid.uuid4().hex,"name":clean_name(h),"type":"text","format":clean_column_format({}),"locked":False} for h in headers]
+            sid=uuid.uuid4().hex
+            db.execute("INSERT INTO fleet_sheets(id,name,columns_json,created_by) VALUES(?,?,?,?)",(sid,name,json.dumps(cols),actor))
+            for i,record in enumerate(records):
+                if len(record)!=len(cols): raise ValueError("Invalid row width")
+                vals={c["id"]:validate(c,v) for c,v in zip(cols,record) if v is not None}
+                db.execute("INSERT INTO fleet_sheet_rows(id,sheet_id,position,values_json) VALUES(?,?,?,?)",(uuid.uuid4().hex,sid,i+1,json.dumps(vals,allow_nan=False)))
+            audit(db,sid,actor,"import_new_sheet")
+            result.append({"id":sid,"name":name,"rows":len(records),"columns":len(cols)})
+        db.execute("INSERT INTO fleet_sheet_import_receipts(actor,token,result_json) VALUES(?,?,?)",(actor,token,json.dumps(result)))
+        return result
+
 def settings(db,sid):
     r=db.execute("SELECT data_json FROM fleet_sheet_settings WHERE sheet_id=?",(sid,)).fetchone()
     return json.loads(r[0]) if r else {"views":[],"rules":[]}
@@ -525,6 +550,36 @@ def mutate(sid,body,actor,manager,actor_name=""):
             n=body.get("count",50)
             if type(n) is not int or not 1<=n<=500: raise ValueError("Add 1–500 rows")
             append_blank_rows(db,sid,n)
+        elif op=="move_row":
+            if not manager:
+                acc=_access_from_settings(settings(db,sid))
+                if acc["members"].get(str(actor),acc["default_level"])!="full": raise PermissionError("Full sheet access required")
+            expected=body.get("cursor")
+            actual=db.execute("SELECT COALESCE(MAX(id),0) FROM fleet_sheet_audit WHERE sheet_id=?",(sid,)).fetchone()[0]
+            if type(expected) is not int or expected!=actual: raise Conflict()
+            ordered=db.execute("SELECT id,position FROM fleet_sheet_rows WHERE sheet_id=? ORDER BY position,id",(sid,)).fetchall()
+            ids=[r["id"] for r in ordered]
+            source,target=body.get("row"),body.get("target")
+            if source not in ids or target not in ids: raise Missing()
+            if source==target: raise ValueError("Choose a different row")
+            idx=ids.index(source)
+            inverse={"row":source,"target":ids[idx+1] if idx+1<len(ids) else ids[idx-1],"below":idx==len(ids)-1}
+            moved=list(ids);moved.remove(source);moved.insert(moved.index(target)+(1 if body.get("below") is True else 0),source)
+            db.executemany("UPDATE fleet_sheet_rows SET position=? WHERE sheet_id=? AND id=?",[(ordered[i]["position"],sid,rid) for i,rid in enumerate(moved) if rid!=ids[i]])
+        elif op=="restore_rows":
+            entries=body.get("rows")
+            if not isinstance(entries,list) or not 1<=len(entries)<=1000: raise ValueError("Invalid restore")
+            cols=json.loads(s["columns_json"]);restored=[];seen=set()
+            for entry in entries:
+                if not isinstance(entry,dict) or not isinstance(entry.get("row"),str) or entry["row"] in seen: raise ValueError("Invalid row")
+                rid=entry["row"];seen.add(rid)
+                r=db.execute("SELECT * FROM fleet_sheet_rows WHERE sheet_id=? AND id=?",(sid,rid)).fetchone()
+                if not r: raise Missing()
+                if type(entry.get("revision")) is not int or entry["revision"]!=r["revision"]: raise Conflict()
+                before=json.loads(r["values_json"]);vals=validated_values(cols,entry.get("values"))
+                protect_locked(cols,before,vals,manager)
+                db.execute("UPDATE fleet_sheet_rows SET values_json=?,revision=revision+1 WHERE id=?",(json.dumps(vals,allow_nan=False),rid))
+                restored.append({"row":rid,"revision":r["revision"]+1,"values":before})
         elif op=="insert_row":
             r=db.execute("SELECT * FROM fleet_sheet_rows WHERE sheet_id=? AND id=?",(sid,body.get("row"))).fetchone()
             if not r: raise Missing()
@@ -561,10 +616,12 @@ def mutate(sid,body,actor,manager,actor_name=""):
                 if type(e.get("revision")) is not int or rev!=e["revision"]: raise Conflict()
                 vals[e["column"]]=validate(lookup[e["column"]],e.get("value"))
             cfg=settings(db,sid)
-            for rid,(_,vals,original) in grouped.items():
+            restored=[]
+            for rid,(rev,vals,original) in grouped.items():
                 vals=rules_apply(cfg,vals)
                 protect_locked(cols,original,vals,manager)
                 db.execute("UPDATE fleet_sheet_rows SET values_json=?,revision=revision+1 WHERE id=?",(json.dumps(vals,allow_nan=False),rid))
+                restored.append({"row":rid,"revision":rev+1,"values":original})
         elif op in ("row","import"):
             cols=json.loads(s["columns_json"])
             incoming=body.get("rows") if op=="import" else [body.get("values",{})]
@@ -604,6 +661,10 @@ def mutate(sid,body,actor,manager,actor_name=""):
         new_cursor=audit(db,sid,actor,op,actor_name)
         if op in ("cell","restore"):
             return {"ok":True,"revision":r["revision"]+1,"cursor":new_cursor,"values":display_values(json.loads(s["columns_json"]),values),"stored_values":values,"before":before}
+        if op in ("paste","restore_rows"):
+            return {"ok":True,"cursor":new_cursor,"undo_rows":restored}
+        if op=="move_row":
+            return {"ok":True,"cursor":new_cursor,"inverse":inverse}
         if op=="style":
             return {"ok":True,"revision":r["revision"]+1,"cursor":new_cursor,"style":st}
         return {"ok":True,"cursor":new_cursor}
