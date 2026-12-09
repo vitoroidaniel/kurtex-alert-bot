@@ -1,6 +1,7 @@
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -69,8 +70,8 @@ class BackupOperationsTests(unittest.TestCase):
         self.assertEqual(set(value),set(ops.FIELDS["expenses"]))
 
     def test_selective_restore_preserves_unrelated_case_and_rejects_stale_preview(self):
-        from backend.storage import db, case_store
-        with tempfile.TemporaryDirectory() as folder, patch.object(ops,"DATA",Path(folder)):
+        with tempfile.TemporaryDirectory() as folder, patch.object(ops,"DATA",Path(folder)), patch.dict(os.environ,{"DATA_DIR":folder}):
+            from backend.storage import db, case_store
             data_dir=Path(folder)
             case={"id":"case-1","status":"reported","opened_at":"2026-12-01T00:00:00Z",
                   "updated_at":"2026-12-01T00:00:00Z","unit_number":"T123","amount":"",
