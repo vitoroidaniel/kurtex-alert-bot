@@ -2929,6 +2929,79 @@ def _developer_only():
     user = session.get("user") or {}
     return user.get("role") == "developer" or _current_viewer_role(user) == "developer"
 
+
+@app.route("/api/developer/database", methods=["POST"])
+def api_developer_database():
+    from backend.storage import backup_ops as ops
+    from backend.storage.user_store import get_user
+    from itsdangerous import URLSafeTimedSerializer, BadData
+    actor = session.get("user") or {}
+    if not actor.get("id"):
+        return jsonify(error="Sign in required."), 401
+    stored = get_user(actor["id"])
+    if not stored or stored.get("role") != "developer":
+        return jsonify(error="Developer permission required."), 403
+    csrf = _feedback_csrf_error()
+    if csrf:
+        return csrf
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="Invalid request."), 400
+    cmd = data.get("command")
+    cid = data.get("case_id", "")
+    prefix = data.get("prefix", "")
+    group = data.get("group", "expenses")
+    if not isinstance(cid, str) or len(cid) > 128 or not isinstance(group, str) or group not in ops.FIELDS:
+        return jsonify(error="Invalid case or field group."), 400
+    signer = URLSafeTimedSerializer(app.secret_key, salt="kurtex-recovery-v1")
+    try:
+        if cmd == "backup status":
+            result = ops.status()
+        elif cmd == "backup list":
+            result = {"points": [{**p, "files": len(p["files"]), "size": sum(x["size"] for x in p["files"])} for p in ops.list_points()]}
+        elif cmd == "backup now":
+            result = {"prefix": ops.run_backup("manual")}
+        elif cmd == "backup verify":
+            result = ops.verify_point(prefix)
+        elif cmd == "db stats":
+            result = ops.stats()
+        elif cmd == "db integrity":
+            result = ops.stats(integrity=True)
+        elif cmd in ("expense history", "case history"):
+            if cmd == "case history" and not cid:
+                raise ValueError("Enter a case ID.")
+            result = {"records": ops.audit(cid or None)}
+        elif cmd == "restore preview":
+            if not cid:
+                raise ValueError("Enter a case ID.")
+            result = ops.preview(prefix, cid, group)
+            result["token"] = signer.dumps({"actor":str(actor["id"]), "prefix":prefix, "case_id":cid, "group":group,
+                                           "revision":result.pop("revision"), "checksum":result.pop("checksum")})
+        elif cmd == "restore apply":
+            if data.get("confirm") is not True:
+                raise ValueError("Explicit restore confirmation is required.")
+            try:
+                token = signer.loads(data.get("token",""), max_age=600)
+            except (BadData, TypeError):
+                raise ValueError("Preview expired. Preview again.")
+            if token.get("actor") != str(actor["id"]):
+                raise ValueError("Preview belongs to another developer.")
+            result = ops.apply_restore(token["prefix"],token["case_id"],token["group"],token["revision"],token["checksum"],stored)
+        else:
+            return jsonify(error="Unsupported operation."), 400
+        response = jsonify(result)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except LookupError as exc:
+        return jsonify(error=str(exc)), 404
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except BlockingIOError:
+        return jsonify(error="A backup is already running. Try again shortly."), 409
+    except Exception:
+        logger.exception("Database operations command failed: %s", cmd if isinstance(cmd, str) else "invalid")
+        return jsonify(error="Database operation failed. Check backup status and Railway logs."), 503
+
 _DEV_SERVER_STARTED_AT = time.time()
 
 
