@@ -213,6 +213,7 @@ def financial_sql(ref):
 def install_audit():
     """Persist all canonical financial changes, including direct SQL and case deletion."""
     old, new = financial_sql("OLD"), financial_sql("NEW")
+    actor = "CASE WHEN json_extract(NEW.data_json,\'$.workspace_history[#-1].created_at\') = NEW.updated_at THEN coalesce(json_extract(NEW.data_json,\'$.workspace_history[#-1].author_id\'),\'\') ELSE \'\' END"
     with closing(sqlite3.connect(DATA/"kurtex.sqlite3", timeout=30)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("""CREATE TABLE IF NOT EXISTS financial_audit (
@@ -220,13 +221,16 @@ def install_audit():
             before_json TEXT, after_json TEXT, created_at TEXT NOT NULL,
             actor_id TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '')""")
         conn.execute("CREATE INDEX IF NOT EXISTS financial_audit_case ON financial_audit(case_id,id)")
+        if not conn.execute("SELECT 1 FROM financial_audit LIMIT 1").fetchone():
+            conn.execute("INSERT INTO financial_audit(case_id,event,after_json,created_at) SELECT cases.id,\'baseline\',"+financial_sql("cases")+",strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\') FROM cases WHERE trim(coalesce(cases.amount,\'\')) != \'\' OR coalesce(json_extract(cases.data_json,\'$.repair_amount\'),\'\') != \'\' OR coalesce(json_array_length(json_extract(cases.data_json,\'$.expenses\')),0)>0")
         for name, event, caseid, before, after, condition in (
             ("insert","INSERT","NEW.id","NULL",new,""),
             ("update","UPDATE OF data_json","NEW.id",old,new," WHEN "+old+" IS NOT "+new),
             ("delete","DELETE","OLD.id",old,"NULL",""),
         ):
+            actor_sql = actor if name != "delete" else "\'\'"
             conn.execute("CREATE TRIGGER IF NOT EXISTS financial_audit_"+name+" AFTER "+event+" ON cases"+condition+
-                         " BEGIN INSERT INTO financial_audit(case_id,event,before_json,after_json,created_at) VALUES("+caseid+",'"+name+"',"+before+","+after+",strftime('%Y-%m-%dT%H:%M:%fZ','now')); END")
+                         " BEGIN INSERT INTO financial_audit(case_id,event,before_json,after_json,created_at,actor_id) VALUES("+caseid+",'"+name+"',"+before+","+after+",strftime('%Y-%m-%dT%H:%M:%fZ','now'),"+actor_sql+"); END")
         conn.execute("""CREATE TRIGGER IF NOT EXISTS financial_audit_projected_amount AFTER UPDATE OF amount ON cases
             WHEN OLD.amount IS NOT NEW.amount AND OLD.data_json IS NEW.data_json
             BEGIN INSERT INTO financial_audit(case_id,event,before_json,after_json,created_at)
@@ -263,12 +267,20 @@ def select_fields(case, group):
         if values[key] is None:
             values[key] = [] if key == "expenses" else ""
     if group == "expenses":
-        from backend.ai.fleet_expenses import case_total_cents
+        from backend.ai.fleet_expenses import case_total_cents, normalize_expenses, expenses_total_str
         cents = case_total_cents(case)
-        if cents > 0 and not values["expenses"]:
-            values["amount"] = f"{cents//100}.{cents%100:02d}"
+        if cents <= 0:
+            raise ValueError("Selected recovery point has no positive repair cost. Refusing to erase current expenses.")
+        values["amount"] = f"{cents//100}.{cents%100:02d}"
+        existing = normalize_expenses(values["expenses"], strict=True)
+        if not existing or not expenses_total_str(existing):
             values["expenses"] = [{"id":"legacy-recovery","type":"Shop repair" if values["shop_info"] else "Other",
-                                   "shop":values["shop_info"] or "", "amount":values["amount"]}]
+                                   "shop":str(values["shop_info"] or "")[:500], "amount":values["amount"]}]
+        else:
+            if expenses_total_str(existing) != values["amount"]:
+                raise ValueError("Backup expense totals conflict. Review this case manually.")
+            values["expenses"] = existing
+        values["repair_amount"] = ""
     return values
 
 def preview(prefix, cid, group):
