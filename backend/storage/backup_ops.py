@@ -236,6 +236,7 @@ def install_audit():
             WHEN OLD.amount IS NOT NEW.amount AND OLD.data_json IS NEW.data_json
             BEGIN INSERT INTO financial_audit(case_id,event,before_json,after_json,created_at)
             VALUES(NEW.id,\'projected_amount\',json_object(\'amount\',OLD.amount),json_object(\'amount\',NEW.amount),strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\')); END""")
+        install_expense_constraints(conn)
         for verb in ("UPDATE","DELETE"):
             conn.execute("CREATE TRIGGER IF NOT EXISTS financial_audit_no_"+verb.lower()+" BEFORE "+verb+" ON financial_audit BEGIN SELECT RAISE(ABORT, \'Financial audit is append-only\'); END")
         conn.commit()
@@ -431,3 +432,31 @@ def validate_deleted_case(conn, case, cid):
                 raise ValueError("A historical child record already exists. Review manually.")
     if case.get("workspace_request_id") and conn.execute("SELECT 1 FROM cases WHERE workspace_request_id=?",(case["workspace_request_id"],)).fetchone():
         raise ValueError("Case request identity is already in use.")
+
+def install_expense_constraints(conn):
+    """Enforce structured item validity only on new or changed breakdowns; preserve legacy raw amounts."""
+    path = "$.expenses"
+    value = "json_extract(NEW.data_json,'"+path+"')"
+    kind = "json_type(NEW.data_json,'"+path+"')"
+    # Numeric strings produced by normalize_expenses; no currency guesses, negatives, NaN or ranges.
+    invalid = """CASE WHEN json_type(NEW.data_json,'$.expenses') NOT IN ('array','null') THEN 1
+        WHEN json_array_length(NEW.data_json,'$.expenses') > 50 THEN 1
+        WHEN EXISTS (SELECT 1 FROM json_each(NEW.data_json,'$.expenses') AS item
+          WHERE CASE WHEN item.type <> 'object' THEN 1 ELSE
+            CASE WHEN coalesce(json_extract(item.value,'$.type'),'') NOT IN
+              ('Road service','Towing','Shop repair','Parts','Tires','Diagnostics','Other')
+            OR coalesce(length(json_extract(item.value,'$.shop')),0)>500
+            OR (coalesce(json_extract(item.value,'$.amount'),'') <> '' AND (
+              typeof(json_extract(item.value,'$.amount')) NOT IN ('text','integer','real')
+              OR trim(CAST(json_extract(item.value,'$.amount') AS TEXT)) GLOB '*[^0-9.]*'
+              OR trim(CAST(json_extract(item.value,'$.amount') AS TEXT)) NOT GLOB '*[0-9]*'
+              OR length(CAST(json_extract(item.value,'$.amount') AS TEXT))-length(replace(CAST(json_extract(item.value,'$.amount') AS TEXT),'.',''))>1
+              OR (instr(CAST(json_extract(item.value,'$.amount') AS TEXT),'.')>0 AND length(substr(CAST(json_extract(item.value,'$.amount') AS TEXT),instr(CAST(json_extract(item.value,'$.amount') AS TEXT),'.')+1))>2)
+              OR CAST(json_extract(item.value,'$.amount') AS REAL)>10000000
+            )) THEN 1 ELSE 0 END END) THEN 1
+        WHEN (SELECT coalesce(sum(CAST(json_extract(item.value,'$.amount') AS REAL)),0)
+            FROM json_each(NEW.data_json,'$.expenses') AS item WHERE item.type='object') > 10000000 THEN 1 ELSE 0 END"""
+    for name,event,condition in (("insert","INSERT",""),("update","UPDATE OF data_json"," AND ("+value+" IS NOT json_extract(OLD.data_json,'"+path+"'))")):
+        conn.execute("CREATE TRIGGER IF NOT EXISTS expense_shape_"+name+" BEFORE "+event+
+                     " ON cases WHEN "+kind+" IS NOT NULL"+condition+" AND ("+invalid+
+                     ")=1 BEGIN SELECT RAISE(ABORT,'Invalid structured repair expense'); END")
