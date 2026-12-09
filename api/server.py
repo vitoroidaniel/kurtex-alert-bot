@@ -2957,6 +2957,8 @@ def api_developer_database():
     try:
         if cmd == "backup status":
             result = ops.status()
+        elif cmd == "logs backup":
+            result = {"events": ops.status().get("events", [])}
         elif cmd == "backup list":
             result = {"points": [{**p, "files": len(p["files"]), "size": sum(x["size"] for x in p["files"])} for p in ops.list_points()]}
         elif cmd == "backup now":
@@ -2967,10 +2969,12 @@ def api_developer_database():
             result = ops.stats()
         elif cmd == "db integrity":
             result = ops.stats(integrity=True)
-        elif cmd in ("expense history", "case history"):
-            if cmd == "case history" and not cid:
-                raise ValueError("Enter a case ID.")
+        elif cmd == "expense history":
             result = {"records": ops.audit(cid or None)}
+        elif cmd == "case history":
+            if not cid:
+                raise ValueError("Enter a case ID.")
+            result = ops.case_history(cid)
         elif cmd == "restore preview":
             if not cid:
                 raise ValueError("Enter a case ID.")
