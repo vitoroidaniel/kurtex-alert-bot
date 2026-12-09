@@ -76,13 +76,16 @@ def periodic():
     while True:
         time.sleep(3600)
         try:
-            backup("hourly")
+            from backend.storage.backup_ops import run_backup
+            run_backup("hourly", prune=True)
         except Exception as exc:
             print("[DATABASE BACKUP] FAILED:", type(exc).__name__, flush=True)
 
 def main():
     if os.environ.get("KURTEX_BACKUP_REQUIRED") == "1":
-        backup("pre-start")
+        from backend.storage.backup_ops import run_backup, install_audit
+        run_backup("pre-start")
+        install_audit()
         threading.Thread(target=periodic, daemon=True, name="database-backup").start()
     elif os.environ.get("RAILWAY_ENVIRONMENT_NAME", "").lower() == "production":
         raise RuntimeError("Production backups must be enabled")
