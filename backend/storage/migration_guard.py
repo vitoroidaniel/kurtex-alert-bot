@@ -44,6 +44,8 @@ def capture(conn):
             result["children"][table] = set(tuple(r) for r in conn.execute("SELECT id,case_id FROM "+table))
     if table_exists(conn,"financial_audit"):
         result["audit"] = {r[0]:tuple(r) for r in conn.execute("SELECT id,case_id,event,before_json,after_json,created_at,actor_id,source FROM financial_audit")}
+    if table_exists(conn,"case_recycle_bin"):
+        result["recycle"] = {r[0]:tuple(r) for r in conn.execute("SELECT id,case_id,snapshot_json,sha256,deleted_at,actor_id,actor_name FROM case_recycle_bin")}
     return result
 
 def validate(before, after):
@@ -66,6 +68,9 @@ def validate(before, after):
     for key,record in before["audit"].items():
         if after["audit"].get(key)!=record:
             raise MigrationSafetyError("Migration would alter financial audit history")
+    for key,record in before.get("recycle",{}).items():
+        if after.get("recycle",{}).get(key)!=record:
+            raise MigrationSafetyError("Migration would alter recycle bin records")
     if after["cents"] < before["cents"]:
         raise MigrationSafetyError("Migration would reduce financial totals")
     return {"cases_before":len(old),"cases_after":len(new),"cents_before":before["cents"],"cents_after":after["cents"]}

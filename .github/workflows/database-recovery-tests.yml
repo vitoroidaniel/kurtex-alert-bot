@@ -1,7 +1,7 @@
 name: Database recovery tests
 on:
   push:
-    branches: [master, database-recovery-console, database-safety-gate]
+    branches: [master, database-recovery-console, database-safety-gate, data-protection-phase-2]
   pull_request:
     branches: [master]
 permissions:

@@ -260,6 +260,10 @@ def live_case(conn, cid):
     return json.loads(raw), hashlib.sha256(raw.encode()).hexdigest()
 
 def historical_case(prefix, cid):
+    if prefix == "recycle-bin":
+        from backend.storage import db, recycle_bin
+        with db.read_conn(DATA) as conn:
+            return recycle_bin.latest(conn,cid)
     s3, bucket = client()
     point = read_manifest(s3, bucket, prefix)
     item = next(x for x in point["files"] if x["name"] == "kurtex.sqlite3")
@@ -297,6 +301,8 @@ def select_fields(case, group):
     return values
 
 def preview(prefix, cid, group):
+    if prefix == "recycle-bin" and group != "deleted_case":
+        raise ValueError("Recycle Bin supports entire deleted case recovery only.")
     from backend.storage import db
     saved, checksum = historical_case(prefix, cid)
     with db.read_conn(DATA) as conn:
@@ -320,13 +326,18 @@ def apply_restore(prefix, cid, group, revision, checksum, actor):
         run_backup("manual")
         with db.write_tx(DATA) as conn:
             validate_deleted_case(conn,saved,cid)
+            if prefix == "recycle-bin":
+                from backend.storage import recycle_bin
+                _, latest_checksum = recycle_bin.latest(conn,cid)
+                if latest_checksum != checksum:
+                    raise ValueError("Archived case changed. Preview again.")
             restored = dict(saved)
             restored.pop("_board_move_undo",None)
             restored["updated_at"] = now().isoformat()
             restored.setdefault("workspace_history",[]).append({"action":"restore_deleted","author":str(actor.get("name","Developer")), "author_id":str(actor["id"]), "created_at":restored["updated_at"],"source":prefix})
             case_store._upsert_case_row(conn,restored,event_type="restore_deleted",actor_id=str(actor["id"]),actor_name=str(actor.get("name","Developer")))
             conn.execute("INSERT INTO financial_audit(case_id,event,after_json,created_at,actor_id,source) VALUES(?,?,?,?,?,?)",(cid,"restore_deleted",json.dumps({k:restored.get(k) for k in FIELDS["expenses"]}),restored["updated_at"],str(actor["id"]),prefix))
-        return {"changed":True,"warning":"Case and stored references restored. Deleted external attachment bytes are not recreated."}
+        return {"changed":True,"warning":"Case and stored references restored. Missing external attachment bytes cannot be recreated."}
     values = select_fields(saved,group)
     # Verify the rollback point before any case write. Recheck revision inside the transaction.
     run_backup("manual")
