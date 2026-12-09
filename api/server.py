@@ -2990,7 +2990,7 @@ def api_developer_database():
                 raise ValueError("Preview expired. Preview again.")
             if token.get("actor") != str(actor["id"]):
                 raise ValueError("Preview belongs to another developer.")
-            result = ops.apply_restore(token["prefix"],token["case_id"],token["group"],token["revision"],token["checksum"],stored)
+            result = ops.apply_restore(token["prefix"],token["case_id"],token["group"],token["revision"],token["checksum"],dict(stored,id=actor["id"]))
         else:
             return jsonify(error="Unsupported operation."), 400
         response = jsonify(result)
