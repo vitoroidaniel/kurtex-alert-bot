@@ -323,7 +323,35 @@ def discovery_matches(p,part_number,name,manufacturer):
         return False
 
 
-def image_discovery(part_number,name,manufacturer):
+def review_candidate(p,part_number,name,manufacturer,exact_query=False):
+    """Unverified search hits for explicit human review; never persist as automatic matches."""
+    from backend.ai import parts_ai_lookup as old
+    try:
+        title=str(p.get("title") or "")[:160]
+        source=str(p.get("source_url") or "")
+        image=str(p.get("image_url") or "")
+        thumb=str(p.get("thumbnail_url") or image)
+        def safe(u):
+            parsed=urlsplit(u)
+            return len(u)<=2048 and parsed.scheme=="https" and bool(parsed.hostname) and not parsed.username and not parsed.password and parsed.port in (None,443)
+        if not safe(source) or not safe(image) or not old._is_usable_image_url(image):
+            return None
+        if not safe(thumb) or not old._is_usable_image_url(thumb):
+            thumb=image
+        if old._PHOTO_OFF_TOPIC.search(title) or spec_conflict(name,title) or old._is_mismatched_accessory(name,title):
+            return None
+        exact=any(old._photo_code_match(part_number,x) for x in (title,urlsplit(source).path,urlsplit(image).path))
+        component=component_agrees(name,title,manufacturer)
+        if not exact and not (exact_query and component):
+            return None
+        return {"image_url":image,"thumbnail_url":thumb,"source_url":source,
+                "title":title,"source":urlsplit(source).hostname,"verification":"unverified",
+                "_rank":(100 if exact else 0)+(20 if component else 0)+(10 if supplier_host(source) else 0)}
+    except (ValueError,TypeError):
+        return None
+
+
+def image_discovery(part_number,name,manufacturer,review=None):
     """Collect Google Images and Shopping images independently of price parsing."""
     from backend.ai import parts_ai_lookup as old
     key=os.getenv("SERPER_API_KEY","").strip()
@@ -341,8 +369,8 @@ def image_discovery(part_number,name,manufacturer):
         return endpoint,old._serper_post(endpoint,{"q":q,"num":20,"gl":"us","hl":"en"},key,timeout=6)
     with ThreadPoolExecutor(max_workers=6) as pool:
         responses=list(pool.map(fetch,tasks))
-    out=[];seen=set();raw=0
-    for endpoint,response in responses:
+    out=[];seen=set();raw=0;review_rows=[];review_seen=set()
+    for idx,(endpoint,response) in enumerate(responses):
         rows=response.get(endpoint,[]) or []
         raw+=len(rows)
         for r in rows:
@@ -351,7 +379,13 @@ def image_discovery(part_number,name,manufacturer):
             p={"image_url":image,"thumbnail_url":str(r.get("thumbnailUrl") or ""),"source_url":str(r.get("link") or ""),"title":str(r.get("title") or ""),"source":str(r.get("source") or "")}
             if image not in seen and discovery_matches(p,part_number,name,manufacturer):
                 seen.add(image);out.append(p)
-    log.warning("Visual discovery: raw=%d metadata_matched=%d",raw,len(out))
+            if review is not None and endpoint == "images":
+                candidate = review_candidate(p,part_number,name,manufacturer,exact_query=idx==0)
+                if candidate and image not in review_seen:
+                    review_seen.add(image);review_rows.append(candidate)
+    if review is not None:
+        review.extend(sorted(review_rows,key=lambda p:-p.pop("_rank"))[:12])
+    log.warning("Visual discovery: raw=%d metadata_matched=%d review=%d",raw,len(out),len(review_rows))
     return out[:32]
 
 
@@ -455,6 +489,9 @@ def verify_candidates(part_number, name, manufacturer, candidates, *, loader=pre
             score = (70 if verdict=="match" else 35) + (15 if p.get("_structured") else 0) + (10 if supplier_host(p.get("source_url", "")) else 0) + (5 if min(w,h) >= 300 else 0)
             # Never label as exact visual identification; only source evidence + component match.
             result = {k: p[k] for k in ("image_url", "source_url", "title", "source") if k in p}
+            # Preserve the original identifier evidence when a search result title omits it.
+            if not old._photo_code_match(part_number,result.get("title","")) and old._photo_code_match(part_number,urlsplit(result.get("source_url","")).path):
+                result["title"] = (part_number + " " + result.get("title",""))[:160]
             result["thumbnail_url"] = result["image_url"]
             if verdict != "match":
                 result["verification"] = "source_matched"
@@ -509,7 +546,7 @@ def image_signature(jpeg):
         return None
 
 
-def search(part_number, name, manufacturer, candidates, web_results=(), source_urls=(), *, force=False, cross_refs=()):
+def search(part_number, name, manufacturer, candidates, web_results=(), source_urls=(), *, force=False, cross_refs=(), review=None):
     from backend.storage import parts_visual_store as registry
     from backend.ai import parts_ai_lookup as old
     if not part_number or not name:
@@ -526,7 +563,7 @@ def search(part_number, name, manufacturer, candidates, web_results=(), source_u
         page_urls = list(source_urls or []) + [p.get("source_url","") for p in candidates]
         with ThreadPoolExecutor(max_workers=2) as pool:
             supplier_future = pool.submit(discover_supplier_photos,part_number,name,manufacturer,web_results,page_urls)
-            image_future = pool.submit(image_discovery,part_number,name,manufacturer) if old.search_provider_configured() else None
+            image_future = (pool.submit(image_discovery,part_number,name,manufacturer,review=review) if review is not None else pool.submit(image_discovery,part_number,name,manufacturer)) if old.search_provider_configured() else None
             supplier = supplier_future.result()
             extra = image_future.result() if image_future else []
         # Search-result photos are independently checked using real image bytes
@@ -545,7 +582,7 @@ def search(part_number, name, manufacturer, candidates, web_results=(), source_u
                 refs=list(pool.map(find_reference,codes))
             accepted=[{**p,"verification":"cross_reference","title":("Reference: "+p.get("title",""))[:160]} for group in refs for p in group][:6]
         if not accepted:
-            log.warning("Visual gallery empty: structured=%d discovered=%d",len(supplier),len(extra))
+            log.warning("Visual gallery empty: structured=%d discovered=%d review=%d",len(supplier),len(extra),len(review or []))
         if not accepted and cached:
             return cached  # transient search failures must not erase a previously matched gallery
         if accepted:
