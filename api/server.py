@@ -333,6 +333,7 @@ def serialize_case(c):
             "shop_info":   c.get("shop_info") or "",
             "part_number": c.get("part_number") or "",
             "amount":      c.get("amount") or "",
+            "expenses":    c.get("expenses") if isinstance(c.get("expenses"), list) else [],
             "report_driver": c.get("report_driver") or c.get("driver_name") or "",
             "unit_number": c.get("unit_number") or "",
             "vehicle_type": (c.get("vehicle_type") or "").lower(),
@@ -4538,7 +4539,7 @@ def api_fleet_expenses():
     # Expense inclusion is decided once by report(), using the developer test flag only.
     cases=[c for c in load_cases() if isinstance(c,dict)]
     filters = {}
-    for key in ("type", "category", "shop", "search"):
+    for key in ("type", "category", "shop", "search", "expense_type"):
         value = request.args.get(key, "").strip()[:240]
         if value: filters[key] = value
     invoice = request.args.get("invoice", "").strip()
@@ -5399,6 +5400,7 @@ def api_case_detail():
                     "board_stage":      c.get("board_stage", ""),
                     "shop_info":        c.get("shop_info", ""),
                     "amount":           c.get("amount", ""),
+                    "expenses":         c.get("expenses") if isinstance(c.get("expenses"), list) else [],
                     "agent_id":         c.get("agent_id"),
                     "can_reassign":     _workspace_can_move(c, session["user"]),
                     "priority":         c.get("priority",""),
@@ -5776,7 +5778,7 @@ def api_fleet():
         cache_key = ("v2", str(DATA_DIR), kurtex_db.get_version("cases_version", DATA_DIR))
         if _FLEET_CACHE["key"] == cache_key and _FLEET_CACHE["payload"] is not None:
             return jsonify(_FLEET_CACHE["payload"])
-        from backend.ai.fleet_expenses import amount_cents
+        from backend.ai.fleet_expenses import case_total_cents
         cases = [c for c in load_cases() if c.get("vehicle_type")]
         total         = len(cases)
         truck_count   = sum(1 for c in cases if c.get("vehicle_type") == "truck")
@@ -5796,11 +5798,7 @@ def api_fleet():
             return txt
 
         def _case_cost_cents(c):
-            raw = c.get("amount")
-            if raw is None or str(raw).strip() == "":
-                raw = c.get("repair_amount")
-            cents = amount_cents(raw)
-            return cents if cents and cents > 0 else 0
+            return case_total_cents(c)
 
         driver_buckets = {}
         issue_buckets = {}
@@ -7001,7 +6999,7 @@ def _terms(text):
 def api_recurring_problems():
     if not session.get("user"): return jsonify({"error":"unauthorized"}),401
     try:
-        from backend.ai.fleet_expenses import amount_cents
+        from backend.ai.fleet_expenses import case_total_cents
         cases=load_cases(); groups=defaultdict(list)
         active_statuses={"open","assigned","reported","missed"}
         for c in cases:
@@ -7032,10 +7030,7 @@ def api_recurring_problems():
             drivers=[]
             seen_drv=set()
             for x in sorted(items,key=lambda z:z.get("opened_at","") or "",reverse=True):
-                raw_amt=x.get("amount")
-                if raw_amt is None or str(raw_amt).strip()=="": raw_amt=x.get("repair_amount")
-                cents=amount_cents(raw_amt)
-                if cents and cents>0: cost_cents+=cents
+                cost_cents+=case_total_cents(x)
                 drv=(x.get("report_driver") or x.get("driver_name") or "").strip()
                 if drv and drv.lower() not in {"-","—","n/a","none","unknown"} and drv.lower() not in seen_drv:
                     seen_drv.add(drv.lower()); drivers.append(drv)

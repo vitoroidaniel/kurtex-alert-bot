@@ -1,5 +1,12 @@
 import unittest
-from backend.ai.fleet_expenses import amount_cents,summarize,report
+from backend.ai.fleet_expenses import (
+    amount_cents,
+    expenses_total_str,
+    format_expenses_summary,
+    normalize_expenses,
+    report,
+    summarize,
+)
 class ExpenseTests(unittest.TestCase):
     def test_amount(self):
         self.assertEqual(amount_cents("$1,234.50"),123450)
@@ -91,7 +98,6 @@ class ExpenseTests(unittest.TestCase):
         self.assertEqual(empty["previous"]["total_cents"],0)
         self.assertEqual(empty["filter_options"]["type"],["Truck"])
 
-
     def test_dummy_shop_costs_do_not_contaminate_any_breakdown(self):
         cases = [
             {"id":"dummy1","amount":"1234567.00","shop_info":"test","unit_number":"125","issue_category":"Other / General"},
@@ -106,7 +112,180 @@ class ExpenseTests(unittest.TestCase):
         self.assertEqual(x["total_cents"],42550)
         self.assertEqual(x["priced"],3)
         self.assertEqual({row["id"] for row in x["rows"]},{"real","real2","no-shop"})
-        for key in ("types","categories","shops","units","trend"):
+        for key in ("types","categories","shops","units","trend","expense_types"):
             self.assertEqual(sum(v["cents"] for v in x[key]),42550)
         self.assertEqual(x["signals"]["highest_repair"]["cents"],25050)
         self.assertNotIn("test", x["filter_options"]["shop"])
+
+    def test_itemized_expenses_no_double_counting_and_type_breakdown(self):
+        cases=[
+            {
+                "id":"multi-1",
+                "amount":"1480.00",
+                "expenses":[
+                    {"id":"e1","type":"Towing","amount":"480.00"},
+                    {"id":"e2","type":"Shop repair","amount":"1000.00"},
+                ],
+                "date":"2026-12-02",
+                "vehicle_type":"truck",
+                "unit_number":"T101",
+                "issue_category":"Engine",
+                "shop_info":"Midwest Diesel",
+            },
+            {
+                "id":"multi-2",
+                "amount":"650.00",
+                "expenses":[
+                    {"id":"e3","type":"Road service","amount":"350.00"},
+                    {"id":"e4","type":"Parts","amount":"120.00"},
+                    {"id":"e5","type":"Parts","amount":"180.00"},
+                ],
+                "date":"2026-12-02",
+                "vehicle_type":"trailer",
+                "unit_number":"TR22",
+                "issue_category":"Tires",
+                "shop_info":"Love's Roadside",
+            },
+            {
+                "id":"legacy-1",
+                "amount":"250.00",
+                "date":"2026-12-01",
+                "vehicle_type":"truck",
+                "unit_number":"T102",
+                "issue_category":"Brakes",
+                "shop_info":"TA Truck Service",
+            },
+        ]
+        result=report(cases,lambda c:c["date"],"2026-12-01","2026-12-02")
+        # Combined total = 1480 + 650 + 250 = 2380.00 — never double counted
+        self.assertEqual(result["total_cents"],238000)
+        self.assertEqual(result["priced"],3)
+        self.assertEqual(result["highest_cents"],148000)
+        # Sum of expense_types must equal total_cents exactly
+        self.assertEqual(sum(x["cents"] for x in result["expense_types"]),result["total_cents"])
+        by_type={x["label"]:x for x in result["expense_types"]}
+        self.assertEqual(by_type["Shop repair"]["cents"],100000)
+        self.assertEqual(by_type["Shop repair"]["cases"],1)
+        self.assertEqual(by_type["Towing"]["cents"],48000)
+        self.assertEqual(by_type["Road service"]["cents"],35000)
+        self.assertEqual(by_type["Parts"]["cents"],30000)
+        self.assertEqual(by_type["Parts"]["count"],2)
+        self.assertEqual(by_type["Parts"]["cases"],1)
+        self.assertEqual(by_type["Unitemized"]["cents"],25000)
+        self.assertTrue(by_type["Unitemized"]["unitemized"])
+        # Unitemized stays sorted after named expense types
+        self.assertEqual(result["expense_types"][-1]["label"],"Unitemized")
+        self.assertEqual(result["expense_type_coverage"],{
+            "itemized_cases":2,
+            "unitemized_cases":1,
+            "itemized_cents":213000,
+            "unitemized_cents":25000,
+        })
+        # Filter by expense_type matches only towing case
+        towing_only=report(cases,lambda c:c["date"],"2026-12-01","2026-12-02",filters={"expense_type":"Towing"})
+        self.assertEqual(towing_only["priced"],1)
+        self.assertEqual(towing_only["total_cents"],148000)
+
+    def test_normalize_expenses_validation(self):
+        items=normalize_expenses([
+            {"type":"roadside","amount":"$220.5"},
+            {"type":"Towing","amount":""},
+            {"type":"Shop repair","amount":"1,259.50"},
+        ],strict=True)
+        self.assertEqual(len(items),2)
+        self.assertEqual(items[0]["type"],"Road service")
+        self.assertEqual(items[0]["amount"],"220.50")
+        self.assertEqual(items[1]["type"],"Shop repair")
+        self.assertEqual(items[1]["amount"],"1259.50")
+        self.assertEqual(expenses_total_str(items),"1480.00")
+        self.assertEqual(format_expenses_summary(items),"Road service $220.50 + Shop repair $1,259.50")
+        with self.assertRaises(ValueError):
+            normalize_expenses([{"type":"UnknownType","amount":"10"}],strict=True)
+        with self.assertRaises(ValueError):
+            normalize_expenses([{"type":"Towing","amount":"-5"}],strict=True)
+        with self.assertRaises(ValueError):
+            normalize_expenses([{"type":"Towing","amount":"12.345"}],strict=True)
+
+    def test_workspace_case_expenses_storage_history_and_merge(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from backend.storage import case_store, db
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            with patch.object(case_store, "_storage_dir", return_value=data_dir):
+                actor = {"id": 201, "name": "Alex M.", "role": "agent", "username": "alexm"}
+                with db.write_tx(data_dir) as conn:
+                    conn.execute(
+                        "INSERT INTO users(id,name,username,role) VALUES (?,?,?,?)",
+                        (actor["id"], actor["name"], actor["username"], actor["role"]),
+                    )
+                created = case_store.workspace_write(
+                    actor,
+                    {
+                        "id": "CASE-EXP-1",
+                        "request_id": "req-exp-1",
+                        "driver": "Sam D.",
+                        "unit_number": "T900",
+                        "issue": "Blown turbo hose",
+                        "vehicle_type": "truck",
+                        "priority": "high",
+                        "target_agent": {"id": 201, "name": "Alex M.", "username": "alexm"},
+                    },
+                )
+                rev0 = case_store.workspace_revision(created)
+                exp_list = normalize_expenses([
+                    {"type": "Towing", "amount": "480.00"},
+                    {"type": "Shop repair", "amount": "1000.00"},
+                ], strict=True)
+                saved = case_store.workspace_write(
+                    actor,
+                    {
+                        "action": "edit",
+                        "revision": rev0,
+                        "fields": {"expenses": exp_list, "amount": expenses_total_str(exp_list)},
+                        "base_fields": {"expenses": [], "amount": ""},
+                    },
+                    "CASE-EXP-1",
+                )
+                self.assertEqual(saved["amount"], "1480.00")
+                self.assertEqual(len(saved["expenses"]), 2)
+                last_hist = saved["workspace_history"][-1]
+                self.assertTrue(any(ch["field"] == "expenses" and "Towing $480.00" in ch["to"] for ch in last_hist["changes"]))
+
+                # Concurrent non-overlapping shop_info edit with stale revision still merges cleanly
+                rev1 = case_store.workspace_revision(saved)
+                case_store.workspace_write(
+                    actor,
+                    {"action": "edit", "revision": rev1, "fields": {"shop_info": "Freightliner East"}, "base_fields": {"shop_info": ""}},
+                    "CASE-EXP-1",
+                )
+                exp_list_2 = normalize_expenses([
+                    {"type": "Towing", "amount": "480.00"},
+                    {"type": "Shop repair", "amount": "1000.00"},
+                    {"type": "Parts", "amount": "220.00"},
+                ], strict=True)
+                merged = case_store.workspace_write(
+                    actor,
+                    {
+                        "action": "edit",
+                        "revision": rev1,
+                        "fields": {"expenses": exp_list_2, "amount": expenses_total_str(exp_list_2)},
+                        "base_fields": {"expenses": exp_list, "amount": "1480.00"},
+                    },
+                    "CASE-EXP-1",
+                )
+                self.assertEqual(merged["amount"], "1700.00")
+                self.assertEqual(merged["shop_info"], "Freightliner East")
+                self.assertEqual(len(merged["expenses"]), 3)
+
+                # Direct amount overwrite without expenses clears stale breakdown so totals never diverge
+                rev2 = case_store.workspace_revision(merged)
+                overwritten = case_store.workspace_write(
+                    actor,
+                    {"action": "edit", "revision": rev2, "fields": {"amount": "900.00"}},
+                    "CASE-EXP-1",
+                )
+                self.assertEqual(overwritten["amount"], "900.00")
+                self.assertEqual(overwritten["expenses"], [])

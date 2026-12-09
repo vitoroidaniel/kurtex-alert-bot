@@ -627,12 +627,16 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
                 if action == "rank" or payload.get("allow_concurrent_move"):
                     can_merge = True
                 elif action == "edit" and isinstance(payload.get("base_fields"), dict):
+                    from backend.ai.fleet_expenses import normalize_expenses
                     base_fields = payload["base_fields"]
                     fields_to_write = payload.get("fields") or {}
-                    can_merge = bool(fields_to_write) and all(
-                        str(case.get(k) or "") == str(base_fields.get(k) or "")
-                        for k in fields_to_write
-                    )
+                    def _same_base_field(k):
+                        if k == "expenses":
+                            cur_exp = normalize_expenses(case.get("expenses"), strict=False)
+                            base_exp = normalize_expenses(base_fields.get("expenses"), strict=False)
+                            return [(x["type"], x["amount"]) for x in cur_exp] == [(x["type"], x["amount"]) for x in base_exp]
+                        return str(case.get(k) or "") == str(base_fields.get(k) or "")
+                    can_merge = bool(fields_to_write) and all(_same_base_field(k) for k in fields_to_write)
                 if not can_merge:
                     raise ValueError("This report changed. Refresh its details before saving again.")
             if action not in ("reopen", "set_test") and (case.get("status") not in ("open", "assigned", "reported") or case.get("closed_at")):
@@ -862,7 +866,12 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
                         "from": previous, "to": payload["stage"], "created_at": now,
                     })
             elif payload["action"] == "edit":
+                from backend.ai.fleet_expenses import format_expenses_summary, normalize_expenses
                 fields = dict(payload["fields"])
+                if "amount" in fields and "expenses" not in fields:
+                    existing_exp = case.get("expenses")
+                    if isinstance(existing_exp, list) and existing_exp and str(fields.get("amount") or "").strip() != str(case.get("amount") or "").strip():
+                        fields["expenses"] = []
                 if "issue_category" in fields and "issue_category_source" not in fields:
                     fields["issue_category_source"] = "manual" if str(fields.get("issue_category") or "").strip() else "ai"
                 new_load = fields.get(
@@ -876,6 +885,14 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
                     fields.update({key: "" for key in ("setpoint", "current_temp", "temp_recorder")})
                 edit_changes = []
                 for key, new_val in fields.items():
+                    if key == "expenses":
+                        old_exp = normalize_expenses(case.get("expenses"), strict=False)
+                        new_exp = normalize_expenses(new_val, strict=False)
+                        old_str = format_expenses_summary(old_exp)
+                        new_str = format_expenses_summary(new_exp)
+                        if old_str != new_str:
+                            edit_changes.append({"field": "expenses", "from": old_str[:240], "to": new_str[:240]})
+                        continue
                     old_raw = case.get(key)
                     if old_raw is None and key == "load_type" and isinstance(case.get("report_data"), dict):
                         old_raw = case["report_data"].get("load")
@@ -886,6 +903,8 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
                 case.update(fields)
                 if isinstance(case.get("report_data"), dict):
                     for key, value in fields.items():
+                        if key == "expenses":
+                            continue
                         report_key = {"report_driver": "driver", "load_type": "load", "group_name": "group"}.get(key, key)
                         if report_key in case["report_data"]:
                             case["report_data"][report_key] = value

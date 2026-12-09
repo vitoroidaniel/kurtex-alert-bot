@@ -571,6 +571,7 @@ def register_workspace_routes(server):
                     if data.get("allow_concurrent_move") is True:
                         payload["allow_concurrent_move"] = True
                 elif action == "edit":
+                    from backend.ai.fleet_expenses import expenses_total_str, normalize_expenses
                     fields = data.get("fields")
                     allowed = {
                         "card_color",
@@ -580,6 +581,7 @@ def register_workspace_routes(server):
                         "issue_text",
                         "shop_info",
                         "amount",
+                        "expenses",
                         "report_driver",
                         "unit_number",
                         "vehicle_type",
@@ -599,6 +601,8 @@ def register_workspace_routes(server):
                     if not isinstance(fields, dict) or not fields or set(fields) - allowed:
                         raise ValueError("Choose valid report fields.")
                     for key, value in fields.items():
+                        if key == "expenses":
+                            continue
                         if not isinstance(value, str) or len(value.strip()) > 4000:
                             raise ValueError("Check the report fields.")
                         if key in ("description", "issue_text") and not value.strip():
@@ -630,6 +634,9 @@ def register_workspace_routes(server):
                                     raise ValueError("Amount must be between 0 and 10000000 with up to 2 decimals.")
                             except InvalidOperation:
                                 raise ValueError("Enter a valid amount (for example, 125.50).")
+                    normalized_expenses = None
+                    if "expenses" in fields:
+                        normalized_expenses = normalize_expenses(fields["expenses"], strict=True)
                     if "load_type" in fields and fields["load_type"] not in (
                         "",
                         "JBS Load",
@@ -643,14 +650,26 @@ def register_workspace_routes(server):
                         raise ValueError("Choose a valid workflow stage.")
                     if "temp_recorder" in fields and fields["temp_recorder"] not in ("", "Yes", "No"):
                         raise ValueError("Choose a valid temperature recorder value.")
-                    payload["fields"] = {k: v.strip() for k, v in fields.items()}
+                    clean_fields = {k: v.strip() for k, v in fields.items() if k != "expenses"}
+                    if normalized_expenses is not None:
+                        clean_fields["expenses"] = normalized_expenses
+                        if normalized_expenses:
+                            clean_fields["amount"] = expenses_total_str(normalized_expenses)
+                        elif "amount" not in clean_fields:
+                            clean_fields["amount"] = ""
+                    payload["fields"] = clean_fields
                     base_fields = data.get("base_fields")
                     if isinstance(base_fields, dict):
-                        payload["base_fields"] = {
-                            k: str(v).strip()
-                            for k, v in base_fields.items()
-                            if k in allowed and isinstance(v, (str, int, float))
-                        }
+                        clean_base = {}
+                        for k, v in base_fields.items():
+                            if k not in allowed:
+                                continue
+                            if k == "expenses":
+                                if isinstance(v, list):
+                                    clean_base["expenses"] = normalize_expenses(v, strict=False)
+                            elif isinstance(v, (str, int, float)):
+                                clean_base[k] = str(v).strip()
+                        payload["base_fields"] = clean_base
             if case_id and payload.get("action") in ("move", "stage", "reassign") and data.get("request_undo") is True:
                 payload["request_undo"] = True
             case = workspace_write(actor, payload, case_id)
