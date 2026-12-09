@@ -4535,7 +4535,8 @@ def api_fleet_expenses():
         datetime.strptime(end,"%Y-%m-%d")
         if start and start>end:raise ValueError()
     except ValueError:return jsonify(error="Invalid date range"),400
-    cases=[c for c in load_cases() if isinstance(c,dict) and not is_testing(c) and not is_history_test_case(c) and not is_test_group_name(c.get("group_name") or c.get("group") or "")]
+    # Expense inclusion is decided once by report(), using the developer test flag only.
+    cases=[c for c in load_cases() if isinstance(c,dict)]
     filters = {}
     for key in ("type", "category", "shop", "search"):
         value = request.args.get(key, "").strip()[:240]

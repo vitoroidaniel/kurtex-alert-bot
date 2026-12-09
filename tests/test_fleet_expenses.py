@@ -22,21 +22,33 @@ class ExpenseTests(unittest.TestCase):
         self.assertEqual(x["priced"],1)
         self.assertEqual(x["trend"][0]["cents"],0)
 
-    def test_test_shop_and_peak_day(self):
+    def test_only_explicit_test_flags_exclude_expenses(self):
         cases=[
-            {"id":"test","amount":"1234567","shop_info":"test","date":"2026-12-01"},
-            {"id":"a","amount":"100","vehicle_type":"truck","unit_number":"T1","date":"2026-12-01"},
-            {"id":"b","amount":"200","vehicle_type":"truck","unit_number":"t1","date":"2026-12-01"},
-            {"id":"c","amount":"250","vehicle_type":"reefer","unit_number":"R1","date":"2026-12-02"},
-            {"id":"d","amount":"300","board_stage":"Test","date":"2026-12-02"},
-            {"id":"e","amount":"25","shop_info":"Diesel Diagnostic Center","issue_text":"pressure test","date":"2026-12-02"}]
+            {"id":"group","amount":"100.25","group_name":"Testing","vehicle_type":"truck","unit_number":"T1","date":"2026-12-01"},
+            {"id":"suspect","amount":"200.75","vehicle_type":"truck","unit_number":"t1","date":"2026-12-01","workspace_notes":[{"system":True,"kind":"test_suspect","pinned":True}]},
+            {"id":"reefer","amount":"250","vehicle_type":"reefer","unit_number":"R1","date":"2026-12-02"},
+            {"id":"lane","amount":"300","board_stage":"Test","date":"2026-12-02"},
+            {"id":"shop","amount":"25","shop_info":"test","date":"2026-12-02"},
+            {"id":"dummy","amount":"10","unit_number":"1","report_driver":"1","issue_text":"1","date":"2026-12-02"},
+            {"id":"marked","amount":"999","is_test":True,"test_marked_by_id":"dev","date":"2026-12-02"},
+            {"id":"legacy-marked","amount":"999","is_testing":True,"date":"2026-12-02"},
+            {"id":"unmarked","amount":"50","is_test":False,"group_name":"Test","date":"2026-12-02"},
+            {"id":"previous","repair_amount":"$40.50","group_name":"Testing","date":"2026-11-30"},
+            {"id":"previous-marked","amount":"999","is_test":True,"date":"2026-11-30"},
+            {"id":"zero","amount":"0","date":"2026-12-02"},
+            {"id":"missing","amount":"","date":"2026-12-02"}]
         result=report(cases,lambda c:c["date"],"2026-12-01","2026-12-02")
-        self.assertEqual(result["total_cents"],57500)
-        self.assertEqual(result["signals"]["peak_day"]["date"],"2026-12-01")
-        self.assertEqual(result["signals"]["peak_day"]["cents"],30000)
+        self.assertEqual(result["total_cents"],93600)
+        self.assertEqual(result["previous"]["total_cents"],4050)
+        self.assertEqual(result["priced"],7)
+        self.assertEqual({r["id"] for r in result["rows"]},{"group","suspect","reefer","lane","shop","dummy","unmarked"})
+        self.assertEqual(result["signals"]["peak_day"]["date"],"2026-12-02")
+        self.assertEqual(result["signals"]["peak_day"]["cents"],63500)
         self.assertEqual(result["signals"]["equipment"]["Truck"]["count"],2)
         self.assertEqual(result["signals"]["equipment"]["Reefer"]["unit"],"R1")
         self.assertIsNone(result["signals"]["equipment"]["Trailer"])
+        for key in ("types","categories","shops","units","trend"):
+            self.assertEqual(sum(v["cents"] for v in result[key]),result["total_cents"])
 
     def test_live_board_category_authority(self):
         cases=[

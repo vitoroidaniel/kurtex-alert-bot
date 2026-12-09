@@ -4,7 +4,6 @@ from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from datetime import date, timedelta
 from urllib.parse import quote
-from backend.core.test_case_rules import is_auto_test_report, is_test_group_name, is_pure_test_text
 
 def amount_cents(value):
     if value is None or isinstance(value,bool): return None
@@ -28,12 +27,13 @@ def case_category(case, resolver=None):
     return "No issue category","missing"
 
 def expense_test_case(case):
-    """Exclude explicit test identities, including dummy shop fields missed by history."""
-    if is_auto_test_report(case) or is_test_group_name(case.get("group_name") or case.get("group") or ""):
-        return True
-    if any(str(case.get(k) or "").strip().casefold() in {"test","tests","testing","dummy"} for k in ("board_stage","list_name","lane","shop_info","shop","shop_name","unit_number","report_driver","driver_name")):
-        return True
-    return any(is_pure_test_text(case.get(k)) for k in ("shop_info","shop","shop_name","unit_number","report_driver","driver_name"))
+    """Only an explicit developer test flag excludes a case from repair expenses.
+
+    A test reporting group, automatic Test lane, suspect note, or dummy-looking
+    text is not a confirmed test classification. is_testing is the legacy flag
+    recognized by the developer's set_test action.
+    """
+    return bool(case.get("is_test") or case.get("is_testing"))
 
 def expense_signals(rows):
     daily=defaultdict(lambda:{"cents":0,"count":0})
