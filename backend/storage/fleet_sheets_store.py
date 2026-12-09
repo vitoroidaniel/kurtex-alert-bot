@@ -566,6 +566,21 @@ def mutate(sid,body,actor,manager,actor_name=""):
             inverse={"row":source,"target":ids[idx+1] if idx+1<len(ids) else ids[idx-1],"below":idx==len(ids)-1}
             moved=list(ids);moved.remove(source);moved.insert(moved.index(target)+(1 if body.get("below") is True else 0),source)
             db.executemany("UPDATE fleet_sheet_rows SET position=? WHERE sheet_id=? AND id=?",[(ordered[i]["position"],sid,rid) for i,rid in enumerate(moved) if rid!=ids[i]])
+        elif op=="restore_deleted_row":
+            if not manager: raise PermissionError("Manager access required")
+            db.execute("CREATE TABLE IF NOT EXISTS fleet_sheet_deleted_rows(id TEXT PRIMARY KEY,sheet_id TEXT NOT NULL, snapshot_json TEXT NOT NULL, deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+            snap=db.execute("SELECT snapshot_json FROM fleet_sheet_deleted_rows WHERE id=? AND sheet_id=?",(body.get("row"),sid)).fetchone()
+            if not snap: raise Missing()
+            snap=json.loads(snap[0]);r=snap["row"];cols=json.loads(s["columns_json"])
+            vals=validated_values(cols,json.loads(r["values_json"]))
+            if db.execute("SELECT 1 FROM fleet_sheet_rows WHERE id=?",(r["id"],)).fetchone(): raise Conflict()
+            pos=r["position"]
+            db.execute("UPDATE fleet_sheet_rows SET position=position+1 WHERE sheet_id=? AND position>=?",(sid,pos))
+            db.execute("INSERT INTO fleet_sheet_rows(id,sheet_id,position,values_json,revision) VALUES(?,?,?,?,?)",(r["id"],sid,pos,json.dumps(vals),r["revision"]+1))
+            for st in snap["styles"]:
+                if not any(c["id"]==st["column_id"] for c in cols): raise ValueError("Column structure changed; row remains in recovery storage")
+                db.execute("INSERT INTO fleet_sheet_cell_styles(row_id,column_id,style_json) VALUES(?,?,?)",(r["id"],st["column_id"],st["style_json"]))
+            db.execute("DELETE FROM fleet_sheet_deleted_rows WHERE id=?",(r["id"],))
         elif op=="restore_rows":
             entries=body.get("rows")
             if not isinstance(entries,list) or not 1<=len(entries)<=1000: raise ValueError("Invalid restore")
@@ -643,6 +658,12 @@ def mutate(sid,body,actor,manager,actor_name=""):
             if type(body.get("revision")) is not int or body.get("revision")!=r["revision"]: raise Conflict()
             if op=="delete_row":
                 if not manager: raise PermissionError("Manager access required")
+                for table in ("fleet_sheet_comments","fleet_sheet_files"):
+                    if db.execute("SELECT 1 FROM "+table+" WHERE row_id=? LIMIT 1",(r["id"],)).fetchone():
+                        raise ValueError("This row has linked notes or files. Move or remove them explicitly before deleting.")
+                db.execute("CREATE TABLE IF NOT EXISTS fleet_sheet_deleted_rows(id TEXT PRIMARY KEY,sheet_id TEXT NOT NULL, snapshot_json TEXT NOT NULL, deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+                styles=[dict(x) for x in db.execute("SELECT column_id,style_json FROM fleet_sheet_cell_styles WHERE row_id=?",(r["id"],))]
+                db.execute("INSERT OR REPLACE INTO fleet_sheet_deleted_rows(id,sheet_id,snapshot_json) VALUES(?,?,?)",(r["id"],sid,json.dumps({"row":dict(r),"styles":styles})))
                 db.execute("DELETE FROM fleet_sheet_rows WHERE id=?",(r["id"],))
             else:
                 cols=json.loads(s["columns_json"])
