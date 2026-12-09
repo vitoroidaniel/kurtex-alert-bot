@@ -245,8 +245,13 @@ def clean_option_colors(raw,opts):
     out={}
     opt_set=set(opts)
     for k,v in raw.items():
-        if k in opt_set and v in ALLOWED_COLORS and v!="default":
+        if k not in opt_set or not isinstance(v,str):
+            continue
+        if v in ALLOWED_COLORS and v!="default":
             out[k]=v
+        elif len(v) in (4,7) and v.startswith("#") and all(ch in "0123456789abcdefABCDEF" for ch in v[1:]):
+            h=v[1:].lower()
+            out[k]="#"+("".join(ch*2 for ch in h) if len(h)==3 else h)
     return out
 
 def validate(col,v):
