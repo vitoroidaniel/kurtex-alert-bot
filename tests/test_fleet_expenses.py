@@ -1,6 +1,7 @@
 import unittest
 from backend.ai.fleet_expenses import (
     amount_cents,
+    expenses_shop_summary,
     expenses_total_str,
     format_expenses_summary,
     normalize_expenses,
@@ -122,15 +123,15 @@ class ExpenseTests(unittest.TestCase):
             {
                 "id":"multi-1",
                 "amount":"1480.00",
+                "shop_info":"ABC Towing · Midwest Diesel",
                 "expenses":[
-                    {"id":"e1","type":"Towing","amount":"480.00"},
-                    {"id":"e2","type":"Shop repair","amount":"1000.00"},
+                    {"id":"e1","type":"Towing","shop":"ABC Towing","amount":"480.00"},
+                    {"id":"e2","type":"Shop repair","shop":"Midwest Diesel","amount":"1000.00"},
                 ],
                 "date":"2026-12-02",
                 "vehicle_type":"truck",
                 "unit_number":"T101",
                 "issue_category":"Engine",
-                "shop_info":"Midwest Diesel",
             },
             {
                 "id":"multi-2",
@@ -185,20 +186,37 @@ class ExpenseTests(unittest.TestCase):
         towing_only=report(cases,lambda c:c["date"],"2026-12-01","2026-12-02",filters={"expense_type":"Towing"})
         self.assertEqual(towing_only["priced"],1)
         self.assertEqual(towing_only["total_cents"],148000)
+        # Shop breakdown splits spend cleanly across per-item shops with zero double-counting
+        self.assertEqual(sum(x["cents"] for x in result["shops"]),result["total_cents"])
+        by_shop={x["label"]:x for x in result["shops"]}
+        self.assertEqual(by_shop["ABC Towing"]["cents"],48000)
+        self.assertEqual(by_shop["Midwest Diesel"]["cents"],100000)
+        self.assertEqual(by_shop["Love's Roadside"]["cents"],65000)
+        self.assertEqual(by_shop["TA Truck Service"]["cents"],25000)
 
     def test_normalize_expenses_validation(self):
         items=normalize_expenses([
-            {"type":"roadside","amount":"$220.5"},
-            {"type":"Towing","amount":""},
-            {"type":"Shop repair","amount":"1,259.50"},
+            {"type":"roadside","shop":"Road Ranger #12","amount":"$220.5"},
+            {"type":"Towing","shop":"","amount":""},
+            {"type":"Shop repair","shop":"TA Petro Joplin","amount":"1,259.50"},
+            {"type":"Parts","shop":"Kenworth Parts Desk","amount":""},
         ],strict=True)
-        self.assertEqual(len(items),2)
+        self.assertEqual(len(items),3)
         self.assertEqual(items[0]["type"],"Road service")
+        self.assertEqual(items[0]["shop"],"Road Ranger #12")
         self.assertEqual(items[0]["amount"],"220.50")
         self.assertEqual(items[1]["type"],"Shop repair")
+        self.assertEqual(items[1]["shop"],"TA Petro Joplin")
         self.assertEqual(items[1]["amount"],"1259.50")
+        self.assertEqual(items[2]["type"],"Parts")
+        self.assertEqual(items[2]["shop"],"Kenworth Parts Desk")
+        self.assertEqual(items[2]["amount"],"")
         self.assertEqual(expenses_total_str(items),"1480.00")
-        self.assertEqual(format_expenses_summary(items),"Road service $220.50 + Shop repair $1,259.50")
+        self.assertEqual(expenses_shop_summary(items),"Road Ranger #12 · TA Petro Joplin · Kenworth Parts Desk")
+        self.assertEqual(
+            format_expenses_summary(items),
+            "Road service (Road Ranger #12) $220.50 + Shop repair (TA Petro Joplin) $1,259.50 + Parts (Kenworth Parts Desk)",
+        )
         with self.assertRaises(ValueError):
             normalize_expenses([{"type":"UnknownType","amount":"10"}],strict=True)
         with self.assertRaises(ValueError):

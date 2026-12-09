@@ -571,7 +571,7 @@ def register_workspace_routes(server):
                     if data.get("allow_concurrent_move") is True:
                         payload["allow_concurrent_move"] = True
                 elif action == "edit":
-                    from backend.ai.fleet_expenses import expenses_total_str, normalize_expenses
+                    from backend.ai.fleet_expenses import expenses_shop_summary, expenses_total_str, normalize_expenses
                     fields = data.get("fields")
                     allowed = {
                         "card_color",
@@ -655,8 +655,12 @@ def register_workspace_routes(server):
                         clean_fields["expenses"] = normalized_expenses
                         if normalized_expenses:
                             clean_fields["amount"] = expenses_total_str(normalized_expenses)
-                        elif "amount" not in clean_fields:
-                            clean_fields["amount"] = ""
+                            clean_fields["shop_info"] = expenses_shop_summary(normalized_expenses)
+                        else:
+                            if "amount" not in clean_fields:
+                                clean_fields["amount"] = ""
+                            if "shop_info" not in clean_fields:
+                                clean_fields["shop_info"] = ""
                     payload["fields"] = clean_fields
                     base_fields = data.get("base_fields")
                     if isinstance(base_fields, dict):

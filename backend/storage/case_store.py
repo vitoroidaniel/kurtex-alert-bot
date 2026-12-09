@@ -634,7 +634,7 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
                         if k == "expenses":
                             cur_exp = normalize_expenses(case.get("expenses"), strict=False)
                             base_exp = normalize_expenses(base_fields.get("expenses"), strict=False)
-                            return [(x["type"], x["amount"]) for x in cur_exp] == [(x["type"], x["amount"]) for x in base_exp]
+                            return [(x["type"], x.get("shop", ""), x["amount"]) for x in cur_exp] == [(x["type"], x.get("shop", ""), x["amount"]) for x in base_exp]
                         return str(case.get(k) or "") == str(base_fields.get(k) or "")
                     can_merge = bool(fields_to_write) and all(_same_base_field(k) for k in fields_to_write)
                 if not can_merge:

@@ -67,7 +67,7 @@ def _parse_decimal_amount(value, *, strict=False):
     return (Decimal(cents) / Decimal(100)).quantize(Decimal("0.01"))
 
 def normalize_expenses(raw_expenses, *, strict=False):
-    """Validate and normalize itemized repair expenses for a case."""
+    """Validate and normalize itemized repair shops & expenses for a case."""
     if raw_expenses is None:
         return []
     if not isinstance(raw_expenses, list):
@@ -82,27 +82,41 @@ def normalize_expenses(raw_expenses, *, strict=False):
     for entry in raw_expenses[:MAX_CASE_EXPENSES]:
         if not isinstance(entry, dict):
             if strict:
-                raise ValueError("Each expense item must include a type and amount.")
+                raise ValueError("Each expense item must include a type, shop info, or amount.")
             continue
+        raw_shop = entry.get("shop")
+        if raw_shop is None:
+            raw_shop = entry.get("shop_info", "")
+        if not isinstance(raw_shop, str):
+            if strict:
+                raise ValueError("Shop / repair info must be text.")
+            raw_shop = str(raw_shop or "")
+        shop_text = raw_shop.strip()
+        if strict and len(shop_text) > 500:
+            raise ValueError("Each shop / repair info entry must be 500 characters or fewer.")
+        shop_text = shop_text[:500]
         raw_amount = entry.get("amount")
         amount_text = "" if raw_amount is None else str(raw_amount).strip()
-        if not amount_text:
-            # Ignore completely blank expense rows so an accidental '+' click doesn't block saving.
+        if not amount_text and not shop_text:
+            # Ignore completely blank rows so an accidental '+' click doesn't block saving.
             continue
-        dec = _parse_decimal_amount(amount_text, strict=strict)
-        if dec is None:
-            if strict:
-                raise ValueError("Enter a valid expense amount (for example, 125.50).")
-            continue
+        amt_str = ""
+        if amount_text:
+            dec = _parse_decimal_amount(amount_text, strict=strict)
+            if dec is None:
+                if strict:
+                    raise ValueError("Enter a valid expense amount (for example, 125.50).")
+                continue
+            total += dec
+            if strict and total > MAX_AMOUNT_USD:
+                raise ValueError("Combined repair expenses cannot exceed $10,000,000.00.")
+            amt_str = f"{dec:.2f}"
         raw_type = entry.get("type")
         etype = normalize_expense_type(raw_type)
         if not etype:
-            if strict:
+            if strict and raw_type not in (None, ""):
                 raise ValueError("Choose a valid expense type.")
-            etype = "Other"
-        total += dec
-        if strict and total > MAX_AMOUNT_USD:
-            raise ValueError("Combined repair expenses cannot exceed $10,000,000.00.")
+            etype = "Shop repair" if shop_text else "Other"
         raw_id = str(entry.get("id") or "").strip()
         if raw_id and re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", raw_id) and raw_id not in seen_ids:
             eid = raw_id
@@ -111,26 +125,59 @@ def normalize_expenses(raw_expenses, *, strict=False):
             while eid in seen_ids:
                 eid = f"exp_{uuid.uuid4().hex[:8]}"
         seen_ids.add(eid)
-        items.append({"id": eid, "type": etype, "amount": f"{dec:.2f}"})
+        items.append({"id": eid, "type": etype, "shop": shop_text, "amount": amt_str})
     return items
 
 def expenses_total_str(expenses):
     if not expenses:
         return ""
-    total = sum((Decimal(str(x["amount"])) for x in expenses), Decimal("0.00"))
+    priced = []
+    for x in expenses:
+        raw = str(x.get("amount") or "").strip()
+        if not raw:
+            continue
+        try:
+            priced.append(Decimal(raw))
+        except InvalidOperation:
+            continue
+    if not priced:
+        return ""
+    total = sum(priced, Decimal("0.00"))
     return f"{total:.2f}"
+
+def expenses_shop_summary(expenses):
+    if not expenses:
+        return ""
+    seen = set()
+    parts = []
+    for item in expenses:
+        s = str(item.get("shop") or "").strip()
+        if not s:
+            continue
+        key = s.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        parts.append(s)
+    return " · ".join(parts)[:1000]
 
 def format_expenses_summary(expenses):
     if not expenses:
         return ""
     parts = []
     for item in expenses:
-        try:
-            amt = Decimal(str(item.get("amount") or "0"))
-            amt_txt = f"${amt:,.2f}"
-        except InvalidOperation:
-            amt_txt = f"${item.get('amount') or '0.00'}"
-        parts.append(f"{item.get('type') or 'Other'} {amt_txt}")
+        etype = item.get("type") or "Other"
+        shop = str(item.get("shop") or "").strip()
+        raw_amt = str(item.get("amount") or "").strip()
+        amt_txt = ""
+        if raw_amt:
+            try:
+                amt = Decimal(raw_amt)
+                amt_txt = f"${amt:,.2f}"
+            except InvalidOperation:
+                amt_txt = f"${raw_amt}"
+        label = f"{etype} ({shop[:60]})" if shop else etype
+        parts.append(f"{label} {amt_txt}".strip())
     return " + ".join(parts)
 
 def amount_cents(value):
@@ -155,7 +202,8 @@ def case_expense_items(case):
             if c is None or c <= 0:
                 continue
             etype = normalize_expense_type(entry.get("type")) or "Other"
-            items.append({"type": etype, "cents": c})
+            shop = str(entry.get("shop") or "").strip()
+            items.append({"type": etype, "shop": shop, "cents": c})
             total += c
         if total > 0:
             return total, items
@@ -242,14 +290,26 @@ def summarize(cases,local_date,start,end,category_resolver=None,filters=None):
         rows.append({"id":cid,"date":day,"unit":str(c.get("unit_number") or "Unknown"),"type":str(c.get("vehicle_type") or "Unknown").title(),"shop":str(c.get("shop_info") or "Unknown"),"issue":issue[:240],"category":category_name,"category_source":category_source,"cents":cents,"expenses":items,"invoices":invoices})
     rows.sort(key=lambda x:x["date"],reverse=True)
     filters = filters or {}
-    options = {k: sorted({str(x[k]) for x in rows}, key=str.casefold) for k in ("type", "category", "shop")}
+    options = {k: sorted({str(x[k]) for x in rows}, key=str.casefold) for k in ("type", "category")}
+    shop_opts = set()
+    for x in rows:
+        item_shops = [it["shop"] for it in x["expenses"] if it.get("shop")]
+        if item_shops:
+            shop_opts.update(item_shops)
+        else:
+            shop_opts.add(str(x["shop"]))
+    options["shop"] = sorted(shop_opts, key=str.casefold)
     options["expense_type"] = sorted(
         {item["type"] for x in rows for item in x["expenses"]} | ({"Unitemized"} if any(not x["expenses"] for x in rows) else set()),
         key=lambda v: (v == "Unitemized", v.casefold()),
     )
     def matches(row):
-        for key in ("type", "category", "shop"):
+        for key in ("type", "category"):
             if filters.get(key) and str(row[key]).casefold() != str(filters[key]).casefold():
+                return False
+        if filters.get("shop"):
+            want_shop = str(filters["shop"]).casefold()
+            if str(row["shop"]).casefold() != want_shop and not any(str(it.get("shop") or "").casefold() == want_shop for it in row["expenses"]):
                 return False
         if filters.get("expense_type"):
             want_et = str(filters["expense_type"]).casefold()
@@ -259,7 +319,7 @@ def summarize(cases,local_date,start,end,category_resolver=None,filters=None):
                 return False
         if filters.get("search"):
             needle = str(filters["search"]).casefold()
-            et_text = " ".join(item["type"] for item in row["expenses"])
+            et_text = " ".join(f"{item['type']} {item.get('shop', '')}" for item in row["expenses"])
             if needle not in (" ".join(str(row.get(k, "")) for k in ("unit", "issue", "shop", "category", "type")) + " " + et_text).casefold():
                 return False
         invoice = filters.get("invoice")
@@ -278,6 +338,20 @@ def summarize(cases,local_date,start,end,category_resolver=None,filters=None):
             v=result[x[key]];v["count"]+=1
             if x["cents"] is not None:v["cents"]+=x["cents"];v["priced"]+=1
         return sorted([dict(v,label=k) for k,v in result.items()],key=lambda x:(-x["cents"],-x["count"]))
+    shop_agg=defaultdict(lambda:{"count":0,"cents":0,"priced":0})
+    for x in priced:
+        if x["expenses"]:
+            seen_shops=set()
+            for item in x["expenses"]:
+                sname=item.get("shop") or x["shop"] or "Unknown"
+                b=shop_agg[sname]
+                b["cents"]+=item["cents"]
+                if sname not in seen_shops:
+                    b["count"]+=1; b["priced"]+=1; seen_shops.add(sname)
+        else:
+            b=shop_agg[x["shop"]]
+            b["count"]+=1; b["priced"]+=1; b["cents"]+=x["cents"]
+    shops=sorted([dict(v,label=k) for k,v in shop_agg.items()],key=lambda x:(-x["cents"],-x["count"]))
     et_agg=defaultdict(lambda:{"cents":0,"count":0,"cases":0,"unitemized":False})
     itemized_cases=0; unitemized_cases=0; itemized_cents=0; unitemized_cents=0
     for x in priced:
@@ -307,7 +381,7 @@ def summarize(cases,local_date,start,end,category_resolver=None,filters=None):
         if x["unit"]=="Unknown" or x["category_source"]=="missing":continue
         v=repeated[(x["type"],x["unit"],x["category"])];v["count"]+=1;v["cents"]+=x["cents"] or 0
     repeats=sorted([dict(v,label=" · ".join(k)) for k,v in repeated.items() if v["count"]>1],key=lambda x:(-x["count"],-x["cents"]))
-    return {"rows":rows,"filter_options":options,"category_coverage":{"missing":sum(x["category_source"]=="missing" for x in rows),"categorized":sum(x["category_source"]!="missing" for x in rows)},"expense_type_coverage":{"itemized_cases":itemized_cases,"unitemized_cases":unitemized_cases,"itemized_cents":itemized_cents,"unitemized_cents":unitemized_cents},"signals":expense_signals(priced),"total_cents":total,"priced":len(priced),"missing_amount":len(rows)-len(priced),"missing_invoice":sum(not x["invoices"] for x in priced if x["cents"]>0),"average_cents":round(total/len(priced)) if priced else None,"highest_cents":max((x["cents"] for x in priced),default=None),"undated":undated,"types":group("type"),"categories":group("category"),"expense_types":expense_types,"units":group("unit"),"shops":group("shop"),"repeats":repeats,"trend":[{"label":k,"cents":v} for k,v in sorted(trend.items())]}
+    return {"rows":rows,"filter_options":options,"category_coverage":{"missing":sum(x["category_source"]=="missing" for x in rows),"categorized":sum(x["category_source"]!="missing" for x in rows)},"expense_type_coverage":{"itemized_cases":itemized_cases,"unitemized_cases":unitemized_cases,"itemized_cents":itemized_cents,"unitemized_cents":unitemized_cents},"signals":expense_signals(priced),"total_cents":total,"priced":len(priced),"missing_amount":len(rows)-len(priced),"missing_invoice":sum(not x["invoices"] for x in priced if x["cents"]>0),"average_cents":round(total/len(priced)) if priced else None,"highest_cents":max((x["cents"] for x in priced),default=None),"undated":undated,"types":group("type"),"categories":group("category"),"expense_types":expense_types,"units":group("unit"),"shops":shops,"repeats":repeats,"trend":[{"label":k,"cents":v} for k,v in sorted(trend.items())]}
 
 def report(cases,local_date,start,end,category_resolver=None,filters=None):
     current=summarize(cases,local_date,start,end,category_resolver,filters)
