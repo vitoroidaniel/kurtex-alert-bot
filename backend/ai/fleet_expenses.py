@@ -27,13 +27,19 @@ def case_category(case, resolver=None):
     return "No issue category","missing"
 
 def expense_test_case(case):
-    """Only an explicit developer test flag excludes a case from repair expenses.
+    """Exclude developer-marked tests and explicit dummy shop entries only.
 
-    A test reporting group, automatic Test lane, suspect note, or dummy-looking
-    text is not a confirmed test classification. is_testing is the legacy flag
-    recognized by the developer's set_test action.
+    The reporting group, lane, suspect note and ordinary mechanical test
+    terminology do not establish that a repair is fictitious.
     """
-    return bool(case.get("is_test") or case.get("is_testing"))
+    if case.get("is_test") or case.get("is_testing"):
+        return True
+    # Exact placeholder labels only: never substring-match actual shop names
+    # such as Test & Repair LLC or Testing and Diagnostics Center.
+    shop = next((" ".join(str(case.get(key) or "").split()).casefold()
+                 for key in ("shop_info", "shop", "shop_name")
+                 if str(case.get(key) or "").strip()), "")
+    return shop in {"test", "tests", "testing", "dummy", "test shop", "dummy shop"}
 
 def expense_signals(rows):
     daily=defaultdict(lambda:{"cents":0,"count":0})

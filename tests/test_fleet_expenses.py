@@ -22,7 +22,7 @@ class ExpenseTests(unittest.TestCase):
         self.assertEqual(x["priced"],1)
         self.assertEqual(x["trend"][0]["cents"],0)
 
-    def test_only_explicit_test_flags_exclude_expenses(self):
+    def test_explicit_test_flags_and_dummy_shops_exclude_expenses(self):
         cases=[
             {"id":"group","amount":"100.25","group_name":"Testing","vehicle_type":"truck","unit_number":"T1","date":"2026-12-01"},
             {"id":"suspect","amount":"200.75","vehicle_type":"truck","unit_number":"t1","date":"2026-12-01","workspace_notes":[{"system":True,"kind":"test_suspect","pinned":True}]},
@@ -38,12 +38,12 @@ class ExpenseTests(unittest.TestCase):
             {"id":"zero","amount":"0","date":"2026-12-02"},
             {"id":"missing","amount":"","date":"2026-12-02"}]
         result=report(cases,lambda c:c["date"],"2026-12-01","2026-12-02")
-        self.assertEqual(result["total_cents"],93600)
+        self.assertEqual(result["total_cents"],91100)
         self.assertEqual(result["previous"]["total_cents"],4050)
-        self.assertEqual(result["priced"],7)
-        self.assertEqual({r["id"] for r in result["rows"]},{"group","suspect","reefer","lane","shop","dummy","unmarked"})
+        self.assertEqual(result["priced"],6)
+        self.assertEqual({r["id"] for r in result["rows"]},{"group","suspect","reefer","lane","dummy","unmarked"})
         self.assertEqual(result["signals"]["peak_day"]["date"],"2026-12-02")
-        self.assertEqual(result["signals"]["peak_day"]["cents"],63500)
+        self.assertEqual(result["signals"]["peak_day"]["cents"],61000)
         self.assertEqual(result["signals"]["equipment"]["Truck"]["count"],2)
         self.assertEqual(result["signals"]["equipment"]["Reefer"]["unit"],"R1")
         self.assertIsNone(result["signals"]["equipment"]["Trailer"])
@@ -90,3 +90,23 @@ class ExpenseTests(unittest.TestCase):
         self.assertEqual(empty["rows"],[])
         self.assertEqual(empty["previous"]["total_cents"],0)
         self.assertEqual(empty["filter_options"]["type"],["Truck"])
+
+
+    def test_dummy_shop_costs_do_not_contaminate_any_breakdown(self):
+        cases = [
+            {"id":"dummy1","amount":"1234567.00","shop_info":"test","unit_number":"125","issue_category":"Other / General"},
+            {"id":"dummy2","amount":"12345.00","shop_info":"  TEST  ","unit_number":"125","issue_category":"Other / General"},
+            {"id":"legacy-shop","amount":"100000","shop_name":"Dummy Shop"},
+            {"id":"real","amount":"250.50","group_name":"Testing","shop_info":"Testing and Diagnostics Center","unit_number":"125","issue_category":"Tires"},
+            {"id":"real2","amount":"125","group_name":"Test","shop_info":"Test & Repair LLC","issue_text":"pressure test"},
+            {"id":"no-shop","amount":"50","group_name":"Testing"},
+            {"id":"marked","amount":"999","is_test":True,"shop_info":"Real Shop"},
+        ]
+        x=report(cases,lambda c:"2026-12-01","2026-12-01","2026-12-01")
+        self.assertEqual(x["total_cents"],42550)
+        self.assertEqual(x["priced"],3)
+        self.assertEqual({row["id"] for row in x["rows"]},{"real","real2","no-shop"})
+        for key in ("types","categories","shops","units","trend"):
+            self.assertEqual(sum(v["cents"] for v in x[key]),42550)
+        self.assertEqual(x["signals"]["highest_repair"]["cents"],25050)
+        self.assertNotIn("test", x["filter_options"]["shop"])
