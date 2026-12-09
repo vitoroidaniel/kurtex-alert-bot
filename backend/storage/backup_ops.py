@@ -15,6 +15,7 @@ DATA = Path(os.environ.get("KURTEX_BACKUP_DATA_DIR", "/app/data"))
 PREFIX = re.compile(r"sqlite/\d{8}T\d{6}Z-(?:pre-start|hourly|manual)-[0-9a-f]{12}/")
 NAME = re.compile(r"[a-zA-Z0-9_.-]+\.sqlite3")
 FIELDS = {
+    "deleted_case": (),
     "expenses": ("amount", "repair_amount", "expenses", "shop_info"),
     "issue": ("issue_text", "description"),
     "equipment": ("unit_number", "vehicle_type"),
@@ -287,6 +288,11 @@ def preview(prefix, cid, group):
     from backend.storage import db
     saved, checksum = historical_case(prefix, cid)
     with db.read_conn(DATA) as conn:
+        if group == "deleted_case":
+            if conn.execute("SELECT 1 FROM cases WHERE id=?", (cid,)).fetchone():
+                raise ValueError("Case already exists. Use selective field recovery.")
+            validate_deleted_case(conn,saved,cid)
+            return {"current":{"status":"deleted"}, "backup":deleted_summary(saved), "revision":"deleted", "checksum":checksum}
         current, revision = live_case(conn, cid)
     return {"current":{k:current.get(k) for k in FIELDS[group]}, "backup":select_fields(saved,group),
             "revision":revision,"checksum":checksum}
@@ -296,6 +302,19 @@ def apply_restore(prefix, cid, group, revision, checksum, actor):
     saved, actual_checksum = historical_case(prefix, cid)
     if actual_checksum != checksum:
         raise ValueError("Backup changed. Preview again.")
+    if group == "deleted_case":
+        if revision != "deleted":
+            raise ValueError("Invalid deleted case preview.")
+        run_backup("manual")
+        with db.write_tx(DATA) as conn:
+            validate_deleted_case(conn,saved,cid)
+            restored = dict(saved)
+            restored.pop("_board_move_undo",None)
+            restored["updated_at"] = now().isoformat()
+            restored.setdefault("workspace_history",[]).append({"action":"restore_deleted","author":str(actor.get("name","Developer")), "author_id":str(actor["id"]), "created_at":restored["updated_at"],"source":prefix})
+            case_store._upsert_case_row(conn,restored,event_type="restore_deleted",actor_id=str(actor["id"]),actor_name=str(actor.get("name","Developer")))
+            conn.execute("INSERT INTO financial_audit(case_id,event,after_json,created_at,actor_id,source) VALUES(?,?,?,?,?,?)",(cid,"restore_deleted",json.dumps({k:restored.get(k) for k in FIELDS["expenses"]}),restored["updated_at"],str(actor["id"]),prefix))
+        return {"changed":True,"warning":"Case and stored references restored. Deleted external attachment bytes are not recreated."}
     values = select_fields(saved,group)
     # Verify the rollback point before any case write. Recheck revision inside the transaction.
     run_backup("manual")
@@ -391,3 +410,24 @@ def expense_diagnostics(cid=""):
         raise LookupError("Case not found in current database.")
     return {"read_only": True, "counts": dict(counts), "examples": examples,
             "note": "Alternate fields and history require verification; no values were restored."}
+
+def deleted_summary(case):
+    return {"id":case.get("id"),"status":case.get("status"),"unit_number":case.get("unit_number"),
+            "issue":case.get("issue_text") or case.get("description"),
+            "amount":case.get("amount"),"expenses":case.get("expenses"),"notes":len(case.get("workspace_notes") or []),
+            "attachment_references":len(case.get("workspace_attachments") or []),
+            "warning":"External attachments are references only; missing files cannot be recovered from SQLite."}
+
+def validate_deleted_case(conn, case, cid):
+    if not isinstance(case,dict) or str(case.get("id")) != cid:
+        raise ValueError("Backup case identity mismatch.")
+    if conn.execute("SELECT 1 FROM cases WHERE id=?", (cid,)).fetchone():
+        raise ValueError("Case already exists. Recovery will not overwrite it.")
+    if not conn.execute("SELECT 1 FROM case_events WHERE case_id=? AND event_type='deleted'",(cid,)).fetchone():
+        raise ValueError("No deletion marker found. Review this case manually.")
+    for key,table in (("workspace_notes","case_notes"),("workspace_attachments","case_attachments")):
+        for item in case.get(key) or []:
+            if isinstance(item,dict) and item.get("id") and conn.execute("SELECT 1 FROM "+table+" WHERE id=?",(str(item["id"]),)).fetchone():
+                raise ValueError("A historical child record already exists. Review manually.")
+    if case.get("workspace_request_id") and conn.execute("SELECT 1 FROM cases WHERE workspace_request_id=?",(case["workspace_request_id"],)).fetchone():
+        raise ValueError("Case request identity is already in use.")
