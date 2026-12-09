@@ -1,10 +1,10 @@
 """Verified SQLite backups; execute before importing the application."""
+from contextlib import closing
 import datetime as dt
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import runpy
 import sqlite3
 import tempfile
@@ -15,9 +15,10 @@ import uuid
 DATA = Path(os.environ.get("KURTEX_BACKUP_DATA_DIR", "/app/data"))
 
 def snapshot(source, target):
-    with sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=30) as src:
-        with sqlite3.connect(target) as dst:
+    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)) as src:
+        with closing(sqlite3.connect(target)) as dst:
             src.backup(dst, pages=256, sleep=0.1)
+            dst.execute("PRAGMA journal_mode=DELETE")
             if dst.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                 raise RuntimeError("SQLite integrity check failed: " + source.name)
 
