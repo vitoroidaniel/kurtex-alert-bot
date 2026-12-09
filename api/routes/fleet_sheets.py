@@ -26,6 +26,59 @@ def register(app, actor):
         if not isinstance(body,dict): return jsonify(error="Invalid request"),400
         try: return jsonify(id=store.create(body.get("name"),user["id"])),201
         except ValueError as e: return jsonify(error=str(e)),400
+    @bp.route("/api/fleet-sheets/import-workbook",methods=["POST"])
+    def import_workbook():
+        user,error=actor(write=True)
+        if error: return error
+        try:
+            import json
+            from openpyxl import load_workbook
+            upload=request.files.get("file")
+            if upload is None: raise ValueError("Select an Excel or CSV file")
+            data=upload.stream.read(4*1024*1024+1)
+            if len(data)>4*1024*1024: raise ValueError("File limit is 4 MiB")
+            filename=str(upload.filename or "Imported sheet")
+            def clean_grid(name, records):
+                rows=[]
+                for row in records:
+                    if len(row)>100: raise ValueError("Maximum 100 columns per worksheet")
+                    vals=[None if v is None or v=="" else str(v) for v in row]
+                    if any(v is not None and len(v)>10000 for v in vals): raise ValueError("A cell exceeds 10,000 characters")
+                    rows.append(vals)
+                    if len(rows)>2001: raise ValueError("Maximum 2,000 data rows per worksheet")
+                if not rows: raise ValueError("Worksheet is empty")
+                width=max(map(len,rows))
+                if not width: raise ValueError("Worksheet is empty")
+                heads=[str(v or ("Column "+str(i+1))) for i,v in enumerate(rows[0]+[None]*(width-len(rows[0])))]
+                headers=[];used=set()
+                for h in heads:
+                    base=h.strip()[:90] or "Column";h=base;n=2
+                    while h.casefold() in used:
+                        h=base+" ("+str(n)+")";n+=1
+                    used.add(h.casefold());headers.append(h)
+                return (name[:100],headers,[r+[None]*(width-len(r)) for r in rows[1:]])
+            if filename.lower().endswith(".csv"):
+                name=filename.rsplit(".",1)[0] or "Imported CSV"
+                grids=[clean_grid(name,csv.reader(io.StringIO(data.decode("utf-8-sig"))))]
+            elif filename.lower().endswith(".xlsx"):
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    if len(archive.infolist())>1000 or sum(x.file_size for x in archive.infolist())>30*1024*1024: raise ValueError("Workbook is too large")
+                wb=load_workbook(io.BytesIO(data),read_only=True,data_only=False,keep_links=False)
+                try:
+                    if len(wb.worksheets)>20: raise ValueError("Maximum 20 worksheets")
+                    grids=[]
+                    for ws in wb.worksheets:
+                        if (ws.max_row or 0)>2001 or (ws.max_column or 0)>100: raise ValueError("Worksheet "+ws.title+" exceeds import limits")
+                        grids.append(clean_grid(ws.title,ws.iter_rows(values_only=True)))
+                finally: wb.close()
+            else: raise ValueError("Use .xlsx or UTF-8 .csv")
+            if sum(len(g[1])*len(g[2]) for g in grids)>200000: raise ValueError("Maximum 200,000 cells per workbook")
+            if request.form.get("preview")=="1":
+                return jsonify(worksheets=[{"index":i,"name":g[0],"columns":len(g[1]),"rows":len(g[2]),"headers":g[1][:8]} for i,g in enumerate(grids)])
+            selection=json.loads(request.form.get("selection","[]"))
+            if not isinstance(selection,list) or not selection or any(type(i) is not int or not 0<=i<len(grids) for i in selection): raise ValueError("Select worksheets")
+            return jsonify(sheets=store.import_new_sheets([grids[i] for i in dict.fromkeys(selection)],user["id"],request.form.get("token"))),201
+        except (ValueError,UnicodeError,zipfile.BadZipFile,KeyError) as e: return jsonify(error=str(e)),400
     @bp.route("/api/fleet-sheets/<sid>",methods=["GET","PATCH"])
     def item(sid):
         user,error=actor(write=request.method=="PATCH")
@@ -43,7 +96,7 @@ def register(app, actor):
             body=request.get_json(silent=True)
             if not isinstance(body,dict): return jsonify(error="Invalid request"),400
             op=body.get("op","")
-            need="full" if op in ("row","add_rows","insert_row","paste","import","rename","column","format","settings","reorder_column","resize_column","column_properties","delete_column","archive") else "write"
+            need="full" if op in ("row","add_rows","insert_row","move_row","restore_rows","paste","import","rename","column","format","settings","reorder_column","resize_column","column_properties","delete_column","archive") else "write"
             _require_access(sid,user,need)
             return jsonify(store.mutate(sid,body,user["id"],user["manager"],user.get("name","")))
         except store.Missing: return jsonify(error="Sheet or row not found"),404
