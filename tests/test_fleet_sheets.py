@@ -191,3 +191,60 @@ class FleetSheetsTest(unittest.TestCase):
         self.op({"op":"settings","revision":rev,"settings":{"views":[{"name":"All","q":"","sort":"","direction":"asc"}],"rules":[]}})
         self.assertEqual(s.get_access(self.sid)["access"]["default_level"],"read")
         self.assertEqual(s.get_access(self.sid)["access"]["members"]["301"],"limited")
+
+
+    def test_full_editor_column_permissions(self):
+        def edit(body, actor="300"):
+            rev=s.detail(self.sid,0,1)["sheet"]["revision"]
+            return s.mutate(self.sid,{**body,"revision":rev},actor,False)
+        edit({"op":"column","name":"Agent column","type":"text"})
+        cols=s.detail(self.sid,0,1)["sheet"]["columns"]
+        cid=cols[-1]["id"]
+        edit({"op":"column_properties","column":cid,"name":"Agent edit","description":"Shared column"})
+        edit({"op":"resize_column","column":cid,"width":220})
+        edit({"op":"reorder_column","column":cid,"delta":-1})
+        edit({"op":"format","column":cid,"format":{"align":"center"}})
+        edit({"op":"rename","name":"Renamed by agent"})
+        edit({"op":"settings","settings":{"views":[{"name":"All","q":"","sort":"","direction":"asc"}],"rules":[]}})
+        for denied in [
+            {"op":"archive"}, {"op":"delete_column","column":cid},
+            {"op":"column","name":"Locked","type":"text","locked":True},
+            {"op":"column_properties","column":cid,"locked":True},
+            {"op":"settings","settings":{"views":[],"rules":[{"source":self.cols[3]["id"],"target":self.cols[4]["id"]}]}},
+        ]:
+            with self.assertRaises(PermissionError):
+                edit(denied)
+        rev=s.detail(self.sid,0,1)["sheet"]["revision"]
+        self.op({"op":"column_properties","column":cid,"locked":True,"revision":rev})
+        for denied in [{"op":"column_properties","column":cid,"locked":False},{"op":"format","column":cid,"format":{}}]:
+            with self.assertRaises(PermissionError):
+                edit(denied)
+        s.save_access(self.sid,{"default_level":"read","members":{"301":"limited","302":"none","303":"full"}},"1")
+        for uid in ("300","301","302"):
+            with self.assertRaises(PermissionError):
+                edit({"op":"column","name":"Blocked","type":"text"},uid)
+        edit({"op":"column","name":"Allowed","type":"text"},"303")
+        self.assertEqual(s.effective_access(self.sid,"302",False),"none")
+
+    def test_sheets_api_full_editor_permissions(self):
+        from flask import Flask, jsonify, request
+        from api.routes.fleet_sheets import register
+        app=Flask(__name__)
+        def actor(write=False,manager=False):
+            if manager:
+                return None,(jsonify(error="Manager access required"),403)
+            return {"id":request.headers.get("X-Test-Actor","300"),"name":"Agent","manager":False},None
+        register(app,actor)
+        client=app.test_client()
+        created=client.post("/api/fleet-sheets",json={"name":"Agent sheet"})
+        self.assertEqual(created.status_code,201)
+        sid=created.get_json()["id"]
+        route="/api/fleet-sheets/"+sid
+        self.assertEqual(client.patch(route,json={"op":"column","revision":1,"name":"Status","type":"text"}).status_code,200)
+        rev=client.get(route).get_json()["sheet"]["revision"]
+        self.assertEqual(client.patch(route,json={"op":"archive","revision":rev}).status_code,403)
+        self.assertEqual(client.put(route+"/access",json={"default_level":"full","members":{}}).status_code,403)
+        s.save_access(sid,{"default_level":"limited","members":{"301":"read","302":"none"}},"1")
+        rev=s.detail(sid,0,1)["sheet"]["revision"]
+        for uid in ("300","301","302"):
+            self.assertEqual(client.patch(route,json={"op":"column","revision":rev,"name":"Denied","type":"text"},headers={"X-Test-Actor":uid}).status_code,403)
