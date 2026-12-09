@@ -2932,17 +2932,21 @@ def _developer_only():
 
 @app.route("/api/developer/database", methods=["POST"])
 def api_developer_database():
-    from backend.storage import backup_ops as ops
+    from backend.storage import backup_ops as ops, security_events
     from backend.storage.user_store import get_user
     from itsdangerous import URLSafeTimedSerializer, BadData
     actor = session.get("user") or {}
     if not actor.get("id"):
         return jsonify(error="Sign in required."), 401
-    stored = get_user(actor["id"])
-    if not stored or stored.get("role") != "developer":
+    with kurtex_db.read_conn(DATA_DIR) as conn:
+        live_user = conn.execute("SELECT role,name FROM users WHERE id=?", (str(actor["id"]),)).fetchone()
+    if not live_user or live_user["role"] != "developer":
+        security_events.record(ops.DATA,actor["id"],"access denied","denied")
         return jsonify(error="Developer permission required."), 403
+    stored = dict(live_user)
     csrf = _feedback_csrf_error()
     if csrf:
+        security_events.record(ops.DATA,actor["id"],"csrf rejected","denied")
         return csrf
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
@@ -2955,7 +2959,11 @@ def api_developer_database():
         return jsonify(error="Invalid case or field group."), 400
     signer = URLSafeTimedSerializer(app.secret_key, salt="kurtex-recovery-v1")
     try:
-        if cmd == "recycle list":
+        if cmd == "security history":
+            result = {"records": security_events.recent(ops.DATA)}
+        elif cmd == "storage health":
+            result = security_events.storage_health(ops.DATA)
+        elif cmd == "recycle list":
             from backend.storage import recycle_bin
             result = {"records": recycle_bin.list_deleted(ops.DATA)}
         elif cmd == "backup status":
@@ -2998,16 +3006,26 @@ def api_developer_database():
             result = ops.apply_restore(token["prefix"],token["case_id"],token["group"],token["revision"],token["checksum"],dict(stored,id=actor["id"]))
         else:
             return jsonify(error="Unsupported operation."), 400
+        if isinstance(cmd,str):
+            security_events.record(ops.DATA,actor["id"],cmd,"success",cid)
         response = jsonify(result)
         response.headers["Cache-Control"] = "no-store"
         return response
     except LookupError as exc:
+        if isinstance(cmd,str):
+            security_events.record(ops.DATA,actor["id"],cmd,"failure",cid)
         return jsonify(error=str(exc)), 404
     except ValueError as exc:
+        if isinstance(cmd,str):
+            security_events.record(ops.DATA,actor["id"],cmd,"failure",cid)
         return jsonify(error=str(exc)), 400
     except BlockingIOError:
+        if isinstance(cmd,str):
+            security_events.record(ops.DATA,actor["id"],cmd,"failure",cid)
         return jsonify(error="A backup is already running. Try again shortly."), 409
     except Exception:
+        if isinstance(cmd,str):
+            security_events.record(ops.DATA,actor["id"],cmd,"failure",cid)
         logger.exception("Database operations command failed: %s", cmd if isinstance(cmd, str) else "invalid")
         return jsonify(error="Database operation failed. Check backup status and Railway logs."), 503
 
