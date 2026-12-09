@@ -146,7 +146,8 @@ def _save(path: Path, data: list[dict] | dict, *, strict: bool = False) -> None:
             raise ValueError("Case storage requires a list of case objects.")
         sdir = _storage_dir()
         with db.write_tx(sdir) as conn:
-            conn.execute("DELETE FROM cases")
+            if conn.execute("SELECT 1 FROM cases LIMIT 1").fetchone():
+                raise ValueError("Whole-case replacement is disabled on a populated database; use transactional case updates.")
             for case in data:
                 if isinstance(case, dict) and case.get("id"):
                     conn.execute(
@@ -1403,6 +1404,8 @@ def remove_live_board_case(actor: dict, case_id: str, *, mode: str, revision: st
             _upsert_case_row(conn, case, event_type="board_cleared",
                              actor_id=actor_id, actor_name=actor_name)
         else:
+            from backend.storage import recycle_bin
+            recycle_bin.archive(conn, case_id, row["data_json"], actor_id, actor_name)
             deleted_snapshot = {
                 "case_id": case_id,
                 "unit_number": str(case.get("unit_number") or "").strip(),
@@ -1489,7 +1492,7 @@ def remove_live_board_case(actor: dict, case_id: str, *, mode: str, revision: st
                 conn.execute("UPDATE kv_state SET version=?, data_json=? WHERE key=?",
                              (int(order["version"]) + 1, json.dumps(groups, separators=(",", ":")), BOARD_ORDER_KEY))
     return {"deleted_id": case_id, "preserved_in_db": mode == "board", "mode": mode,
-            "media_ids": media_ids}
+            "media_ids": media_ids, "recycled": mode == "permanent"}
 
 
 def clear_live_board_cases(actor: dict, *, scope: str = "active") -> dict:
@@ -1739,6 +1742,9 @@ def bulk_update_user_cases(actor: dict, target_user_id: int, payload: dict) -> d
         if isinstance(case_ids_filter, list) and case_ids_filter
         else None
     )
+
+    if not selected_set or len(selected_set) > 100:
+        raise ValueError("Explicitly select between 1 and 100 cases for a bulk change.")
 
     bulk_action = str(payload.get("bulk_action") or "").strip().lower()
     if bulk_action not in ("", "close", "reopen", "clear_from_board"):
