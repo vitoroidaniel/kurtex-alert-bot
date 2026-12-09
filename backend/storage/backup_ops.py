@@ -15,6 +15,7 @@ DATA = Path(os.environ.get("KURTEX_BACKUP_DATA_DIR", "/app/data"))
 PREFIX = re.compile(r"sqlite/\d{8}T\d{6}Z-(?:pre-start|hourly|manual)-[0-9a-f]{12}/")
 NAME = re.compile(r"[a-zA-Z0-9_.-]+\.sqlite3")
 FIELDS = {
+    "deleted_case": (),
     "expenses": ("amount", "repair_amount", "expenses", "shop_info"),
     "issue": ("issue_text", "description"),
     "equipment": ("unit_number", "vehicle_type"),
@@ -143,7 +144,13 @@ def backup_lock():
 def status():
     path = DATA/"backup_status.json"
     try:
-        return json.loads(path.read_text())
+        data = json.loads(path.read_text())
+        data["offsite_enabled"] = os.environ.get("KURTEX_OFFSITE_ENABLED") == "1"
+        try:
+            data["restore_drill"] = json.loads((DATA/"restore_drill_status.json").read_text())
+        except (OSError,ValueError):
+            pass
+        return data
     except (OSError, ValueError):
         return {}
 
@@ -200,6 +207,11 @@ def run_backup(reason, prune=False):
             raise
         if prune:
             try:
+                daily_restore_drill(prefix)
+            except Exception as exc:
+                notify_failure("restore drill", type(exc).__name__)
+                print("[DATABASE BACKUP] Restore drill failed",type(exc).__name__,flush=True)
+            try:
                 removed = retention()
                 print("[DATABASE BACKUP] Retention removed", removed, "expired recovery points", flush=True)
             except Exception as exc:
@@ -235,6 +247,7 @@ def install_audit():
             WHEN OLD.amount IS NOT NEW.amount AND OLD.data_json IS NEW.data_json
             BEGIN INSERT INTO financial_audit(case_id,event,before_json,after_json,created_at)
             VALUES(NEW.id,\'projected_amount\',json_object(\'amount\',OLD.amount),json_object(\'amount\',NEW.amount),strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\')); END""")
+        install_expense_constraints(conn)
         for verb in ("UPDATE","DELETE"):
             conn.execute("CREATE TRIGGER IF NOT EXISTS financial_audit_no_"+verb.lower()+" BEFORE "+verb+" ON financial_audit BEGIN SELECT RAISE(ABORT, \'Financial audit is append-only\'); END")
         conn.commit()
@@ -287,6 +300,11 @@ def preview(prefix, cid, group):
     from backend.storage import db
     saved, checksum = historical_case(prefix, cid)
     with db.read_conn(DATA) as conn:
+        if group == "deleted_case":
+            if conn.execute("SELECT 1 FROM cases WHERE id=?", (cid,)).fetchone():
+                raise ValueError("Case already exists. Use selective field recovery.")
+            validate_deleted_case(conn,saved,cid)
+            return {"current":{"status":"deleted"}, "backup":deleted_summary(saved), "revision":"deleted", "checksum":checksum}
         current, revision = live_case(conn, cid)
     return {"current":{k:current.get(k) for k in FIELDS[group]}, "backup":select_fields(saved,group),
             "revision":revision,"checksum":checksum}
@@ -296,6 +314,19 @@ def apply_restore(prefix, cid, group, revision, checksum, actor):
     saved, actual_checksum = historical_case(prefix, cid)
     if actual_checksum != checksum:
         raise ValueError("Backup changed. Preview again.")
+    if group == "deleted_case":
+        if revision != "deleted":
+            raise ValueError("Invalid deleted case preview.")
+        run_backup("manual")
+        with db.write_tx(DATA) as conn:
+            validate_deleted_case(conn,saved,cid)
+            restored = dict(saved)
+            restored.pop("_board_move_undo",None)
+            restored["updated_at"] = now().isoformat()
+            restored.setdefault("workspace_history",[]).append({"action":"restore_deleted","author":str(actor.get("name","Developer")), "author_id":str(actor["id"]), "created_at":restored["updated_at"],"source":prefix})
+            case_store._upsert_case_row(conn,restored,event_type="restore_deleted",actor_id=str(actor["id"]),actor_name=str(actor.get("name","Developer")))
+            conn.execute("INSERT INTO financial_audit(case_id,event,after_json,created_at,actor_id,source) VALUES(?,?,?,?,?,?)",(cid,"restore_deleted",json.dumps({k:restored.get(k) for k in FIELDS["expenses"]}),restored["updated_at"],str(actor["id"]),prefix))
+        return {"changed":True,"warning":"Case and stored references restored. Deleted external attachment bytes are not recreated."}
     values = select_fields(saved,group)
     # Verify the rollback point before any case write. Recheck revision inside the transaction.
     run_backup("manual")
@@ -391,3 +422,75 @@ def expense_diagnostics(cid=""):
         raise LookupError("Case not found in current database.")
     return {"read_only": True, "counts": dict(counts), "examples": examples,
             "note": "Alternate fields and history require verification; no values were restored."}
+
+def deleted_summary(case):
+    return {"id":case.get("id"),"status":case.get("status"),"unit_number":case.get("unit_number"),
+            "issue":case.get("issue_text") or case.get("description"),
+            "amount":case.get("amount"),"expenses":case.get("expenses"),"notes":len(case.get("workspace_notes") or []),
+            "attachment_references":len(case.get("workspace_attachments") or []),
+            "warning":"External attachments are references only; missing files cannot be recovered from SQLite."}
+
+def validate_deleted_case(conn, case, cid):
+    if not isinstance(case,dict) or str(case.get("id")) != cid:
+        raise ValueError("Backup case identity mismatch.")
+    if conn.execute("SELECT 1 FROM cases WHERE id=?", (cid,)).fetchone():
+        raise ValueError("Case already exists. Recovery will not overwrite it.")
+    if not conn.execute("SELECT 1 FROM case_events WHERE case_id=? AND event_type='deleted'",(cid,)).fetchone():
+        raise ValueError("No deletion marker found. Review this case manually.")
+    for key,table in (("workspace_notes","case_notes"),("workspace_attachments","case_attachments")):
+        for item in case.get(key) or []:
+            if isinstance(item,dict) and item.get("id") and conn.execute("SELECT 1 FROM "+table+" WHERE id=?",(str(item["id"]),)).fetchone():
+                raise ValueError("A historical child record already exists. Review manually.")
+    if case.get("workspace_request_id") and conn.execute("SELECT 1 FROM cases WHERE workspace_request_id=?",(case["workspace_request_id"],)).fetchone():
+        raise ValueError("Case request identity is already in use.")
+
+def install_expense_constraints(conn):
+    """Enforce structured item validity only on new or changed breakdowns; preserve legacy raw amounts."""
+    path = "$.expenses"
+    value = "json_extract(NEW.data_json,'"+path+"')"
+    kind = "json_type(NEW.data_json,'"+path+"')"
+    # Numeric strings produced by normalize_expenses; no currency guesses, negatives, NaN or ranges.
+    invalid = """CASE WHEN json_type(NEW.data_json,'$.expenses') NOT IN ('array','null') THEN 1
+        WHEN json_array_length(NEW.data_json,'$.expenses') > 50 THEN 1
+        WHEN EXISTS (SELECT 1 FROM json_each(NEW.data_json,'$.expenses') AS item
+          WHERE CASE WHEN item.type <> 'object' THEN 1 ELSE
+            CASE WHEN coalesce(json_extract(item.value,'$.type'),'') NOT IN
+              ('Road service','Towing','Shop repair','Parts','Tires','Diagnostics','Other')
+            OR coalesce(length(json_extract(item.value,'$.shop')),0)>500
+            OR (coalesce(json_extract(item.value,'$.amount'),'') <> '' AND (
+              typeof(json_extract(item.value,'$.amount')) NOT IN ('text','integer','real')
+              OR trim(CAST(json_extract(item.value,'$.amount') AS TEXT)) GLOB '*[^0-9.]*'
+              OR trim(CAST(json_extract(item.value,'$.amount') AS TEXT)) NOT GLOB '*[0-9]*'
+              OR length(CAST(json_extract(item.value,'$.amount') AS TEXT))-length(replace(CAST(json_extract(item.value,'$.amount') AS TEXT),'.',''))>1
+              OR (instr(CAST(json_extract(item.value,'$.amount') AS TEXT),'.')>0 AND length(substr(CAST(json_extract(item.value,'$.amount') AS TEXT),instr(CAST(json_extract(item.value,'$.amount') AS TEXT),'.')+1))>2)
+              OR CAST(json_extract(item.value,'$.amount') AS REAL)>10000000
+            )) THEN 1 ELSE 0 END END) THEN 1
+        WHEN (SELECT coalesce(sum(CAST(json_extract(item.value,'$.amount') AS REAL)),0)
+            FROM json_each(NEW.data_json,'$.expenses') AS item WHERE item.type='object') > 10000000 THEN 1 ELSE 0 END"""
+    for name,event,condition in (("insert","INSERT",""),("update","UPDATE OF data_json"," AND ("+value+" IS NOT json_extract(OLD.data_json,'"+path+"'))")):
+        conn.execute("CREATE TRIGGER IF NOT EXISTS expense_shape_"+name+" BEFORE "+event+
+                     " ON cases WHEN "+kind+" IS NOT NULL"+condition+" AND ("+invalid+
+                     ")=1 BEGIN SELECT RAISE(ABORT,'Invalid structured repair expense'); END")
+
+def daily_restore_drill(prefix):
+    """Download and verify a recovery point once per UTC day. Never write the production DB."""
+    p=DATA/"restore_drill_status.json"
+    today=now().date().isoformat()
+    try:
+        if json.loads(p.read_text()).get("day")==today:
+            return
+    except (OSError,ValueError):
+        pass
+    s3,bucket=client()
+    point=read_manifest(s3,bucket,prefix)
+    with tempfile.TemporaryDirectory(prefix="kurtex-restore-drill-") as tmp:
+        for item in point["files"]:
+            download(s3,bucket,item,Path(tmp)/item["name"])
+        with closing(sqlite3.connect((Path(tmp)/"kurtex.sqlite3").resolve().as_uri()+"?mode=ro",uri=True)) as conn:
+            from backend.storage.migration_guard import capture
+            result=capture(conn)
+        status={"day":today,"prefix":prefix,"databases":len(point["files"]),"cases":len(result["cases"]),"cents":result["cents"]}
+    temp=DATA/(".restore-drill-"+uuid.uuid4().hex)
+    temp.write_text(json.dumps(status))
+    os.replace(temp,p)
+    print("[DATABASE BACKUP] RESTORE DRILL VERIFIED",status,flush=True)
