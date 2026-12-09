@@ -85,7 +85,18 @@ def main():
     if os.environ.get("KURTEX_BACKUP_REQUIRED") == "1":
         from backend.storage.backup_ops import run_backup, install_audit
         run_backup("pre-start")
-        install_audit()
+        from backend.storage import migration_guard, db
+        from backend.storage.backup_ops import notify_failure, set_status
+        try:
+            migration_guard.rehearsal(DATA)
+            conn, _ = db._ensure_ready(DATA, force_migrations=True)
+            conn.close()
+            install_audit()
+            print("[MIGRATION SAFETY] PRODUCTION PASSED", flush=True)
+        except Exception as exc:
+            set_status("failed", "migration", type(exc).__name__)
+            notify_failure("migration", type(exc).__name__)
+            raise
         threading.Thread(target=periodic, daemon=True, name="database-backup").start()
     elif os.environ.get("RAILWAY_ENVIRONMENT_NAME", "").lower() == "production":
         raise RuntimeError("Production backups must be enabled")
