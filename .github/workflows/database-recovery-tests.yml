@@ -16,3 +16,5 @@ jobs:
           python-version: '3.12'
       - run: python -m py_compile backup_start.py backend/storage/backup_ops.py api/server.py
       - run: python -m unittest discover -s tests -p 'test_backup*.py' -v
+
+      - run: python -m unittest discover -s tests -p 'test_expense_compatibility.py' -v

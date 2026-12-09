@@ -190,31 +190,58 @@ def amount_cents(value):
         return int(n*100) if 0<=n<=10000000 else None
     except InvalidOperation:return None
 
+def resolve_case_expense(case):
+    """Resolve current fields only. Historical candidates never become live costs."""
+    def raw(value):
+        return "" if value is None else str(value).strip()
+    amount = raw(case.get("amount"))
+    alias = raw(case.get("repair_amount"))
+    legacy_raw = amount or alias
+    legacy_source = "amount" if amount else ("repair_amount" if alias else None)
+    legacy_cents = amount_cents(legacy_raw)
+    items, invalid, populated = [], 0, 0
+    rows = case.get("expenses")
+    for entry in rows if isinstance(rows, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        value = raw(entry.get("amount"))
+        if not value:
+            continue
+        populated += 1
+        cents = amount_cents(entry.get("amount"))
+        if cents is None:
+            invalid += 1
+        elif cents > 0:
+            items.append({"type": normalize_expense_type(entry.get("type")) or "Other",
+                          "shop": raw(entry.get("shop")), "cents": cents})
+    item_total = sum(item["cents"] for item in items)
+    source = "expenses" if item_total > 0 else legacy_source
+    total = item_total or (legacy_cents if legacy_cents and legacy_cents > 0 else None)
+    conflicts = []
+    if amount and alias and amount_cents(amount) != amount_cents(alias):
+        conflicts.append("legacy_fields_disagree")
+    if populated and legacy_raw and (invalid or item_total != legacy_cents):
+        conflicts.append("breakdown_and_legacy_disagree")
+    if invalid or (legacy_raw and legacy_cents is None):
+        status = "unverified"
+    elif conflicts:
+        status = "conflict"
+    elif total is not None:
+        status = "priced"
+    elif populated or legacy_raw:
+        status = "zero"
+    else:
+        status = "missing"
+    return {"source": source, "legacy_source": legacy_source, "legacy_raw": legacy_raw,
+            "total_cents": total, "items": items, "status": status,
+            "unverified_items": invalid, "conflicts": conflicts}
+
+
 def case_expense_items(case):
-    """Return (total_cents, itemized_list) for a case without ever double-counting."""
-    raw_list = case.get("expenses")
-    if isinstance(raw_list, list) and raw_list:
-        items = []
-        total = 0
-        for entry in raw_list:
-            if not isinstance(entry, dict):
-                continue
-            c = amount_cents(entry.get("amount"))
-            if c is None or c <= 0:
-                continue
-            etype = normalize_expense_type(entry.get("type")) or "Other"
-            shop = str(entry.get("shop") or "").strip()
-            items.append({"type": etype, "shop": shop, "cents": c})
-            total += c
-        if total > 0:
-            return total, items
-    raw = case.get("amount")
-    if raw is None or str(raw).strip() == "":
-        raw = case.get("repair_amount")
-    cents = amount_cents(raw)
-    if cents is None or cents <= 0:
-        return None, []
-    return cents, []
+    """Return total and items without double-counting the legacy aggregate."""
+    resolved = resolve_case_expense(case)
+    return resolved["total_cents"], resolved["items"]
+
 
 def case_total_cents(case):
     cents, _ = case_expense_items(case)
