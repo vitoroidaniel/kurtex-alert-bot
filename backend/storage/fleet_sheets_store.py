@@ -495,11 +495,22 @@ def mutate(sid,body,actor,manager,actor_name=""):
             elif op=="reorder_column":
                 cols=json.loads(s["columns_json"])
                 target=next((i for i,c in enumerate(cols) if c["id"]==body.get("column")),None)
-                delta=body.get("delta")
-                if target is None or type(delta) is not int or delta not in (-1,1): raise ValueError("Invalid column move")
-                dest=target+delta
-                if not 0<=dest<len(cols): raise ValueError("Column is already at the edge")
-                cols[target],cols[dest]=cols[dest],cols[target]
+                if target is None: raise ValueError("Invalid column move")
+                if "target" in body:
+                    anchor=next((i for i,c in enumerate(cols) if c["id"]==body.get("target")),None)
+                    if anchor is None or anchor==target: raise ValueError("Invalid column destination")
+                    moved=cols[target]
+                    inverse={"column":moved["id"],"target":cols[target+1 if target+1<len(cols) else target-1]["id"],"after":target==len(cols)-1}
+                    cols.pop(target)
+                    dest=next(i for i,c in enumerate(cols) if c["id"]==body["target"])+(1 if body.get("after") is True else 0)
+                    cols.insert(dest,moved)
+                else:
+                    delta=body.get("delta")
+                    if type(delta) is not int or delta not in (-1,1): raise ValueError("Invalid column move")
+                    dest=target+delta
+                    if not 0<=dest<len(cols): raise ValueError("Column is already at the edge")
+                    inverse={"column":cols[target]["id"],"target":cols[dest]["id"],"after":delta<0}
+                    cols[target],cols[dest]=cols[dest],cols[target]
                 db.execute("UPDATE fleet_sheets SET columns_json=?,revision=revision+1 WHERE id=?",(json.dumps(cols),sid))
             elif op=="format":
                 cols=json.loads(s["columns_json"])
@@ -686,6 +697,8 @@ def mutate(sid,body,actor,manager,actor_name=""):
             return {"ok":True,"cursor":new_cursor,"undo_rows":restored}
         if op=="move_row":
             return {"ok":True,"cursor":new_cursor,"inverse":inverse}
+        if op=="reorder_column":
+            return {"ok":True,"cursor":new_cursor,"inverse":inverse,"revision":s["revision"]+1}
         if op=="style":
             return {"ok":True,"revision":r["revision"]+1,"cursor":new_cursor,"style":st}
         return {"ok":True,"cursor":new_cursor}
