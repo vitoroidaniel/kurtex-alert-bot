@@ -68,6 +68,36 @@ class BackupOperationsTests(unittest.TestCase):
         self.assertEqual(value["expenses"][0]["shop"],"Shop")
         self.assertEqual(set(value),set(ops.FIELDS["expenses"]))
 
+    def test_selective_restore_preserves_unrelated_case_and_rejects_stale_preview(self):
+        from backend.storage import db, case_store
+        with tempfile.TemporaryDirectory() as folder, patch.object(ops,"DATA",Path(folder)):
+            data_dir=Path(folder)
+            case={"id":"case-1","status":"reported","opened_at":"2026-12-01T00:00:00Z",
+                  "updated_at":"2026-12-01T00:00:00Z","unit_number":"T123","amount":"",
+                  "issue_text":"Keep this issue","shop_info":"","workspace_history":[]}
+            with db.write_tx(data_dir) as conn:
+                case_store._upsert_case_row(conn,case)
+            ops.install_audit()
+            historical={"id":"case-1","amount":"425.25","shop_info":"Original shop","issue_text":"Old issue"}
+            actor={"id":42,"name":"Developer"}
+            with patch.object(ops,"historical_case",return_value=(historical,"checksum")), patch.object(ops,"run_backup",return_value="rollback") as make_backup:
+                result=ops.preview("point","case-1","expenses")
+                self.assertEqual(result["backup"]["amount"],"425.25")
+                self.assertEqual(ops.apply_restore("point","case-1","expenses",result["revision"],result["checksum"],actor),{"changed":True})
+                make_backup.assert_called_once_with("manual")
+                with db.read_conn(data_dir) as conn:
+                    restored,_=ops.live_case(conn,"case-1")
+                    self.assertEqual(restored["amount"],"425.25")
+                    self.assertEqual(restored["issue_text"],"Keep this issue")
+                    self.assertEqual(restored["unit_number"],"T123")
+                    self.assertEqual(restored["expenses"][0]["amount"],"425.25")
+                    self.assertEqual(conn.execute("SELECT amount FROM cases WHERE id='case-1'").fetchone()[0],"425.25")
+                self.assertTrue(any(r["event"]=="restore:expenses" and r["actor_id"]=="42" for r in ops.audit("case-1")))
+                with self.assertRaises(ValueError):
+                    ops.apply_restore("point","case-1","expenses",result["revision"],result["checksum"],actor)
+                with self.assertRaises(ValueError):
+                    ops.apply_restore("point","case-1","expenses",result["revision"],"invalid",actor)
+
     def test_field_groups_exclude_case_identity_and_notes(self):
         data=ops.select_fields({"unit_number":"123","vehicle_type":"truck","id":"wrong","workspace_notes":[1]},"equipment")
         self.assertEqual(data,{"unit_number":"123","vehicle_type":"truck"})
