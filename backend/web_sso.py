@@ -106,7 +106,9 @@ def register_web_sso(app, data_dir, allowed_pages):
         # The existing backend remains the authority for sessions and permissions.
         # SSO-created cookies must be permanent just like direct Telegram login.
         # Flask checks the signature age against PERMANENT_SESSION_LIFETIME.
-        values={'_permanent':bool(payload.get('remember_me', True)),'user':user,'workspace_csrf':secrets.token_urlsafe(32)}
+        from backend.storage import web_security
+        values={'_permanent':bool(payload.get('remember_me', True)),'user':user,'workspace_csrf':secrets.token_urlsafe(32),
+                'web_session_id':web_security.issue(data_dir,user['id'],client)}
         serializer=app.session_interface.get_signing_serializer(app)
         if not serializer: return jsonify(error='Backend session signing unavailable'),503
         return jsonify({'session_cookie':serializer.dumps(values), 'remember_me':values['_permanent']})
