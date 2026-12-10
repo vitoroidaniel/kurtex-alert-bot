@@ -108,16 +108,25 @@ def periodic():
 def main():
     if os.environ.get("KURTEX_BACKUP_REQUIRED") == "1":
         from backend.storage.backup_ops import run_backup, install_audit
-        run_backup("pre-start")
+        from backend.core import ops_metrics
+        try:
+            prefix=run_backup("pre-start")
+            ops_metrics.release_record(DATA,"backup verified",{"prefix":prefix})
+        except Exception as exc:
+            ops_metrics.release_record(DATA,"backup failed",{"error":type(exc).__name__})
+            raise
         from backend.storage import migration_guard, db
         from backend.storage.backup_ops import notify_failure, set_status
         try:
-            migration_guard.rehearsal(DATA)
+            result=migration_guard.rehearsal(DATA)
+            ops_metrics.release_record(DATA,"rehearsal passed",result)
             conn, _ = db._ensure_ready(DATA, force_migrations=True)
             conn.close()
             install_audit()
+            ops_metrics.release_record(DATA,"migration passed",result)
             print("[MIGRATION SAFETY] PRODUCTION PASSED", flush=True)
         except Exception as exc:
+            ops_metrics.release_record(DATA,"migration failed",{"error":type(exc).__name__})
             set_status("failed", "migration", type(exc).__name__)
             notify_failure("migration", type(exc).__name__)
             raise
