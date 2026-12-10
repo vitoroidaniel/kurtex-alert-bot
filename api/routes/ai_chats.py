@@ -1,5 +1,6 @@
 """AI chat lifecycle, attachment and transcript routes."""
 import base64
+from io import BytesIO
 import re
 import uuid
 from pathlib import Path
@@ -90,7 +91,15 @@ def register(app, logger, ai_serialized, _user_chats, _save_user_chats, _chat_ti
         if not item:return jsonify({"error":"File not found"}),404
         if request.method=="GET":
             if item.get("kind") in ("video","audio") and item.get("blob"):
-                return send_file(get_chat_store().blob_path(item["blob"]),mimetype=item.get("mime"),download_name=item.get("name"),conditional=True)
+                try:
+                    raw=get_chat_store().read_blob(item["blob"])
+                except FileNotFoundError:
+                    return jsonify(error="Media unavailable"),404
+                except (ValueError,OSError):
+                    return jsonify(error="Media verification failed"),503
+                return send_file(BytesIO(raw),mimetype=item.get("mime") or "application/octet-stream",
+                                 download_name=item.get("name") or "media",conditional=True,
+                                 etag=item["blob"],max_age=0)
             item=get_chat_store().hydrate(item)
             if item.get("kind")=="image" and item.get("data"):
                 try:
@@ -136,7 +145,7 @@ def register(app, logger, ai_serialized, _user_chats, _save_user_chats, _chat_ti
             audio_ref=item.get('audio_blob') or (item.get('blob') if item.get('kind')=='audio' else None)
             if not audio_ref:return jsonify(error='No audio is available. Type the driver explanation instead.'),400
             try:
-                result=transcribe_audio_with_metadata(get_chat_store().blob_path(audio_ref).read_bytes())
+                result=transcribe_audio_with_metadata(get_chat_store().read_blob(audio_ref))
                 item['transcript']=result['text'];item['audio_language']=result.get('language') or ''
             except Exception:return jsonify(error='Speech transcription failed. Please try again or enter the explanation.'),503
             item['audio_status']='transcribed' if item['transcript'] else 'no_speech';item['warning']='';_save_user_chats(chats)
