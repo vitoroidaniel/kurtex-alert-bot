@@ -52,3 +52,5 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_parts_manual_photos.py' -v
       - run: python -m unittest discover -s tests -p 'test_parts_import_jobs.py' -v
       - run: python -m unittest discover -s tests -p 'test_parts_visual_search.py' -v
+      - run: python -m unittest discover -s tests -p 'test_ai_knowledge_documents.py' -v
+      - run: python -m unittest discover -s tests -p 'test_knowledge_index.py' -v
