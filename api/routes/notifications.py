@@ -1,0 +1,41 @@
+"""Current mainline routes, registered with explicit dependencies."""
+import json
+from flask import jsonify, session
+from backend.storage import db as kurtex_db
+
+def register(app, DATA_DIR, _ai_user_key, _ai_is_trainer):
+    @app.route("/api/notifications")
+    def api_notifications():
+        if not session.get("user"):return jsonify({"error":"unauthorized"}),401
+        key=_ai_user_key()
+        with kurtex_db.read_conn(DATA_DIR) as conn:
+            rows=conn.execute("SELECT data_json FROM notifications WHERE user_key=? ORDER BY created_at DESC LIMIT 200",(key,)).fetchall()
+        items=[json.loads(r["data_json"]) for r in rows]
+        if not _ai_is_trainer():
+            items=[n for n in items if n.get("kind") not in ("ai","system","developer")]
+        return jsonify({"items":items[:100],"unseen":sum(1 for n in items if not n.get("seen"))})
+
+    @app.route("/api/notifications/<nid>/seen",methods=["POST"])
+    def api_notification_seen(nid):
+        if not session.get("user"):return jsonify({"error":"unauthorized"}),401
+        key=_ai_user_key()
+        with kurtex_db.write_tx(DATA_DIR) as conn:
+            row=conn.execute("SELECT data_json FROM notifications WHERE id=? AND user_key=?",(nid,key)).fetchone()
+            if row:
+                n=json.loads(row["data_json"]); n["seen"]=True
+                conn.execute("UPDATE notifications SET seen=1, data_json=? WHERE id=?",(json.dumps(n,ensure_ascii=False,separators=(",",":")),nid))
+        return jsonify({"ok":True})
+
+    @app.route("/api/notifications/seen-all",methods=["POST"])
+    def api_notifications_seen_all():
+        if not session.get("user"):return jsonify({"error":"unauthorized"}),401
+        key=_ai_user_key()
+        with kurtex_db.write_tx(DATA_DIR) as conn:
+            rows=conn.execute("SELECT id,data_json FROM notifications WHERE user_key=? AND seen=0",(key,)).fetchall()
+            for r in rows:
+                n=json.loads(r["data_json"]); n["seen"]=True
+                conn.execute("UPDATE notifications SET seen=1, data_json=? WHERE id=?",(json.dumps(n,ensure_ascii=False,separators=(",",":")),r["id"]))
+        return jsonify({"ok":True})
+
+
+    return api_notifications, api_notification_seen, api_notifications_seen_all
