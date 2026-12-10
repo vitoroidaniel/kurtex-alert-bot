@@ -633,8 +633,8 @@ def verify_realtime(pg,cases_schema,core_schema,security_schema,redis_url,privat
         permissions=PostgresPermissions(pg,core_schema,ROLE_PERMISSION_DEFAULTS,ROLE_PERMISSION_PAGES))
     def browser(presence,uid):
         app=Flask(__name__)
-        app.config.update(TESTING=True,SECRET_KEY=secrets.token_urlsafe(32))
-        register_session_guard(app,services,test_writes=(("POST","api_native_workspace_presence"),))
+        app.config.update(TESTING=True,SECRET_KEY=secrets.token_urlsafe(32),NATIVE_REALTIME_ORIGINS=["https://desktop.example.test"])
+        register_session_guard(app,services,test_writes=(("POST","api_native_workspace_presence"),("POST","api_native_workspace_realtime_ticket")))
         native_realtime.register(app,services,presence)
         client=app.test_client()
         csrf=secrets.token_urlsafe(32)
@@ -674,7 +674,45 @@ def verify_realtime(pg,cases_schema,core_schema,security_schema,redis_url,privat
         assert before["version"]!=after["version"] and before["cursor"]==after["cursor"]
         assert not services.cases.board_snapshot(101,"agent",since=before["version"],cursor=before["cursor"])["unchanged"]
         from hashlib import sha256
-        services.security.revoke(101,sha256(bearer.encode()).hexdigest())
+        from api.routes.native_websocket import serve
+        from threading import BoundedSemaphore
+        origin="https://desktop.example.test"
+        ticket_url="/api/workspace/realtime-ticket"
+        require_status(a.post(ticket_url,json={"origin":origin}),403)
+        require_status(a.post(ticket_url,json={"origin":"https://foreign.example.test"},headers=ah),400)
+        def issue():return require_status(a.post(ticket_url,json={"origin":origin},headers=ah),200)["ticket"]
+        class FakeSocket:
+            def __init__(self,ticket,after=None):
+                self.ticket=ticket;self.after=after;self.sent=[];self.closed=False;self.n=0;self.time=0
+            def receive(self,timeout):
+                self.n+=1;self.time+=1
+                if self.n==1:return json.dumps({"type":"auth","ticket":self.ticket})
+                if self.n==2:
+                    if self.after:self.after()
+                    return json.dumps({"type":"presence","action":"viewing","case_id":"synthetic-case-1"})
+                return None
+            def send(self,raw):self.sent.append(json.loads(raw))
+            def close(self):self.closed=True
+        def run_socket(ticket,after=None,source=origin):
+            ws=FakeSocket(ticket,after)
+            serve(ws,services,second,source,{origin},BoundedSemaphore(1),clock=lambda:ws.time,max_seconds=4)
+            assert ws.closed
+            return ws.sent
+        ticket=issue()
+        assert 0<first.client.ttl(first.cache.key("ws-ticket:"+ticket))<=45
+        def bump():
+            with pg.transaction() as conn:services.roster._bump(conn,"cases_version")
+        events=run_socket(ticket,bump)
+        assert events[0]["type"]=="ready" and any(x["type"]=="changed" for x in events)
+        assert run_socket(ticket)==[]
+        assert require_status(b.get(url),200)["online"]==0
+        ticket=issue()
+        assert run_socket(ticket,source="https://foreign.example.test")==[]
+        assert run_socket(ticket)[0]["type"]=="ready"
+        ticket=issue()
+        def revoke():services.security.revoke(101,sha256(bearer.encode()).hexdigest())
+        events=run_socket(ticket,revoke)
+        assert [x["type"] for x in events]==["ready"]
         require_status(a.get(url),401)
     finally:
         for key in first.client.scan_iter(match=namespace+":*"):

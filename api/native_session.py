@@ -40,6 +40,9 @@ def register_session_guard(app, services, *, test_writes=(), test_auth=False):
         endpoint = request.endpoint or ""
         if endpoint in PUBLIC_HEALTH:
             return None
+        if endpoint=="native_workspace_socket" and app.testing:
+            # Socket performs one-time ticket and session verification itself.
+            return None
         if test_auth and (request.method, endpoint) in AUTH_REHEARSAL:
             # Login routes verify form CSRF or PKCE themselves. They are never
             # exposed by the read-only preview.

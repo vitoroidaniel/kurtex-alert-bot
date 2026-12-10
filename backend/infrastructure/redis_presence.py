@@ -1,6 +1,8 @@
 """Distributed ephemeral presence. Redis never owns durable business records."""
 import json
 import time
+import re
+import secrets
 from functools import lru_cache
 import os
 
@@ -66,6 +68,17 @@ class RedisPresence:
         with self.client.pipeline(transaction=True) as pipe:
             result = pipe.incr(self.sequence).expire(self.sequence, 120).execute()
         return int(result[0])
+
+    def issue_ticket(self,record):
+        token=secrets.token_urlsafe(32)
+        if not self.client.set(self.cache.key("ws-ticket:"+token),json.dumps(record),ex=45,nx=True):
+            raise RuntimeError("Realtime ticket collision")
+        return token
+
+    def consume_ticket(self,token):
+        if not isinstance(token,str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}",token):return None
+        raw=self.client.getdel(self.cache.key("ws-ticket:"+token))
+        return json.loads(raw) if raw else None
 
     def cursor(self):
         return int(self.client.get(self.sequence) or 0)

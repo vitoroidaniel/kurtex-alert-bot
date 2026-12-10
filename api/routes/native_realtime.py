@@ -45,6 +45,8 @@ def snapshot(presence,actor,scope):
 
 def register(app,services,presence=None):
     slots=BoundedSemaphore(32)
+    from api.routes.native_websocket import register as register_socket
+    register_socket(app,services,presence,slots)
 
     @app.get("/api/workspace/version")
     def api_native_workspace_version():
