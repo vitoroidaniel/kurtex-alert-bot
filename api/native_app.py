@@ -30,7 +30,7 @@ def create_rehearsal_app(services, *, session_secret=None):
 
     @app.before_request
     def validate():
-        if request.endpoint=="health":
+        if request.endpoint in ("health","preview_infrastructure","preview_not_ready"):
             return None
         if request.method not in ("GET","HEAD","OPTIONS"):
             return jsonify(error="Native rehearsal is read-only"),503
