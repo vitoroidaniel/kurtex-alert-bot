@@ -58,3 +58,4 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_home_routes.py' -v
       - run: python -m unittest discover -s tests -p 'test_ai_chat_lifecycle.py' -v
       - run: python -m unittest discover -s tests -p 'test_ai_chat_streaming_and_intent.py' -v
+      - run: python -m unittest discover -s tests -p 'test_chat_storage_concurrency.py' -v

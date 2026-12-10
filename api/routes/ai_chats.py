@@ -4,6 +4,7 @@ import re
 import uuid
 from pathlib import Path
 from flask import Response, jsonify, request, send_file, session
+from backend.ai.ai_chat_store import ChatConflict
 
 
 def register(app, logger, ai_serialized, _user_chats, _save_user_chats, _chat_title, _now_iso, _strip_live_board_context, _read_ai_knowledge, _extract_ai_chat_file, get_chat_store, ai_configured, get_model, _ai_is_trainer, transcribe_audio_with_metadata):
@@ -34,6 +35,8 @@ def register(app, logger, ai_serialized, _user_chats, _save_user_chats, _chat_ti
         chats.append(chat)
         try:
             _save_user_chats(chats)
+        except ChatConflict:
+            raise
         except Exception as e:
             logger.exception("AI chat create/save failed")
             return jsonify({"error":"Unable to create chat. Chat storage is not writable.","detail":str(e)[:240]}),500

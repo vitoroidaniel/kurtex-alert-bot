@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Thread, Lock
 from functools import wraps, lru_cache
-from backend.ai.ai_chat_store import ChatStore
+from backend.ai.ai_chat_store import ChatStore, ChatConflict
 from backend.ai.ai_learning import LearningStore
 from backend.ai.ai_learning_routes import register_learning_routes
 from backend.ai.fleet_knowledge import FleetKnowledgeStore
@@ -1685,10 +1685,21 @@ def _ai_user_key():
     return str(user or "user")
 
 def _user_chats():
-    return chat_store.read(_ai_user_key())
+    key = _ai_user_key()
+    chats, revision = chat_store.read_versioned(key)
+    g.ai_chat_revision = (key, revision)
+    return chats
 
 def _save_user_chats(chats):
-    chat_store.save(_ai_user_key(),chats)
+    key = _ai_user_key()
+    snapshot = getattr(g, 'ai_chat_revision', None)
+    if not snapshot or snapshot[0] != key:
+        raise ChatConflict('Reload chat before saving.')
+    g.ai_chat_revision = (key, chat_store.save(key, chats, expected_revision=snapshot[1]))
+
+@app.errorhandler(ChatConflict)
+def _chat_conflict(exc):
+    return jsonify(error=str(exc)),409
 
 def _chat_title(text):
     clean=re.sub(r"\s+"," ",str(text or "")).strip()
