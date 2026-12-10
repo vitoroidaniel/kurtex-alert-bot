@@ -2,7 +2,7 @@
   "$schema": "https://railway.app/railway.schema.json",
   "build": {
     "builder": "NIXPACKS",
-    "buildCommand": "python -m unittest discover -s tests -p 'test_backup*.py' -v && python -m unittest discover -s tests -p 'test_migration_guard.py' -v && python -m unittest discover -s tests -p 'test_expense_compatibility.py' -v"
+    "buildCommand": "python -m unittest discover -s tests -p 'test_backup*.py' -v && python -m unittest discover -s tests -p 'test_migration_guard.py' -v && python -m unittest discover -s tests -p 'test_expense_compatibility.py' -v && python -m unittest discover -s tests -p 'test_web_security.py' -v"
   },
   "deploy": {
     "startCommand": "python backup_start.py",
