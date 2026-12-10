@@ -56,6 +56,7 @@ def run():
             suffix = uuid.uuid4().hex
             schema = lambda prefix: "kurtex_" + prefix + "_" + suffix
             statuses = {}
+            read_verification = {"verified":False}
             with isolated_database(os.environ["KURTEX_ARCHIVE_ADMIN_URL"]) as conn:
                 pg = SingleConnection(conn)
                 for name, operation in (
@@ -74,10 +75,17 @@ def run():
                         # Only sanitized exception classes; never include DB row values or secrets.
                         statuses[name] = {"verified":False,"error":type(exc).__name__}
                     print("[NATIVE DOMAIN] " + json.dumps({"domain":name,**statuses[name]},sort_keys=True),flush=True)
+                if all(s["verified"] for s in statuses.values()):
+                    try:
+                        from backend.infrastructure.native_repository_read_verification import verify
+                        read_verification={"verified":True,"repositories":verify(pg,root,suffix)}
+                    except Exception as exc:
+                        read_verification={"verified":False,"error":type(exc).__name__}
+                    print("[NATIVE REPOSITORY READ] "+json.dumps(read_verification,sort_keys=True),flush=True)
                 if inventory(root,manifest)!=before:
                     raise ValueError("Source inventory changed")
             return {"backup_created_at":point["created_at"],"database_count":len(before["databases"]),
-                    "domains":statuses,"all_domains_verified":all(s["verified"] for s in statuses.values()),
+                    "domains":statuses,"repository_read_verification":read_verification,"all_domains_verified":all(s["verified"] for s in statuses.values()),
                     "temporary_database_removed":True,"external_attachments_verified":False,
                     "application_ready":False}
     finally:
