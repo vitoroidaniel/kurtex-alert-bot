@@ -72,6 +72,12 @@ class PostgresCaseReader:
         return {"cases":[json.loads(r["data_json"]) for r in rows[:limit]],
                 "next_cursor":rows[limit-1]["id"] if len(rows)>limit else None}
 
+    def export_cases(self):
+        """Canonical records for lossless CSV export, not display projections."""
+        with self.pg.transaction(read_only=True) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            return [json.loads(row["data_json"]) for row in conn.execute(sql.SQL("SELECT data_json FROM {} ORDER BY opened_at DESC NULLS LAST,id").format(self.cases))]
+
     def report_candidates(self, lower=None, upper=None):
         """Prefilter common ISO timestamps before applying exact Chicago dates.
 

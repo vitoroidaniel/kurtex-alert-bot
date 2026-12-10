@@ -762,11 +762,12 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
             key=sha256(raw).hexdigest();self.data[key]=raw;return key
         def read_blob(self,key):return self.data[key]
     services=NativeServices.from_validation(pg,ident,media=Media(),permission_defaults=ROLE_PERMISSION_DEFAULTS,pages=ROLE_PERMISSION_PAGES)
+    if services.documents.get("document:intelligence-state") is None:services.documents.create("document:intelligence-state",{})
     try:create_rehearsal_app(services)
     except RuntimeError:pass
     else:raise AssertionError("Writable provider accepted by preview")
     app=create_validation_app(services,session_secret=secrets.token_urlsafe(32),bot_token="123456:OFFLINE_FIXTURE",
-        render_login=lambda **data:jsonify(data),test_writes=(("PUT","api_interface_preferences"),("POST","api_ai_chats"),("POST","api_native_developer_security"),("PUT","api_native_workspace_preferences")))
+        render_login=lambda **data:jsonify(data),test_writes=(("PUT","api_interface_preferences"),("POST","api_ai_chats"),("POST","api_native_developer_security"),("PUT","api_native_workspace_preferences"),("POST","api_report_ai_draft"),("POST","api_report_pdf"),("POST","api_native_intelligence_state")))
     # Never publish an application-ready health result from a test fixture.
     client=app.test_client()
     assert require_status(client.get("/health/live"),200)["application_ready"] is False
@@ -790,6 +791,19 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     require_status(client.get("/api/home/briefing"),200)
     require_status(client.get("/api/home/agent-dashboard"),200)
     require_status(client.get("/api/fleet"),200)
+    assert require_status(client.get("/api/stats"),200)["all_time"]["total"]>=4
+    require_status(client.get("/api/fleet_intelligence"),200)
+    require_status(client.get("/api/trends"),403)
+    require_status(client.get("/api/export"),403)
+    require_status(client.get("/api/agents"),403)
+    require_status(client.get("/api/kurtex_intelligence"),200)
+    report=require_status(client.get("/api/report?period=all"),200)
+    assert report["total"]==len(services.cases.export_cases())
+    draft=require_status(client.post("/api/report/ai-draft",json={"period":"all"},headers=headers),200)
+    assert draft["data"]["total"]==report["total"] and draft["narrative"]["headline"]
+    pdf=client.get("/api/report/pdf?period=all")
+    assert pdf.status_code==200 and pdf.data.startswith(b"%PDF-")
+    require_status(client.get("/api/report/pdf?period=custom&from=bad"),400)
     require_status(client.get("/api/workspace/board"),200)
     require_status(client.get("/api/workspace/proofs"),200)
     require_status(client.get("/api/workspace/history"),403)
@@ -867,6 +881,21 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     history=require_status(developer.get("/api/workspace/history?days=all&limit=2"),200)
     assert history["total"]>=1 and len(history["events"])<=2
     require_status(developer.get("/api/workspace/agents/101/recent-actions"),200)
+    import csv,io
+    trends=require_status(developer.get("/api/trends?period=30"),200)
+    assert "metrics" in trends
+    require_status(developer.get("/api/comparison?period=30"),200)
+    require_status(developer.get("/api/agents"),200)
+    require_status(developer.get("/api/agent?name=QA&id=101"),200)
+    exported=developer.get("/api/export")
+    assert exported.status_code==200 and exported.mimetype=="text/csv"
+    rows=list(csv.DictReader(io.StringIO(exported.data.decode("utf-8"))))
+    canonical={c["id"]:c for c in services.cases.export_cases()}
+    assert len(rows)==len(canonical)
+    for row in rows:
+        original=canonical[row["id"]]
+        assert row.get("amount","")==str(original.get("amount") or "")
+        if original.get("workspace_notes"):assert json.loads(row["workspace_notes"])==original["workspace_notes"]
     report=inventory(app)
     assert report["native_http_routes"]>50 and report["missing"]
     print("[NATIVE API ROUTE INVENTORY] "+json.dumps(report,sort_keys=True))

@@ -108,9 +108,9 @@ def register_report(app, logger, DataUnavailable, load_report_cases, valid_date,
     return _compute_report_data, api_report
 
 
-def register(app, logger, DataUnavailable, load_cases, valid_date, top_units_for, csv_cell, today_str, week_start_str, month_start_str, case_local_date, fmt_secs, serialize_case, chicago_now, ai_configured, _cf_ai):
+def register(app, logger, DataUnavailable, load_cases, valid_date, top_units_for, csv_cell, today_str, week_start_str, month_start_str, case_local_date, fmt_secs, serialize_case, chicago_now, ai_configured, _cf_ai, *, load_report_cases=None, export_cases=None):
     _compute_report_data, api_report = register_report(
-        app, logger, DataUnavailable, lambda lower, upper: load_cases(), valid_date, top_units_for,
+        app, logger, DataUnavailable, load_report_cases or (lambda lower, upper: load_cases()), valid_date, top_units_for,
         today_str, week_start_str, month_start_str, case_local_date, fmt_secs, serialize_case, chicago_now,
     )
 
@@ -224,7 +224,7 @@ def register(app, logger, DataUnavailable, load_cases, valid_date, top_units_for
         Nested report/media data is JSON-encoded in a cell instead of silently dropped.
         """
         if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
-        cases = load_cases()
+        cases = (export_cases or load_cases)()
         preferred=["id","driver_name","driver_username","group_name","agent_name","agent_username","status",
           "opened_at","assigned_at","closed_at","response_secs","resolution_secs","description","notes",
           "vehicle_type","unit_number","report_driver","issue_text","load_type","location","priority",

@@ -5,7 +5,8 @@ from flask import jsonify, request, session
 from backend.storage import db as kurtex_db
 
 
-def register(app, logger, DataUnavailable, get_data_dir, load_cases, fmt_dt, case_local_date, is_testing, chicago_now):
+def register(app, logger, DataUnavailable, get_data_dir, load_cases, fmt_dt, case_local_date, is_testing, chicago_now, *, cases_version=None):
+    if cases_version is None:cases_version=lambda:kurtex_db.get_version("cases_version", get_data_dir())
     _TRENDS_CACHE = {}
     _COMPARISON_CACHE = {}
 
@@ -19,7 +20,7 @@ def register(app, logger, DataUnavailable, get_data_dir, load_cases, fmt_dt, cas
         try:
             days=max(1,min(366,int(request.args.get("period","30"))))
             today=chicago_now().date()
-            t_key=(str(get_data_dir()), kurtex_db.get_version("cases_version", get_data_dir()), today.isoformat(), days)
+            t_key=(str(get_data_dir()), cases_version(), today.isoformat(), days)
             if t_key in _TRENDS_CACHE:
                 return jsonify(_TRENDS_CACHE[t_key])
             cases=[c for c in load_cases() if not is_testing(c)]
@@ -48,7 +49,7 @@ def register(app, logger, DataUnavailable, get_data_dir, load_cases, fmt_dt, cas
             for (u,k),n in sorted(pairs.items(),key=lambda x:x[1],reverse=True):
                 if n<2: continue
                 vt=next((str(c.get("vehicle_type") or "Unit").title() for c in cur if str(c.get("unit_number") or "").strip()==u),"Unit")
-                hotspots.append({"label":u,"value":f"{n} cases","detail":f"{vt} В· {k} В· same problem reported {n} times"})
+                hotspots.append({"label":u,"value":f"{n} cases","detail":f"{vt} · {k} · same problem reported {n} times"})
                 if len(hotspots)>=7: break
             complete=max(0,len(cur)-incomplete)
             data_quality=[{"label":"Complete case records","value":complete,"detail":f"{round(complete/len(cur)*100) if cur else 0}% usable without cleanup"},{"label":"Incomplete / pending records","value":incomplete,"detail":"May reduce analytics confidence"},{"label":"Cases with unit number","value":sum(1 for c in cur if str(c.get('unit_number') or '').strip()),"detail":"Can be linked to unit history"}]
@@ -74,7 +75,7 @@ def register(app, logger, DataUnavailable, get_data_dir, load_cases, fmt_dt, cas
         try:
             days=max(1,min(366,int(request.args.get("period","30"))))
             today=chicago_now().date()
-            c_key=(str(get_data_dir()), kurtex_db.get_version("cases_version", get_data_dir()), today.isoformat(), days)
+            c_key=(str(get_data_dir()), cases_version(), today.isoformat(), days)
             if c_key in _COMPARISON_CACHE:
                 return jsonify(_COMPARISON_CACHE[c_key])
             cases=[c for c in load_cases() if not is_testing(c)]; start=today-timedelta(days=days-1); pe=start-timedelta(days=1); ps=pe-timedelta(days=days-1)
@@ -91,10 +92,10 @@ def register(app, logger, DataUnavailable, get_data_dir, load_cases, fmt_dt, cas
             for l,x,y,u,help_text in vals:
                 delta=(x-y) if u==" pp" else pct(x,y); rows.append({"label":l,"current":f"{x}%" if u==" pp" else x,"previous":f"{y}%" if u==" pp" else y,"delta":delta,"unit":u,"help":help_text})
             cc,pc=Counter(category(c) for c in cur),Counter(category(c) for c in prev); category_change=[]
-            for k in set(cc)|set(pc): category_change.append({"label":k,"value":cc[k],"detail":f"Previous {pc[k]} В· {pct(cc[k],pc[k]):+d}%"})
+            for k in set(cc)|set(pc): category_change.append({"label":k,"value":cc[k],"detail":f"Previous {pc[k]} · {pct(cc[k],pc[k]):+d}%"})
             category_change=sorted(category_change,key=lambda x:abs(int(x['detail'].split()[-1].replace('%',''))),reverse=True)[:7]
             ce=Counter((str(c.get("vehicle_type") or "Unknown").title()) for c in cur); peq=Counter((str(c.get("vehicle_type") or "Unknown").title()) for c in prev); equipment_change=[]
-            for k in set(ce)|set(peq): equipment_change.append({"label":k,"value":ce[k],"detail":f"Previous {peq[k]} В· {pct(ce[k],peq[k]):+d}%"})
+            for k in set(ce)|set(peq): equipment_change.append({"label":k,"value":ce[k],"detail":f"Previous {peq[k]} · {pct(ce[k],peq[k]):+d}%"})
             equipment_change=sorted(equipment_change,key=lambda x:x['value'],reverse=True)
             new=sorted(a['recurring']-b['recurring']); cleared=sorted(b['recurring']-a['recurring'])
             new_rows=[{"label":u,"value":"Repeat","detail":"Repeats a problem now, but did not in the previous period"} for u in new[:8]]; cleared_rows=[{"label":u,"value":"Clear","detail":"Repeated a problem previously, but not in the current period"} for u in cleared[:8]]
@@ -125,7 +126,7 @@ def register(app, logger, DataUnavailable, get_data_dir, load_cases, fmt_dt, cas
                 cases = data["cases"]
                 total = len(cases)
                 issues = Counter((c.get("issue_text") or "")[:50] for c in cases if c.get("issue_text"))
-                top_issue = issues.most_common(1)[0][0] if issues else "вЂ”"
+                top_issue = issues.most_common(1)[0][0] if issues else "—"
                 last_case = max(cases, key=lambda c: c.get("opened_at",""))
                 top_units.append({
                     "unit": unit, "vtype": data["vtype"], "total": total,
@@ -141,7 +142,7 @@ def register(app, logger, DataUnavailable, get_data_dir, load_cases, fmt_dt, cas
             for name, cases in driver_data.items():
                 total = len(cases)
                 issues = Counter((c.get("issue_text") or "")[:50] for c in cases if c.get("issue_text"))
-                top_issue = issues.most_common(1)[0][0] if issues else "вЂ”"
+                top_issue = issues.most_common(1)[0][0] if issues else "—"
                 top_drivers.append({"name": name, "total": total, "top_issue": top_issue})
             top_drivers.sort(key=lambda x: -x["total"])
             return jsonify({

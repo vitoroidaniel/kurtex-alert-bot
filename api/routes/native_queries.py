@@ -1,5 +1,7 @@
 """Read query parity using shared business rules and explicit native dependencies."""
-from flask import g,jsonify
+from flask import g,jsonify,request
+from api.routes import fleet_analytics, agent_analytics
+from backend.core.operational_analytics import compute_stats,build_kurtex_intelligence
 from api.routes import case_queries,fleet_queries,home
 from api.routes.native_workspace import category_resolver,can_move
 from backend.core.case_snapshot import DataUnavailable
@@ -34,11 +36,40 @@ def register(app,services,ai):
                           maintenance_report=is_maintenance_report)
     fleet_queries.register(app,app.logger,DataUnavailable,None,allowed,chicago_now,load,case_local_date,resolve,serialize,fmt_dt,
                            cases_version=version)
+    fleet_analytics.register(app,app.logger,DataUnavailable,lambda:"native",load,fmt_dt,case_local_date,history_test,chicago_now,cases_version=version)
+    agent_analytics.register(app,app.logger,DataUnavailable,load,services.roster.get_all_user_dicts,allowed,serialize)
+
+    @app.get("/api/stats")
+    def api_native_stats():
+        return jsonify(compute_stats(load(),services.roster.get_all_user_dicts(),history_test))
+
+    @app.route("/api/kurtex_intelligence",methods=["GET"])
+    def api_native_intelligence():
+        findings,_=build_kurtex_intelligence(load(),history_test)
+        state=services.document("intelligence-state",dict).read()
+        for finding in findings:finding["state"]=state.get(finding["id"],{}).get("state","new")
+        return jsonify(findings=findings,generated_at=chicago_now().isoformat(),source="live case history")
+
+    @app.post("/api/kurtex_intelligence/state")
+    def api_native_intelligence_state():
+        data=request.get_json(silent=True)
+        if not isinstance(data,dict):return jsonify(error="Invalid intelligence state."),400
+        fid=data.get("id");value=data.get("state")
+        if not isinstance(fid,str) or not 1<=len(fid)<=250 or value not in ("new","watching","acknowledged","investigating","resolved","dismissed"):
+            return jsonify(error="Invalid intelligence state."),400
+        findings,_=build_kurtex_intelligence(load(),history_test)
+        if fid not in {f["id"] for f in findings}:return jsonify(error="Finding not found."),404
+        with services.document("intelligence-state",dict).edit() as state:
+            state[fid]={"state":value,"updated_at":chicago_now().isoformat(),"updated_by":g.native_actor.get("name","")}
+        return jsonify(ok=True,state=value)
+
     @app.before_request
     def query_permissions():
         from flask import request
         endpoint=request.endpoint
         required={"api_home_briefing":"cases","api_home_agent_dashboard":"cases","api_home_ai_summary":"cases",
-                  "api_unit":"cases","api_issue_search":"cases","api_fleet":"fleet","api_cases":"cases"}.get(endpoint)
+                  "api_unit":"cases","api_issue_search":"cases","api_fleet":"fleet","api_cases":"cases",
+                  "api_native_stats":"overview","api_trends":"trends","api_comparison":"comparison","api_fleet_intelligence":"fleet_intel",
+                  "api_agent":"agents","api_agents":"agents","api_native_intelligence":"kurtex_intelligence","api_native_intelligence_state":"kurtex_intelligence"}.get(endpoint)
         if required and required not in g.native_pages:
             return jsonify(error="Page access denied."),403
