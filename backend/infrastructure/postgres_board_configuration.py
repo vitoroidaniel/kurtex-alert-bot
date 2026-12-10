@@ -67,13 +67,61 @@ class PostgresBoardConfiguration:
             "issue_categories": _sanitize_issue_categories(value(CATEGORIES, list(DEFAULT_ISSUE_CATEGORIES))),
         }
 
-    def _persist(self, conn, version, groups):
+    def _store(self, conn, key, version, value):
         conn.execute(sql.SQL("INSERT INTO {} (key,version,data_json) VALUES(%s,%s,%s) "
                              "ON CONFLICT(key) DO UPDATE SET version=excluded.version,data_json=excluded.data_json").format(self.state),
-                     (ORDER, version, json.dumps(groups, separators=(",", ":"))))
+                     (key, version, json.dumps(value, ensure_ascii=False, separators=(",", ":"))))
+
+    def _bump(self, conn):
         conn.execute(sql.SQL("INSERT INTO {} AS current_meta (key,value) VALUES('cases_version','1') "
                              "ON CONFLICT(key) DO UPDATE SET value=(current_meta.value::bigint+1)::text").format(self.meta))
+
+    def _persist(self, conn, version, groups):
+        self._store(conn, ORDER, version, groups)
+        self._bump(conn)
         return {"version": version, "groups": groups}
+
+    def change_categories(self, method, data, *, actor):
+        if actor.get("role") not in ("super_admin", "developer"):
+            raise PermissionError("Only managers and developers can customize issue categories.")
+        if not isinstance(data, dict):
+            raise ValueError("Invalid category payload.")
+        def name(value):
+            return " ".join(str(value or "").split()).strip()[:64]
+        with self.pg.transaction() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (self.lock_key,))
+            version, raw = self._records(conn).get(CATEGORIES, (0, list(DEFAULT_ISSUE_CATEGORIES)))
+            current = _sanitize_issue_categories(raw)
+            if method == "PUT" and isinstance(data.get("categories"), list):
+                current = _sanitize_issue_categories(data["categories"])
+            elif method == "POST":
+                value = name(data.get("name"))
+                if not value:
+                    raise ValueError("Enter a category name.")
+                if any(c.casefold() == value.casefold() for c in current):
+                    raise ValueError("That category already exists.")
+                if len(current) >= 40:
+                    raise ValueError("Category limit reached (40).")
+                index = len(current) - 1 if current and current[-1].lower() in ("other / general", "other", "general") else len(current)
+                current.insert(index, value)
+            elif method == "PATCH":
+                old, new = name(data.get("old_name")), name(data.get("new_name") or data.get("name"))
+                if not old or not new:
+                    raise ValueError("Enter a valid category name.")
+                current = [new if c.casefold() == old.casefold() else c for c in current]
+            elif method == "DELETE":
+                target = name(data.get("name"))
+                if not target:
+                    raise ValueError("Choose a category to delete.")
+                current = [c for c in current if c.casefold() != target.casefold()]
+                if not current:
+                    raise ValueError("At least one category must remain in the list.")
+            else:
+                raise ValueError("Invalid category update.")
+            cleaned = _sanitize_issue_categories(current)
+            self._store(conn, CATEGORIES, version+1, cleaned)
+            self._bump(conn)
+            return cleaned
 
     def save_order(self, group, ids, expected_version, *, actor):
         if actor.get("role") not in ("agent", "super_admin", "developer"):

@@ -4,6 +4,7 @@ import hmac
 from flask import g, jsonify, request, session
 from backend.core.board_lane_rules import BUILTIN_STAGES
 from backend.core.note_presentation import normalize_case_notes
+from backend.core.quick_reply_rules import normalize_quick_replies
 from api.routes import case_detail, reports, workspace_mutations
 from backend.core.board_presentation import _agent_key, summarize_board_case
 from backend.core.app_time import chicago_now, month_start_str, today_str, valid_date, week_start_str, utc_now
@@ -111,13 +112,40 @@ def register(app,services):
         return jsonify(ok=True, lanes=data["custom_lanes"], deleted_builtin_lanes=data["deleted_builtin_lanes"],
                        lane_labels=data["lane_labels"], lane_colors=data["lane_colors"])
 
-    @app.get("/api/workspace/categories")
+    @app.route("/api/workspace/categories", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     def api_native_workspace_categories():
-        actor, error = read_actor()
+        actor, error = read_actor() if request.method == "GET" else actor_lookup()
         if error:
             return error
-        return jsonify(ok=True, categories=configuration.snapshot()["issue_categories"],
-                       can_manage=actor["role"] in ("developer", "super_admin"))
+        if request.method == "GET":
+            return jsonify(ok=True, categories=configuration.snapshot()["issue_categories"],
+                           can_manage=actor["role"] in ("developer", "super_admin"))
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(error="Invalid category payload."), 400
+        try:
+            return jsonify(ok=True, categories=configuration.change_categories(request.method, data, actor=actor))
+        except PermissionError as exc:
+            return jsonify(error=str(exc)), 403
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+
+    @app.route("/api/workspace/quick-replies", methods=["GET", "PUT"])
+    def api_native_workspace_quick_replies():
+        actor, error = read_actor() if request.method == "GET" else actor_lookup()
+        if error:
+            return error
+        if request.method == "GET":
+            return jsonify(ok=True, quick_replies=services.accounts.get_quick_replies(actor["id"]))
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(error="Invalid quick replies payload."), 400
+        try:
+            cleaned = None if data.get("reset") is True else normalize_quick_replies(data.get("quick_replies"))
+            saved = services.accounts.save_quick_replies(actor["id"], cleaned)
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        return jsonify(ok=True, quick_replies=saved)
 
     @app.route("/api/workspace/preferences", methods=["GET", "PUT"])
     def api_native_workspace_preferences():

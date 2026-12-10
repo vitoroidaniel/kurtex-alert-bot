@@ -35,6 +35,7 @@ def fixture_app(pg, cases_schema, core_schema):
         accounts=PostgresBoardPreferences(pg, core_schema),
     )
     services.roster.add_user(101, "Synthetic Agent", "test_agent", "agent")
+    services.roster.add_user(102, "Synthetic Manager", "test_manager", "super_admin")
     app = Flask(__name__)
     app.config.update(TESTING=True, SECRET_KEY=secrets.token_urlsafe(32))
 
@@ -52,10 +53,10 @@ def fixture_app(pg, cases_schema, core_schema):
     return app, services.cases
 
 
-def client_for(app, *, cases_access=True):
+def client_for(app, *, cases_access=True, uid=101):
     client = app.test_client()
     with client.session_transaction() as state:
-        state["user_id"] = 101
+        state["user_id"] = uid
         state["fixture_pages"] = ["cases"] if cases_access else []
         state["workspace_csrf"] = secrets.token_urlsafe(32)
         token = state["workspace_csrf"]
@@ -93,6 +94,36 @@ def verify(pg, cases_schema, core_schema):
     require_status(client.put(order_url, json=payload_order, headers=headers), 409)
     require_status(client.post(order_url + "/reset", headers=headers), 403)
     assert require_status(client.get(order_url), 200)["order"] == changed["order"]
+
+    category_url = "/api/workspace/categories"
+    manager, manager_headers = client_for(app, uid=102)
+    require_status(client.post(category_url, json={"name":"QA Category"}, headers=headers), 403)
+    require_status(manager.post(category_url, json={"name":"QA Category"}), 403)
+    initial_categories = require_status(manager.get(category_url), 200)["categories"]
+    def add_category(i):
+        browser, csrf = client_for(app, uid=102)
+        return require_status(browser.post(category_url, json={"name":f"QA Category {i}"}, headers=csrf), 200)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        list(executor.map(add_category, range(2)))
+    after = require_status(client.get(category_url), 200)["categories"]
+    assert all(name in after for name in initial_categories + ["QA Category 0", "QA Category 1"])
+    require_status(manager.post(category_url, json={"name":"QA Category 0"}, headers=manager_headers), 400)
+    require_status(manager.patch(category_url, json={"old_name":"QA Category 0","new_name":"QA Renamed"}, headers=manager_headers), 200)
+    deleted = require_status(manager.delete(category_url, json={"name":"QA Renamed"}, headers=manager_headers), 200)
+    assert "QA Renamed" not in deleted["categories"] and "QA Category 1" in deleted["categories"]
+
+    quick_url = "/api/workspace/quick-replies"
+    require_status(forbidden.get(quick_url), 403)
+    require_status(client.put(quick_url, json={"quick_replies":[]}), 403)
+    require_status(client.put(quick_url, json={"quick_replies":[{}]}, headers=headers), 400)
+    quick = require_status(client.put(quick_url, json={"quick_replies":[
+        {"label":"QA Reply","text":"Test message","slash":"/qa","icon":"bad"},
+        {"label":"QA Reply 2","text":"Test message 2","slash":"/qa"}]}, headers=headers), 200)["quick_replies"]
+    assert [item["slash"] for item in quick] == ["qa", "qa2"]
+    assert quick[0]["icon"] == "ph-lightning"
+    assert require_status(client.get(quick_url), 200)["quick_replies"] == quick
+    assert require_status(manager.get(quick_url), 200)["quick_replies"] is None
+    assert require_status(client.put(quick_url, json={"reset":True}, headers=headers), 200)["quick_replies"] is None
 
     pref_url = "/api/workspace/preferences"
     require_status(forbidden.get(pref_url), 403)
