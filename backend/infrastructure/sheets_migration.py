@@ -119,6 +119,25 @@ def copy_and_verify(pg, directory, manifest, schema):
                     if count!=seen or expected.digest()!=observed.digest():
                         raise ValueError("Sheets reconciliation failed: "+table)
                     result[table]={"count":count,"sha256":expected.hexdigest()}
+            if mapping is SMART:
+                # Continue above both retained audit IDs and SQLite's historical
+                # AUTOINCREMENT watermark; never reuse a deleted audit ID.
+                with closing(sqlite3.connect(source_path.resolve().as_uri()+"?mode=ro&immutable=1",uri=True)) as source:
+                    seq=source.execute("SELECT seq FROM sqlite_sequence WHERE name='entry_audit'").fetchone()
+                    watermark=int(seq[0]) if seq else 0
+                for table,col,sequence,minimum in (
+                    ("entry_audit","id","smart_list_audit_seq",watermark),
+                    ("lists","source_order","smart_list_order_seq",0),
+                ):
+                    row=target.execute(sql.SQL("SELECT coalesce(max({}),0) AS maximum FROM {}")
+                                       .format(sql.Identifier(col),sql.Identifier(schema,table))).fetchone()
+                    start=max(int(row["maximum"]),minimum,0)+1
+                    target.execute(sql.SQL("CREATE SEQUENCE {} AS bigint START WITH {}")
+                                   .format(sql.Identifier(schema,sequence),sql.Literal(start)))
+                target.execute(sql.SQL("CREATE INDEX ON {} (list_id,updated_at DESC,id DESC)")
+                               .format(sql.Identifier(schema,"entries")))
+                target.execute(sql.SQL("CREATE UNIQUE INDEX ON {} (source_order)")
+                               .format(sql.Identifier(schema,"lists")))
             if checksum(source_path)!=dbs[name]["sha256"]:
                 raise ValueError("Source sheets snapshot changed")
     return {"tables":result,"exact_rows_verified":True,"attachment_bytes_verified":True,
