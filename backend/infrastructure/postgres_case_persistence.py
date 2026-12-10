@@ -6,6 +6,7 @@ by its dedicated notes and attachment repositories.
 """
 import math
 from psycopg import sql
+from backend.infrastructure.case_event_cursor import next_case_event
 from backend.infrastructure.postgres_case_expenses import encoded
 from backend.infrastructure.case_domain_migration import TABLES
 
@@ -59,10 +60,8 @@ class CasePersistence:
 
     def append_event(self,conn,case,event,actor_id,actor_name):
         summary={k:case.get(k) for k in ("status","agent_id","board_stage","board_rank","priority","unit_number")}
-        event_id=conn.execute("SELECT nextval(%s::regclass) AS id",(self.event_sequence.as_string(conn),)).fetchone()["id"]
+        event_id=next_case_event(conn,self.meta,self.event_sequence)
         conn.execute(sql.SQL("INSERT INTO {} (id,case_id,event_type,actor_id,actor_name,summary_json,created_at) "
                              "VALUES(%s,%s,%s,%s,%s,%s,%s)").format(self.events),
                      (event_id,str(case["id"]),event,str(actor_id or ""),str(actor_name or ""),encoded(summary),
                       str(case.get("updated_at") or case.get("opened_at") or "")))
-        conn.execute(sql.SQL("INSERT INTO {} AS current_meta (key,value) VALUES('cases_version','1') "
-                             "ON CONFLICT(key) DO UPDATE SET value=(current_meta.value::bigint+1)::text").format(self.meta))
