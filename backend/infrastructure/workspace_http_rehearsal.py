@@ -827,6 +827,15 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     require_status(native.post("/api/developer/security",json={"command":"status"},headers=bearer),403)
     require_status(native.post("/api/mobile/logout",headers=bearer),200)
     require_status(native.get("/api/mobile/session",headers=bearer),401)
+    # Starting a web flow replaces an abandoned mobile flow, not its callback.
+    from unittest.mock import patch
+    mixed=app.test_client()
+    require_status(mixed.get("/mobile/login",query_string={"state":state,"challenge":_challenge(verifier)}),302)
+    with patch.dict("os.environ",{"DESKTOP_PUBLIC_URL":"https://desktop.example.test"}):
+        require_status(mixed.get("/auth/web/start",query_string={"client":"desktop","state":state,"challenge":_challenge(verifier)}),302)
+        csrf=require_status(mixed.get("/login"),200)["csrf"]
+        result=mixed.post("/auth/account-code",data={"code":services.tokens.issue_code(101),"csrf":csrf})
+        assert result.status_code==302 and result.headers["Location"].startswith("https://desktop.example.test/auth/complete?")
     # Browser developer security: fresh Telegram code, enrollment, TOTP
     # replay prevention, elevated session binding and owned session revocation.
     developer=app.test_client()

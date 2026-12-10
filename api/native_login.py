@@ -122,9 +122,12 @@ def register_native_login(app, services, *, bot_token, render_login):
                            "photo_url":data.get("photo_url",""), "role":stored["role"]}
         session["workspace_csrf"] = secrets.token_urlsafe(32)
         session["web_session_id"] = services.security.issue(uid,"backend")
-        if isinstance(mobile_pending,dict) and 0<=time.time()-float(mobile_pending.get('ts',0))<=600:
-            response=complete_mobile(uid,mobile_pending)
-            response.headers['Referrer-Policy']='no-referrer'
+        if mobile_pending is not None:
+            if isinstance(mobile_pending,dict) and 0<=time.time()-float(mobile_pending.get('ts',0))<=600:
+                response=complete_mobile(uid,mobile_pending)
+                response.headers['Referrer-Policy']='no-referrer'
+            else:
+                response=redirect("/login?error=mobile")
         else:
             response = complete(uid)
         if response is None:

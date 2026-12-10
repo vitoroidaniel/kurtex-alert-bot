@@ -55,6 +55,7 @@ def register_web_sso(app, data_dir, allowed_pages, *, tokens=None, user_lookup=N
         force = request.args.get('prompt') == 'login'
         if force:
             session.clear()
+        session.pop('mobile_oauth',None)
         session['web_sso_pending'] = {'client': client, 'state': state, 'challenge': challenge, 'created': time.time()}
         return redirect('/login')
 
