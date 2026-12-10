@@ -1,0 +1,99 @@
+"""Central composition root for the native Kurtex application.
+
+All repositories share one verified import identifier and one transaction
+provider. Construction checks schema presence, without creating records.
+The current caller is the isolated native rehearsal; production activation
+requires the full release gate and a persistent reconciled import.
+"""
+from dataclasses import dataclass
+import re
+
+from backend.infrastructure.postgres_case_reader import PostgresCaseReader
+from backend.infrastructure.postgres_workspace import (
+    PostgresWorkspace, is_maintenance_report, workspace_can_edit, workspace_revision,
+)
+from backend.infrastructure.postgres_case_lifecycle import PostgresCaseLifecycle
+from backend.infrastructure.postgres_case_attachments import PostgresCaseAttachments
+from backend.infrastructure.postgres_case_expenses import PostgresCaseExpenses
+from backend.infrastructure.postgres_board_preferences import PostgresBoardPreferences
+from backend.infrastructure.postgres_roster import PostgresRoster
+from backend.infrastructure.postgres_active_alerts import PostgresActiveAlerts
+from backend.infrastructure.postgres_permissions import PostgresPermissions, PostgresSecurityAudit
+from backend.infrastructure.postgres_auth_state import PostgresAuthState
+from backend.infrastructure.postgres_web_security import PostgresWebSecurity
+from backend.infrastructure.postgres_documents import PostgresDocuments
+from backend.infrastructure.native_document_state import NativeDocumentState
+from backend.infrastructure.postgres_smart_lists import PostgresSmartLists
+from backend.infrastructure.postgres_fleet_sheets import PostgresFleetSheets
+from backend.infrastructure.parts_repositories import PartsRepositories
+from backend.infrastructure.postgres_chat_store import PostgresChatStore
+from backend.infrastructure.postgres_learning import PostgresLearningStore
+from backend.infrastructure.postgres_fleet_knowledge import PostgresFleetKnowledgeStore
+from backend.infrastructure.postgres_knowledge_index import PostgresKnowledgeIndex
+
+
+@dataclass(frozen=True)
+class NativeServices:
+    import_id: str
+    cases: PostgresCaseReader
+    workspace: PostgresWorkspace
+    lifecycle: PostgresCaseLifecycle
+    attachments: PostgresCaseAttachments
+    expenses: PostgresCaseExpenses
+    accounts: PostgresBoardPreferences
+    roster: PostgresRoster
+    alerts: PostgresActiveAlerts
+    permissions: PostgresPermissions
+    audit: PostgresSecurityAudit
+    tokens: PostgresAuthState
+    security: PostgresWebSecurity
+    documents: PostgresDocuments
+    smart_lists: PostgresSmartLists
+    fleet_sheets: PostgresFleetSheets
+    parts: PartsRepositories
+    chats: PostgresChatStore
+    learning: PostgresLearningStore
+    fleet_knowledge: PostgresFleetKnowledgeStore
+    knowledge_index: PostgresKnowledgeIndex
+
+    def document(self,key,kind):
+        return NativeDocumentState(self.documents,key,kind)
+
+    @classmethod
+    def from_rehearsal(cls,pg,import_id,*,media,permission_defaults,pages,presence=None):
+        if not isinstance(import_id,str) or not re.fullmatch(r"[a-f0-9]{32}",import_id):
+            raise ValueError("Verified native import ID required")
+        if not callable(getattr(media,"read_blob",None)) or not callable(getattr(media,"put_blob",None)):
+            raise ValueError("Explicit AI media backend required")
+        with pg.transaction(read_only=True) as conn:
+            name=conn.execute("SELECT current_database() AS name").fetchone()["name"]
+            if not re.fullmatch(r"kurtex_rehearsal_[a-f0-9]{32}",name):
+                raise RuntimeError("Application composition is currently restricted to isolated rehearsal databases")
+            for domain in ("domain","core","security","aux","sheets","ai"):
+                schema="kurtex_"+domain+"_"+import_id
+                if not conn.execute("SELECT 1 FROM pg_namespace WHERE nspname=%s",(schema,)).fetchone():
+                    raise RuntimeError("Missing reconciled domain: "+domain)
+        domain,core,security,aux,sheets,ai=("kurtex_"+x+"_"+import_id for x in ("domain","core","security","aux","sheets","ai"))
+        return cls(
+            import_id=import_id,
+            cases=PostgresCaseReader(pg,domain),
+            workspace=PostgresWorkspace(pg,domain,core),
+            lifecycle=PostgresCaseLifecycle(pg,domain,core,is_maintenance_report=is_maintenance_report),
+            attachments=PostgresCaseAttachments(pg,domain,core,is_maintenance_report=is_maintenance_report),
+            expenses=PostgresCaseExpenses(pg,domain,can_edit=workspace_can_edit,revision=workspace_revision),
+            accounts=PostgresBoardPreferences(pg,core),
+            roster=PostgresRoster(pg,core),
+            alerts=PostgresActiveAlerts(pg,import_id),
+            permissions=PostgresPermissions(pg,core,permission_defaults,pages),
+            audit=PostgresSecurityAudit(pg,core),
+            tokens=PostgresAuthState(pg,aux),
+            security=PostgresWebSecurity(pg,security),
+            documents=PostgresDocuments(pg,core),
+            smart_lists=PostgresSmartLists(pg,sheets),
+            fleet_sheets=PostgresFleetSheets(pg,sheets,presence=presence),
+            parts=PartsRepositories.from_import(pg,import_id),
+            chats=PostgresChatStore(pg,ai,media),
+            learning=PostgresLearningStore(pg,ai),
+            fleet_knowledge=PostgresFleetKnowledgeStore(pg,ai),
+            knowledge_index=PostgresKnowledgeIndex(pg,ai),
+        )
