@@ -13,8 +13,9 @@ HEARTBEAT_TTL = 50
 HEARTBEAT = """
 local old = redis.call('GET', KEYS[1])
 if old and tostring(cjson.decode(old).user_id) ~= ARGV[1] then return 0 end
-redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
 redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', ARGV[4])
+if not redis.call('ZSCORE', KEYS[2], KEYS[1]) and redis.call('ZCARD', KEYS[2]) >= 2000 then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
 redis.call('ZADD', KEYS[2], ARGV[5], KEYS[1])
 redis.call('EXPIRE', KEYS[2], 120)
 return 1
@@ -62,7 +63,9 @@ class RedisPresence:
         return [item for raw in values if (item := json.loads(raw))["workspace"] == scope]
 
     def bump(self):
-        return int(self.client.incr(self.sequence))
+        with self.client.pipeline(transaction=True) as pipe:
+            result = pipe.incr(self.sequence).expire(self.sequence, 120).execute()
+        return int(result[0])
 
     def cursor(self):
         return int(self.client.get(self.sequence) or 0)

@@ -617,8 +617,71 @@ def verify_support(pg,core_schema,security_schema):
     require_status(agent.get(url+"/messages"),404)
 
 
+def verify_realtime(pg,cases_schema,core_schema,security_schema,redis_url,private):
+    from api.routes import native_realtime
+    from backend.infrastructure.redis_presence import RedisPresence
+    from unittest.mock import patch
+    from redis.exceptions import ConnectionError
+    namespace="qa-realtime-"+uuid.uuid4().hex
+    first=RedisPresence(redis_url,namespace,private_only=private)
+    second=RedisPresence(redis_url,namespace,private_only=private)
+    services=SimpleNamespace(cases=PostgresCaseReader(pg,cases_schema),roster=PostgresRoster(pg,core_schema),
+        security=PostgresWebSecurity(pg,security_schema),
+        permissions=PostgresPermissions(pg,core_schema,ROLE_PERMISSION_DEFAULTS,ROLE_PERMISSION_PAGES))
+    def browser(presence,uid):
+        app=Flask(__name__)
+        app.config.update(TESTING=True,SECRET_KEY=secrets.token_urlsafe(32))
+        register_session_guard(app,services,test_writes=(("POST","api_native_workspace_presence"),))
+        native_realtime.register(app,services,presence)
+        client=app.test_client()
+        csrf=secrets.token_urlsafe(32)
+        bearer=services.security.issue(uid,"fixture")
+        with client.session_transaction() as state:
+            state.update(user={"id":uid},web_session_id=bearer,workspace_csrf=csrf)
+        return client,{"X-Workspace-CSRF":csrf},bearer
+    try:
+        a,ah,bearer=browser(first,101)
+        b,bh,_=browser(second,102)
+        url="/api/workspace/presence"
+        sid=str(uuid.uuid4())
+        data=dict(session_id=sid,action="editing",case_id="synthetic-case-1",field="issue",draft="Private draft")
+        require_status(a.post(url,json=data),403)
+        member=require_status(a.post(url,json=data,headers=ah),200)["members"][0]
+        assert member["draft"]=="" and member["action"]=="idle"
+        manager=require_status(b.get(url),200)
+        assert manager["members"][0]["draft"]=="Private draft" and manager["editing"]==1
+        require_status(b.post(url,json=data,headers=bh),409)
+        require_status(b.post(url,json={**data,"action":"left"},headers=bh),200)
+        assert require_status(b.get(url),200)["online"]==1
+        assert first.client.ttl(first.cache.key("presence:"+sid)) in range(1,51)
+        assert 0<first.client.ttl(first.sequence)<=120
+        assert require_status(b.get(url+"?workspace=dashboard"),200)["online"]==0
+        with patch.object(second.client,"eval",side_effect=ConnectionError("fixture")):
+            assert require_status(b.get(url),200)["degraded"]
+            assert services.cases.board_watermark(102,"super_admin")["cursor"]>=0
+        # A new connection gets authoritative state, even after all Redis keys disappear.
+        first.client.delete(first.cache.key("presence:"+sid),first.index,first.sequence)
+        response=b.get("/api/workspace/stream?max_seconds=1",buffered=True)
+        assert response.status_code==200 and b"event: ready" in response.data and b"cursor" in response.data
+        assert require_status(b.get(url),200)["online"]==0
+        before=services.cases.board_watermark(101,"agent")
+        with pg.transaction() as conn:
+            services.roster._bump(conn,"cases_version")
+        after=services.cases.board_watermark(101,"agent")
+        assert before["version"]!=after["version"] and before["cursor"]==after["cursor"]
+        assert not services.cases.board_snapshot(101,"agent",since=before["version"],cursor=before["cursor"])["unchanged"]
+        from hashlib import sha256
+        services.security.revoke(101,sha256(bearer.encode()).hexdigest())
+        require_status(a.get(url),401)
+    finally:
+        for key in first.client.scan_iter(match=namespace+":*"):
+            first.client.delete(key)
+        first.cache.close()
+        second.cache.close()
+
+
 def run():
-    url, _, private_only = settings()
+    url, redis_url, private_only = settings()
     suffix = uuid.uuid4().hex
     cases_schema, core_schema = "kurtex_domain_" + suffix, "kurtex_core_" + suffix
     security_schema = "kurtex_security_" + suffix
@@ -635,6 +698,7 @@ def run():
             verify_native_login(pg, cases_schema, core_schema, security_schema, aux_schema)
             verify_native_attachments(pg,cases_schema,core_schema)
             verify_support(pg,core_schema,security_schema)
+            verify_realtime(pg,cases_schema,core_schema,security_schema,redis_url,private_only)
         finally:
             with pg.transaction() as conn:
                 for schema in (aux_schema, security_schema, cases_schema, core_schema):

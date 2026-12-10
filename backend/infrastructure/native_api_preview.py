@@ -15,6 +15,7 @@ from flask import jsonify
 from werkzeug.serving import make_server
 from backend.infrastructure.postgres import Postgres
 from backend.infrastructure.cache import Cache
+from backend.infrastructure.redis_presence import RedisPresence
 from backend.core.role_policy import ROLE_PERMISSION_DEFAULTS,ROLE_PERMISSION_PAGES
 from backend.infrastructure.native_services import NativeServices
 from api.native_app import create_rehearsal_app
@@ -51,7 +52,8 @@ def main():
                     raise RuntimeError("Retained candidate must default to read-only")
             services=NativeServices.from_rehearsal(pg,import_id,media=UnavailableMedia(),
                 permission_defaults=ROLE_PERMISSION_DEFAULTS,pages=ROLE_PERMISSION_PAGES,presence=cache)
-            app=create_rehearsal_app(services)
+            presence=RedisPresence(os.environ["KURTEX_REDIS_URL"],"kurtex-preview-"+import_id,private_only=True)
+            app=create_rehearsal_app(services,presence=presence)
             # Reuse the actual board read repository, with no account impersonation.
             board=services.cases.board_snapshot("startup","read-only")
             roster=services.roster.get_all_user_dicts()

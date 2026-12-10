@@ -9,12 +9,13 @@ from flask import Flask, g, jsonify
 from api.native_session import register_session_guard
 from api.routes import native_attachments, native_team, parts_import, native_support
 from api import native_chat
+from api.routes import native_realtime
 from backend.core.app_time import chicago_now
 from backend.infrastructure.native_services import NativeServices
 from api.routes import preferences, notifications, smart_lists, fleet_sheets, knowledge_notes, parts_catalog, native_workspace, shifts
 
 
-def create_rehearsal_app(services, *, session_secret=None, attachment_storage=None):
+def create_rehearsal_app(services, *, session_secret=None, attachment_storage=None, presence=None):
     if not isinstance(services,NativeServices):
         raise TypeError("Native application services required")
     # Independent of legacy application startup. No generated signing keys.
@@ -76,6 +77,7 @@ def create_rehearsal_app(services, *, session_secret=None, attachment_storage=No
     shifts.register(app,shift_actor,lambda actor:shifts_payload(actor,services.roster,shift_name=shift_name),
                     chicago_now,repository=services.roster)
     native_workspace.register(app,services)
+    native_realtime.register(app,services,presence)
     native_team.register(app,services)
     native_support.register(app,services)
 

@@ -119,6 +119,19 @@ class PostgresCaseReader:
                         and not case.get("closed_at")
                         and chicago_date_str(case.get("reported_at")) >= "2026-10-12") else None
 
+    def _board_watermark(self,conn,actor_id,role):
+        import hashlib
+        row=conn.execute(sql.SQL("SELECT value FROM {} WHERE key='cases_version'").format(self.meta)).fetchone()
+        version=hashlib.blake2s(f"{row['value'] if row else '0'}:{actor_id}:{role}".encode(),digest_size=12).hexdigest()
+        latest=conn.execute(sql.SQL("SELECT coalesce(max(id),0) AS n FROM {}").format(self.events)).fetchone()["n"]
+        return {"version":version,"cursor":latest}
+
+    def board_watermark(self,actor_id,role):
+        """Cheap, consistent reconnect hint; PostgreSQL is the authority."""
+        with self.pg.transaction(read_only=True) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            return self._board_watermark(conn,actor_id,role)
+
     def board_snapshot(self,actor_id,role,*,since="",cursor=None):
         """One snapshot for case version, event cursor and case contents.
 
@@ -126,12 +139,10 @@ class PostgresCaseReader:
         date and visibility rules for historical compatibility. Never advance
         the cursor beyond the data read in this transaction.
         """
-        import hashlib
         with self.pg.transaction(read_only=True) as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            row=conn.execute(sql.SQL("SELECT value FROM {} WHERE key='cases_version'").format(self.meta)).fetchone()
-            version=hashlib.blake2s(f"{row['value'] if row else '0'}:{actor_id}:{role}".encode(),digest_size=12).hexdigest()
-            latest=conn.execute(sql.SQL("SELECT coalesce(max(id),0) AS n FROM {}").format(self.events)).fetchone()["n"]
+            watermark=self._board_watermark(conn,actor_id,role)
+            version,latest=watermark["version"],watermark["cursor"]
             if since==version and (cursor is None or cursor==latest):
                 return {"unchanged":True,"version":version,"cursor":latest}
             if isinstance(cursor,int) and 0<cursor<latest:
