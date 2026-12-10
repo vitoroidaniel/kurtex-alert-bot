@@ -41,13 +41,13 @@ def run_worker(queue,cache,shutdown):
             cache_invalidate(cache,job["payload"])
             if not queue.complete(job["id"],job["token"]):
                 log.warning("Cache job lease lost after idempotent invalidation")
-        except Exception:
+        except Exception as exc:
             if job is not None:
                 try:
                     queue.fail(job["id"],job["token"],"cache_invalidation_failed")
                 except Exception:
                     pass
-            log.warning("Background queue operation failed")
+            log.warning("Background queue operation failed: %s SQLSTATE=%s",type(exc).__name__,getattr(exc,"sqlstate",None))
             shutdown.wait(5)
 
 
