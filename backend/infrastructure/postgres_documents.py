@@ -50,6 +50,14 @@ class PostgresDocuments:
                                .format(self.table), (self._key(key),)).fetchone()
             return self._decode(row)
 
+    def issue_categories(self):
+        # This existing board configuration predates the document: namespace.
+        # Permit only this exact read, not arbitrary key access.
+        with self.pg.transaction(read_only=True) as conn:
+            row=conn.execute(sql.SQL("SELECT version,data_json FROM {} WHERE key=%s")
+                             .format(self.table),("workspace_issue_categories_v1",)).fetchone()
+            return self._decode(row)
+
     def create(self, key, value):
         with self.pg.transaction() as conn:
             row = conn.execute(sql.SQL("INSERT INTO {} (key,version,data_json) VALUES(%s,1,%s) "
