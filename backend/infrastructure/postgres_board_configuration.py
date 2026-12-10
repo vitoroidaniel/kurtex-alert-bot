@@ -213,7 +213,7 @@ class PostgresBoardConfiguration:
                         raise ValueError("Case projection mismatch; lane deletion aborted.")
                     case["board_stage"] = ""
                     case["updated_at"] = stamp
-                    case.pop("board_undo",None)
+                    case.pop("_board_move_undo",None)
                     case.setdefault("workspace_history",[]).append({"action":"stage","from":lane_id,"to":"",
                         "author":str(actor.get("name") or ""),"author_id":str(actor["id"]),"created_at":stamp})
                     conn.execute(sql.SQL("UPDATE {} SET board_stage='',updated_at=%s,data_json=%s WHERE id=%s").format(self.cases),
