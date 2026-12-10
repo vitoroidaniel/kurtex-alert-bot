@@ -109,3 +109,19 @@ class OpsPermissions(unittest.TestCase):
             self.assertFalse(web_security.enabled(folder,102))
             web_security.revoke(folder,102,web_security.digest(token))
             self.assertEqual(client.get("/api/developer/operations").status_code,401)
+
+            # Exercise the real account-code sign-in and logout after extraction.
+            with client.session_transaction() as state:
+                state["web_login_csrf"]="login-test-csrf"
+            code=issue_code(folder,102)
+            denied=client.post("/auth/account-code",data={"code":code,"csrf":"invalid"})
+            self.assertEqual(denied.status_code,302)
+            self.assertIn("error=invalid",denied.headers["Location"])
+            response=client.post("/auth/account-code",data={"code":code,"csrf":"login-test-csrf"})
+            self.assertEqual(response.status_code,302)
+            with client.session_transaction() as state:
+                self.assertEqual(state["user"]["id"],102)
+                registered=state["web_session_id"]
+            self.assertTrue(web_security.valid(folder,102,registered))
+            self.assertEqual(client.get("/logout").status_code,302)
+            self.assertFalse(web_security.valid(folder,102,registered))
