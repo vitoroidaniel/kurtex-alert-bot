@@ -4,6 +4,8 @@ import re
 from datetime import datetime, timezone
 from psycopg import sql
 from backend.infrastructure.postgres_roster import ROLES, PROFILE_KEYS
+from backend.infrastructure.postgres_case_persistence import CasePersistence
+from backend.infrastructure.postgres_case_expenses import encoded
 
 
 class PostgresTeamAdmin:
@@ -17,6 +19,8 @@ class PostgresTeamAdmin:
             raise ValueError("Team repositories must share one import")
         self.security=security
         self.tokens=tokens
+        self.persistence=CasePersistence("kurtex_domain_"+suffix,roster.schema)
+        self.notes=sql.Identifier("kurtex_domain_"+suffix,"case_notes")
 
     @staticmethod
     def identity(raw):
@@ -29,6 +33,45 @@ class PostgresTeamAdmin:
         conn.execute(sql.SQL("UPDATE {} SET revoked=1 WHERE uid=%s AND revoked=0").format(self.security.sessions),(uid,))
         for table,col in ((self.tokens.grants,"uid"),(self.tokens.codes,"uid"),(self.tokens.mobile_tokens,"user_id")):
             conn.execute(sql.SQL("DELETE FROM {} WHERE {}=%s").format(table,sql.Identifier(col)),(uid,))
+
+    def _sync_names(self,conn,uid,name,username,actor_id,actor_name):
+        # Select using the indexed agent projection and normalized author IDs.
+        # Also cover historical raw notes that have no normalized projection.
+        rows=conn.execute(sql.SQL("""
+            SELECT c.id,c.data_json FROM {} c
+            WHERE (c.agent_id=%s AND c.status IN ('open','assigned','reported'))
+               OR EXISTS (SELECT 1 FROM {} n WHERE n.case_id=c.id AND n.author_id=%s)
+               OR EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(
+                        CASE WHEN jsonb_typeof(c.data_json::jsonb -> 'workspace_notes')='array'
+                             THEN c.data_json::jsonb -> 'workspace_notes' ELSE '[]'::jsonb END
+                    ) note WHERE note->>'author_id'=%s
+               )
+            ORDER BY c.id FOR UPDATE OF c
+        """).format(self.persistence.cases,self.notes),(uid,str(uid),str(uid))).fetchall()
+        changed=0
+        stamp=datetime.now(timezone.utc).isoformat()
+        for row in rows:
+            case=json.loads(row["data_json"])
+            if str(case.get("id"))!=row["id"]:raise ValueError("Case identity mismatch.")
+            dirty=False
+            if str(case.get("agent_id") or "")==str(uid) and case.get("status") in ("open","assigned","reported"):
+                if case.get("agent_name")!=name or case.get("agent_username","")!=username:
+                    case.update(agent_name=name,agent_username=username)
+                    dirty=True
+            for note in case.get("workspace_notes") or []:
+                if isinstance(note,dict) and str(note.get("author_id") or "").strip()==str(uid) and note.get("author")!=name:
+                    note["author"]=name
+                    dirty=True
+            if dirty:
+                case["updated_at"]=stamp
+                conn.execute(sql.SQL("UPDATE {} SET data_json=%s,updated_at=%s WHERE id=%s").format(self.persistence.cases),
+                             (encoded(case),stamp,row["id"]))
+                self.persistence.append_event(conn,case,"updated",actor_id,actor_name)
+                changed+=1
+        conn.execute(sql.SQL("UPDATE {} SET author_name=%s WHERE author_id=%s AND author_name IS DISTINCT FROM %s").format(self.notes),
+                     (name,str(uid),name))
+        return changed
 
     def change(self,actor,method,uid,data):
         if not isinstance(data,dict):
@@ -86,5 +129,8 @@ class PostgresTeamAdmin:
                 self._revoke(conn,uid)
                 conn.execute(sql.SQL("INSERT INTO {} (id,name,username,role,extra_json,updated_at) VALUES(%s,%s,%s,%s,%s,%s)").format(self.roster.users),
                              (uid,name,username,role,json.dumps(extra,ensure_ascii=False),stamp))
+            synced=0
+            if old and data.get("sync_case_names",True) is True and (old["name"]!=name or old["username"]!=username):
+                synced=self._sync_names(conn,uid,name,username,actor_id,operator["name"])
             self.roster._bump(conn,"users_version")
-            return {"ok":True,"id":uid,"synced_cases":0}
+            return {"ok":True,"id":uid,"synced_cases":synced}

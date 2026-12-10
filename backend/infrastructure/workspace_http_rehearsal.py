@@ -428,13 +428,19 @@ def verify_team(pg,services,cases_schema):
     require_status(manager.patch(users+"/105",json={"name":"QA New"},headers=mh),403)
     require_status(dev.patch(users+"/105",json={"name":"QA New","phone":"123"},headers=dh),200)
     assert services.roster.get_user(105)["phone"]=="123"
+    prior=services.cases.get("synthetic-case-1")
+    synced=require_status(dev.patch(users+"/101",json={"name":"QA Renamed Agent","username":"qa_renamed","sync_case_names":True},headers=dh),200)
+    assert synced["synced_cases"]>=1
+    after=services.cases.get("synthetic-case-1")
+    assert after["agent_name"]=="QA Renamed Agent" and after["amount"]==prior["amount"]
+    assert next(n for n in after["workspace_notes"] if n["id"]=="note-1")["author"]=="QA Renamed Agent"
     require_status(dev.patch(users+"/105",json={"new_id":106},headers=dh),400)
     require_status(dev.patch(users+"/104",json={"role":"agent"},headers=dh),400)
     require_status(manager.delete(users+"/104",headers=mh),403)
     before=services.permissions.load()
     perm="/api/developer/permissions"
     require_status(manager.put(perm,json={"permissions":{"agent":["overview","cases"],"super_admin":["overview"]}},headers=mh),200)
-    assert services.permissions.load()["super_admin"]==before["super_admin"]
+    assert set(services.permissions.load()["super_admin"])==set(before["super_admin"])
     services.permissions.save(before)
     url="/api/shifts"
     payload={"name":"QA Overnight","start_time":"22:00","end_time":"06:00","days":[0,1,2,3,4,5,6],
@@ -446,6 +452,8 @@ def verify_team(pg,services,cases_schema):
     require_status(manager.patch(url+"/"+sid,json={"name":"QA Updated"},headers=mh),200)
     require_status(manager.put(url+"/users/105",json={"shift_ids":[sid]},headers=mh),200)
     assert 105 in services.roster.get_shift(sid)["user_ids"]
+    from datetime import datetime, timezone
+    assert 105 in services.roster.get_on_shift_state(datetime(2026,12,11,8,0,tzinfo=timezone.utc))["on_duty_user_ids"]
     target,_,bearer=signed(105)
     grant=services.tokens.issue_grant(105)
     code=services.tokens.issue_code(105)

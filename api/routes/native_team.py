@@ -40,9 +40,6 @@ def register(app,services):
         if error:return error
         data={} if request.method=="DELETE" else request.get_json(silent=True)
         if not isinstance(data,dict):return jsonify(error="Invalid user payload."),400
-        # Historical case identity synchronization remains a separate migration task.
-        if request.method=="PATCH" and data.get("sync_case_names",False):
-            return jsonify(error="Historical case name synchronization is not yet enabled."),409
         return change(actor,request.method,user_id,data)
 
     @app.route("/api/developer/permissions",methods=["GET","PUT"])
