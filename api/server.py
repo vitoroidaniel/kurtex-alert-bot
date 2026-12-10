@@ -9,6 +9,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Thread, Lock
 from functools import wraps, lru_cache
+from backend.storage.runtime_engine import require_supported_storage
+
+require_supported_storage()
+
 from backend.ai.ai_chat_store import ChatStore, ChatConflict
 from backend.ai.ai_learning import LearningStore
 from backend.ai.ai_learning_routes import register_learning_routes
