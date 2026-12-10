@@ -33,6 +33,9 @@ from backend.storage.migration_inventory import inventory
 
 
 def run():
+    # Fail before importing real records if native route composition cannot load.
+    from backend.infrastructure.native_services import NativeServices
+    from api.native_app import create_rehearsal_app
     store,bucket=client()
     try:
         point=latest_point(store,bucket)
@@ -103,7 +106,7 @@ def main():
             state["status"]="verified"
         except Exception as exc:
             frames=[{"file":Path(frame.filename).name,"line":frame.lineno,"function":frame.name} for frame in traceback.extract_tb(exc.__traceback__)]
-            print("[NATIVE CANDIDATE] FAILED "+json.dumps({"type":type(exc).__name__,"sqlstate":getattr(exc,"sqlstate",None),"frames":frames},sort_keys=True),flush=True)
+            print("[NATIVE CANDIDATE] FAILED "+json.dumps({"type":type(exc).__name__,"sqlstate":getattr(exc,"sqlstate",None),"frames":frames,"syntax_file":Path(exc.filename).name if isinstance(exc,SyntaxError) and exc.filename else None,"syntax_line":getattr(exc,"lineno",None)},sort_keys=True),flush=True)
             state["status"]="failed"
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
