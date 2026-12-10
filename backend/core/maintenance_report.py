@@ -1,4 +1,5 @@
 """Apply a maintenance report consistently in both case repositories."""
+import hashlib
 import re
 
 from backend.core.test_case_rules import TEST_LANE_STAGE, should_auto_move_to_test_lane
@@ -13,9 +14,10 @@ def apply_report(case, data, report_text, media, stamp, *, delivery_receipt=None
         receipts = case.get("telegram_report_receipts", [])
         if not isinstance(receipts, list):
             raise ValueError("Invalid stored Telegram report receipts")
-        if delivery_receipt in receipts:
+        fingerprint = hashlib.sha256(delivery_receipt.encode("ascii")).hexdigest()
+        if fingerprint in receipts:
             return False
-        case["telegram_report_receipts"] = [*receipts, delivery_receipt]
+        case["telegram_report_receipts"] = [*receipts, fingerprint]
 
     for field in ("vehicle_type", "unit_number", "load_type", "location", "priority",
                   "pickup", "delivery", "comments", "setpoint", "current_temp", "temp_recorder"):

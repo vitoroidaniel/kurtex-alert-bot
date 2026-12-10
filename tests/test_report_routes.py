@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 import unittest
 from flask import Flask
 from api.routes import reports, report_pdf
+from backend.core.app_time import valid_date
+from backend.core.case_presentation import case_local_date
 
 
 class ReportRoutesTests(unittest.TestCase):
@@ -54,6 +56,35 @@ class ReportRoutesTests(unittest.TestCase):
         pdf=self.client.get("/api/report/pdf")
         self.assertEqual(pdf.status_code,200)
         self.assertTrue(pdf.data.startswith(b"%PDF-"))
+
+
+    def test_report_provider_keeps_exact_chicago_dates_and_validates_before_loading(self):
+        app = Flask(__name__)
+        app.testing = True
+        windows = []
+        now = lambda: datetime(2026, 12, 10, 17, tzinfo=timezone.utc)
+
+        def candidates(lower, upper):
+            windows.append((lower, upper))
+            return [
+                {**self.cases[0], "opened_at": "2026-12-10T05:59:59+00:00"},
+                {**self.cases[0], "opened_at": "2026-12-11T05:59:59+00:00"},
+                {**self.cases[0], "opened_at": "2026-12-11T06:00:00+00:00"},
+            ]
+
+        reports.register_report(
+            app, app.logger, RuntimeError, candidates, valid_date, reports.top_units_for,
+            lambda: "2026-12-10", lambda: "2026-12-07", lambda: "2026-12-01",
+            case_local_date, str, lambda case: case, now, viewer=lambda: {"id": 1},
+        )
+        client = app.test_client()
+        invalid = client.get("/api/report?period=custom&from=2026-12-11&to=2026-12-10")
+        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(windows, [])
+        report = client.get("/api/report?period=custom&from=2026-12-10&to=2026-12-10")
+        self.assertEqual(report.status_code, 200)
+        self.assertEqual(report.json["total"], 1)
+        self.assertEqual(windows, [("2026-12-10", "2026-12-10")])
 
 
 if __name__=="__main__":

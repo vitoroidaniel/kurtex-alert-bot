@@ -75,6 +75,13 @@ def verify(pg, cases_schema, core_schema):
     require_status(client.post(endpoint, json=payload), 403)
     require_status(forbidden.post(endpoint, json=payload, headers=forbidden_headers), 403)
 
+    report = require_status(
+        client.get("/api/report", query_string={"period": "custom", "from": "2026-12-10", "to": "2026-12-10"}),
+        200,
+    )
+    assert report["total"] == 4
+    assert reader.report_candidates("2026-11-10", "2026-11-10") == []
+
     def submit(_):
         concurrent_client, concurrent_headers = client_for(app)
         return require_status(concurrent_client.post(endpoint, json=payload, headers=concurrent_headers), 200)
@@ -130,7 +137,7 @@ def run():
                     conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
     return {"case_create_retries": 8, "committed_cases": 1, "case_events": 1,
             "stale_revision_rejected": True, "expense_cents": 12575, "telegram_replay_events": 1,
-            "existing_notes_and_attachments_preserved": True}
+            "existing_notes_and_attachments_preserved": True, "report_rows": 4}
 
 
 if __name__ == "__main__":

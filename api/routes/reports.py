@@ -8,7 +8,14 @@ from flask import Response, jsonify, request, session
 from backend.core.report_narrative import _clean_report_str, _pdf_esc, _build_deterministic_report_narrative
 
 
-def register(app, logger, DataUnavailable, load_cases, valid_date, top_units_for, csv_cell, today_str, week_start_str, month_start_str, case_local_date, fmt_secs, serialize_case, chicago_now, ai_configured, _cf_ai):
+def top_units_for(cases, limit):
+    counts = Counter((c["unit_number"].strip(), c["vehicle_type"].strip().lower()) for c in cases if c["unit_number"].strip())
+    return [{"unit":u, "vtype":vt, "count":n} for (u,vt),n in counts.most_common(limit)]
+
+
+def register_report(app, logger, DataUnavailable, load_report_cases, valid_date, top_units_for,
+                    today_str, week_start_str, month_start_str, case_local_date, fmt_secs,
+                    serialize_case, chicago_now, *, viewer=lambda: session.get("user")):
     def _compute_report_data(period="today", date_from="", date_to=""):
         period = (period or "today").strip().lower()
         date_from = (date_from or "").strip()
@@ -17,22 +24,29 @@ def register(app, logger, DataUnavailable, load_cases, valid_date, top_units_for
             date_to = date_to or today_str()
             if not valid_date(date_from) or not valid_date(date_to) or date_from > date_to:
                 return None, ("Choose a valid start and end date in order.", 400)
-        cases = load_cases()
+        lower = upper = None
         if period == "today":
+            lower = upper = today_str()
             label = "Today, " + chicago_now().strftime("%B %d, %Y")
-            cases = [c for c in cases if case_local_date(c) == today_str()]
         elif period == "week":
-            label = "This Week (" + week_start_str() + " to " + today_str() + ")"
-            cases = [c for c in cases if case_local_date(c) >= week_start_str()]
+            lower = week_start_str()
+            label = "This Week (" + lower + " to " + today_str() + ")"
         elif period == "month":
+            lower = month_start_str()
             label = "This Month (" + chicago_now().strftime("%B %Y") + ")"
-            cases = [c for c in cases if case_local_date(c) >= month_start_str()]
         elif period == "custom" and date_from:
-            dt = date_to or today_str()
-            label = f"{date_from} to {dt}"
-            cases = [c for c in cases if date_from <= case_local_date(c) <= dt]
+            lower, upper = date_from, date_to
+            label = f"{lower} to {upper}"
         else:
             label = "All Time"
+
+        candidates = load_report_cases(lower, upper)
+        if lower and upper:
+            cases = [case for case in candidates if lower <= case_local_date(case) <= upper]
+        elif lower:
+            cases = [case for case in candidates if case_local_date(case) >= lower]
+        else:
+            cases = list(candidates)
         total = len(cases)
         done = sum(1 for c in cases if c.get("status") == "done")
         missed = [c for c in cases if c.get("status") == "missed"]
@@ -74,7 +88,7 @@ def register(app, logger, DataUnavailable, load_cases, valid_date, top_units_for
 
     @app.route("/api/report")
     def api_report():
-        if not session.get("user"):
+        if not viewer():
             return jsonify({"error": "unauthorized"}), 401
         try:
             data, err = _compute_report_data(
@@ -91,6 +105,14 @@ def register(app, logger, DataUnavailable, load_cases, valid_date, top_units_for
             logger.error(f"api_report error: {e}")
             return jsonify({"error": "Unable to load data. Please retry."}), 500
 
+    return _compute_report_data, api_report
+
+
+def register(app, logger, DataUnavailable, load_cases, valid_date, top_units_for, csv_cell, today_str, week_start_str, month_start_str, case_local_date, fmt_secs, serialize_case, chicago_now, ai_configured, _cf_ai):
+    _compute_report_data, api_report = register_report(
+        app, logger, DataUnavailable, lambda lower, upper: load_cases(), valid_date, top_units_for,
+        today_str, week_start_str, month_start_str, case_local_date, fmt_secs, serialize_case, chicago_now,
+    )
 
     @app.route("/api/report/ai-draft", methods=["POST"])
     def api_report_ai_draft():
@@ -210,7 +232,7 @@ def register(app, logger, DataUnavailable, load_cases, valid_date, top_units_for
           "close_notes","closing_notes","resolution_notes","parts_replaced","replaced_parts",
           "replaced_part_numbers","parts_recorded_at","report_text","report_data","media","report_msg_id"]
         discovered=set()
-        for c in cases: discovered.update(c.keys())
+        for c in cases: discovered.update(c.keys() - {"telegram_report_receipts"})
         fields=[x for x in preferred if x in discovered]
         fields += sorted(x for x in discovered if x not in fields)
         out=io.StringIO();w=csv.writer(out);w.writerow(fields)

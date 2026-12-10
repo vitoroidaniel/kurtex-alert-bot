@@ -4,9 +4,10 @@ import hmac
 from flask import g, jsonify, request, session
 from backend.core.board_lane_rules import BUILTIN_STAGES
 from backend.core.note_presentation import normalize_case_notes
-from api.routes import case_detail, workspace_mutations
+from api.routes import case_detail, reports, workspace_mutations
 from backend.core.board_presentation import _agent_key, summarize_board_case
-from backend.core.case_presentation import fmt_dt, fmt_secs, serialize_case, telegram_media_metadata
+from backend.core.app_time import chicago_now, month_start_str, today_str, valid_date, week_start_str
+from backend.core.case_presentation import case_local_date, fmt_dt, fmt_secs, serialize_case, telegram_media_metadata
 from backend.core.case_snapshot import DataUnavailable, normalize
 from backend.core.issue_categories import DEFAULT_ISSUE_CATEGORIES, _sanitize_issue_categories, infer_issue_category
 from backend.infrastructure.postgres_workspace import workspace_can_edit, workspace_revision
@@ -85,6 +86,12 @@ def register(app,services):
         can_move=can_move, telegram_media=telegram_media_metadata, normalize_notes=normalize_notes,
         can_manage=can_manage, delete_permissions=lambda case, _role: delete_permissions(case, g.native_actor),
         can_edit=workspace_can_edit, revision=workspace_revision,
+    )
+
+    reports.register_report(
+        app, app.logger, DataUnavailable, services.cases.report_candidates, valid_date, reports.top_units_for,
+        today_str, week_start_str, month_start_str, case_local_date, fmt_secs,
+        lambda case: case_serializer(g.native_actor)(case), chicago_now, viewer=lambda: g.native_actor,
     )
 
     workspace_mutations.register(app,app.logger,actor_lookup=actor_lookup,

@@ -5,6 +5,7 @@ SQLite; writes and authorization remain in the current application until parity.
 """
 import json
 import re
+from datetime import date
 from backend.core.app_time import chicago_date_str
 from backend.core.case_snapshot import normalize
 from psycopg import sql
@@ -70,6 +71,34 @@ class PostgresCaseReader:
             rows=c.execute(query,params).fetchall()
         return {"cases":[json.loads(r["data_json"]) for r in rows[:limit]],
                 "next_cursor":rows[limit-1]["id"] if len(rows)>limit else None}
+
+    def report_candidates(self, lower=None, upper=None):
+        """Prefilter common ISO timestamps before applying exact Chicago dates.
+
+        The broad window accommodates UTC offsets. Keep atypical historical
+        timestamp forms available for the shared date parser.
+        """
+        date_filters = []
+        params = []
+        if lower:
+            first = date.fromisoformat(lower)
+            earliest = max(date.min.toordinal(), first.toordinal() - 2)
+            date_filters.append(sql.SQL("opened_at >= %s"))
+            params.append(date.fromordinal(earliest).isoformat())
+        if upper:
+            last = date.fromisoformat(upper)
+            end = last.toordinal() + 3
+            if end <= date.max.toordinal():
+                date_filters.append(sql.SQL("opened_at < %s"))
+                params.append(date.fromordinal(end).isoformat())
+        where = sql.SQL("")
+        if date_filters:
+            where = sql.SQL(" WHERE ({}) OR opened_at !~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}'").format(
+                sql.SQL(" AND ").join(date_filters),
+            )
+        query = sql.SQL("SELECT data_json FROM {}{} ORDER BY opened_at DESC NULLS LAST, id").format(self.cases, where)
+        with self.pg.transaction(read_only=True) as conn:
+            return [normalize(json.loads(row["data_json"])) for row in conn.execute(query, params)]
 
     def related(self,case_id,limit=100):
         if not isinstance(case_id,str) or not 1<=len(case_id)<=160 or type(limit)!=int or not 1<=limit<=100:

@@ -210,11 +210,7 @@ def _dashboard_server_timing(response):
     return response
 
 
-def valid_date(value):
-    try:
-        return datetime.strptime(value, "%Y-%m-%d").date().isoformat() == value
-    except (TypeError, ValueError):
-        return False
+from backend.core.app_time import valid_date
 
 def _duplicate_user_names(users=None):
     if users is None:
@@ -250,9 +246,7 @@ def matches_agent(case, user, duplicate_names=None):
         return False
     return True
 
-def top_units_for(cases, limit):
-    counts = Counter((c["unit_number"].strip(), c["vehicle_type"].strip().lower()) for c in cases if c["unit_number"].strip())
-    return [{"unit":u, "vtype":vt, "count":n} for (u,vt),n in counts.most_common(limit)]
+from api.routes.reports import top_units_for
 
 def csv_cell(value):
     text = str(value or "")
