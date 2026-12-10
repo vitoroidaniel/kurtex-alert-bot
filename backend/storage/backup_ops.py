@@ -147,6 +147,10 @@ def status():
         data = json.loads(path.read_text())
         data["offsite_enabled"] = os.environ.get("KURTEX_OFFSITE_ENABLED") == "1"
         try:
+            data["offsite_status"] = json.loads((DATA/"offsite_status.json").read_text())
+        except (OSError,ValueError):
+            pass
+        try:
             data["restore_drill"] = json.loads((DATA/"restore_drill_status.json").read_text())
         except (OSError,ValueError):
             pass
