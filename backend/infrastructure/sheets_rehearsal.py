@@ -90,6 +90,13 @@ def verify_http(pg,schema):
     assert detail()["sheet"]["columns"][0]["id"]==unit
     mutate({"op":"add_rows","count":5})
     assert detail()["total"]==55
+    row=detail()["rows"][2]
+    styled=mutate({"op":"style","row":row["id"],"column":unit,"style":{"bold":True},"revision":row["revision"]})
+    mutate({"op":"delete_row","row":row["id"],"revision":styled["revision"]})
+    assert detail()["total"]==54
+    mutate({"op":"restore_deleted_row","row":row["id"]})
+    recovered=next(r for r in detail()["rows"] if r["id"]==row["id"])
+    assert recovered["styles"][unit]["bold"] is True and detail()["total"]==55
     req("PUT",item+"/access",json={"default_level":"read","members":{"103":"none"}})
     mutate({"op":"add_rows","count":1},uid="101",status=403)
     req("GET",item,uid="103",status=403)
@@ -99,7 +106,7 @@ def verify_http(pg,schema):
     assert imported==req("POST",sheets+"/import-workbook",status=201,data=upload())["sheets"]
     new=req("GET",sheets+"/"+imported[0]["id"])
     assert new["total"]==2
-    assert list(new["rows"][0]["stored_values"].values())==["QA-1","Open"]
+    assert [new["rows"][0]["stored_values"][col["id"]] for col in new["sheet"]["columns"]]==["QA-1","Open"]
 
 
 def run():
