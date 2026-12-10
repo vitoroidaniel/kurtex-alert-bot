@@ -37,3 +37,5 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_live_board_sso.py' -v
 
       - run: python -m unittest discover -s tests -p 'test_document_state.py' -v
+
+      - run: python -m unittest discover -s tests -p 'test_bot_instance_lock.py' -v
