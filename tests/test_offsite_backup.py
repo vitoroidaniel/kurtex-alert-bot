@@ -65,3 +65,18 @@ class OffsiteBackupTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):b.key_from_env()
         with patch.dict(os.environ,{"KURTEX_OFFSITE_ENCRYPTION_KEY":"ab"*32}):
             self.assertEqual(len(b.key_from_env()),32)
+
+    def test_bucket_only_original_and_preview_filter(self):
+        class Source:
+            def get_paginator(self,name):return self
+            def paginate(self,**kw):
+                return [{"Contents":[{"Key":"workspace/v1/case-2/original.pdf","Size":7,"ETag":"a","LastModified":"now"},{"Key":"workspace/v1/case-2/original.pdf.thumb.webp","Size":7}]}]
+            def get_object(self,**kw):return {"Body":io.BytesIO(b"example")}
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);store=FakeStore();source=Source();key=os.urandom(32)
+            first=b.bucket_attachment_batch(p,source,"source",store,"target",key,90)
+            self.assertEqual(first["copied"],1)
+            self.assertEqual(len(store.objects),1)
+            self.assertEqual(b.bucket_attachment_batch(p,source,"source",store,"target",key,90)["copied"],0)
+            self.assertEqual(b.bucket_attachment_batch(p,source,"source",store,"target",os.urandom(32),90)["copied"],1)
+            self.assertEqual(len(store.objects),2)
