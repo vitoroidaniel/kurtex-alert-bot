@@ -147,3 +147,17 @@ class PostgresCaseLifecycle:
             self.persistence.save(conn,case,event="telegram_close" if active else "close",actor_id=aid,actor_name=name)
             conn.execute(sql.SQL("DELETE FROM {} WHERE alert_id=%s").format(self.alerts),(case_id,))
             return case
+
+    def mark_missed(self,case_id):
+        with self.pg.transaction() as conn:
+            case=self._get(conn,case_id,True)
+            if case and case.get("status")=="open" and case.get("agent_id") is None:
+                case.update(status="missed",updated_at=now_iso())
+                self.persistence.save(conn,case,event="missed")
+
+    def set_report_msg_id(self,case_id,msg_id):
+        with self.pg.transaction() as conn:
+            case=self._get(conn,case_id,True)
+            if case and case.get("report_msg_id")!=msg_id:
+                case["report_msg_id"]=int(msg_id)
+                self.persistence.save(conn,case,event="report_message")
