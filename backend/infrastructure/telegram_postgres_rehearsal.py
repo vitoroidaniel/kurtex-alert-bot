@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from psycopg import sql
 from telegram import Update
-from telegram.ext import PersistenceInput, PicklePersistence
+from telegram.ext import ExtBot, PersistenceInput, PicklePersistence
 from telegram.request import BaseRequest
 
 from backend.infrastructure import case_domain_migration, core_domain_migration
@@ -64,6 +64,9 @@ async def exercise(pg, import_id, root):
     old = PicklePersistence(snapshot, store_data=PersistenceInput(
         user_data=True, chat_data=False, bot_data=False, callback_data=False,
     ))
+    # Match production ApplicationBuilder: bind a real bot object before serializing.
+    # An unbound PicklePersistence can emit persistent references for None.
+    old.set_bot(ExtBot(token="123456:FIXTURE", request=OfflineTelegram(), get_updates_request=OfflineTelegram()))
     await old.update_user_data(101, draft)
     await old.update_conversation(handler, (101, 101), CONFIRM)
     digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
