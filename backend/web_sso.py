@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 from flask import jsonify, redirect, request, session
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
-CLIENTS = {"desktop": "DESKTOP_PUBLIC_URL", "mobile": "MOBILE_PUBLIC_URL"}
+CLIENTS = {"desktop": "DESKTOP_PUBLIC_URL", "mobile": "MOBILE_PUBLIC_URL", "live-board": "LIVE_BOARD_PUBLIC_URL"}
 
 def _challenge(verifier):
     return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode('ascii')).digest()).decode('ascii').rstrip('=')
@@ -79,7 +79,8 @@ def register_web_sso(app, data_dir, allowed_pages):
 
     @app.route('/api/web/exchange', methods=['POST'])
     def exchange():
-        body=request.get_json(silent=True) or {}
+        body=request.get_json(silent=True)
+        if not isinstance(body,dict):return jsonify(error='Invalid sign-in exchange'),400
         code=str(body.get('code',''))
         verifier=str(body.get('verifier',''))
         state=str(body.get('state',''))
