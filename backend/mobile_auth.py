@@ -27,7 +27,9 @@ def register_mobile_auth(app, data_dir, allowed_pages, *, tokens=None, user_look
         from backend.storage.legacy_auth_tokens import LegacyAuthTokens
         tokens=LegacyAuthTokens(data_dir,mobile=True)
     if user_lookup is None:
-        from backend.storage.user_store import get_user as user_lookup
+        def user_lookup(uid):
+            from backend.storage.user_store import get_user
+            return get_user(uid)
     signer = URLSafeTimedSerializer(app.secret_key, salt='kurtex-mobile-auth-code-v1')
 
     def complete_login(user_id, pending):
