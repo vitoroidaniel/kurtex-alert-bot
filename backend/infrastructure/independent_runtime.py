@@ -30,11 +30,13 @@ def cache_invalidate(cache,payload):
     cache.client.delete(*(cache.key(k) for k in dict.fromkeys(keys)))
 
 
-def run_worker(queue,cache,shutdown):
+def run_worker(queue,cache,shutdown,state,lock):
     while not shutdown.is_set():
         job=None
         try:
-            job=queue.claim(lease_seconds=60,kinds=["cache.invalidate"])
+            job=queue.claim(lease_seconds=60,kinds=["cache:invalidate"])
+            with lock:
+                state["worker_last_ok"]=time.monotonic()
             if job is None:
                 shutdown.wait(2)
                 continue
@@ -63,7 +65,7 @@ def main():
     signal.signal(signal.SIGTERM,lambda *_:shutdown.set())
     signal.signal(signal.SIGINT,lambda *_:shutdown.set())
     cache=Cache(os.environ["KURTEX_REDIS_URL"],os.environ.get("KURTEX_REDIS_NAMESPACE","kurtex"),private_only=True)
-    state={"database":False,"redis":False,"queue":False,"checked_at":0.0}
+    state={"database":False,"redis":False,"queue":False,"checked_at":0.0,"worker_last_ok":0.0}
     lock=threading.Lock()
     with Postgres(os.environ["KURTEX_DATABASE_URL"],private_only=True,min_size=1,max_size=4) as pg:
         queue=None
@@ -97,7 +99,7 @@ def main():
                 with lock:
                     current=dict(state)
                 infrastructure=(current["database"] and current["redis"] and time.monotonic()-current["checked_at"]<30)
-                ready=bool(infrastructure and role=="worker" and current["queue"] and worker.is_alive())
+                ready=bool(infrastructure and role=="worker" and current["queue"] and worker.is_alive() and time.monotonic()-current["worker_last_ok"]<90)
                 ok=self.path=="/health/live" or (self.path=="/health/infrastructure" and infrastructure) or (self.path=="/health/ready" and ready)
                 self.send_response(200 if ok else 503)
                 self.send_header("Content-Type","application/json")
@@ -105,7 +107,7 @@ def main():
                 self.wfile.write(json.dumps({"role":role,"postgres":current["database"],"redis":current["redis"],"queue":current["queue"],"application_ready":ready}).encode())
             def log_message(self,*_):
                 pass
-        worker=threading.Thread(target=run_worker,args=(queue,cache,shutdown),daemon=True) if queue else None
+        worker=threading.Thread(target=run_worker,args=(queue,cache,shutdown,state,lock),daemon=True) if queue else None
         if worker:
             worker.start()
         threading.Thread(target=probe,daemon=True).start()
