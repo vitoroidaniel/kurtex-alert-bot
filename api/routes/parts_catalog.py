@@ -7,7 +7,13 @@ import urllib.request
 from flask import Response, jsonify, request, session
 
 
-def register(app, logger, _current_viewer_role, _cf_ai, ai_configured):
+def register(app, logger, _current_viewer_role, _cf_ai, ai_configured, *, catalog=None, photos=None, visuals=None):
+    if any(x is not None for x in (catalog,photos,visuals)) and any(x is None for x in (catalog,photos,visuals)):
+        raise ValueError('All Parts Manual repositories must be supplied together')
+    if catalog is None:
+        from backend.storage import parts_manual_store as catalog, parts_manual_photos as photos, parts_visual_store as visuals
+    pm_store=store=catalog
+    present,present_many=visuals.present,visuals.present_many
     def _is_parts_manager(user):
         return _current_viewer_role(user) in ("developer", "super_admin", "manager", "admin")
 
@@ -20,8 +26,8 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured):
     def api_parts_visual_asset(digest):
         if not session.get("user"):
             return jsonify({"ok":False,"error":"unauthorized"}),401
-        from backend.storage.parts_visual_store import read_asset
-        data = read_asset(digest)
+
+        data = visuals.read_asset(digest)
         if data is None:
             return jsonify({"ok":False,"error":"Image unavailable"}),404
         response = Response(data,mimetype="image/jpeg")
@@ -34,10 +40,10 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured):
     def api_parts_manual_photo_bytes(photo_id):
         if not session.get("user"):
             return jsonify(ok=False,error="unauthorized"),401
-        from backend.storage.parts_manual_photos import read
+
         if not re.fullmatch(r"[a-f0-9]{32}",photo_id):
             return jsonify(ok=False,error="Photo not found"),404
-        data=read(photo_id)
+        data=photos.read(photo_id)
         if data is None:
             return jsonify(ok=False,error="Photo not found"),404
         response=Response(data,mimetype="image/jpeg")
@@ -51,8 +57,7 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured):
         user=session.get("user")
         if not user:
             return jsonify(ok=False,error="unauthorized"),401
-        from backend.storage import parts_manual_photos as photos, parts_manual_store as store
-        from backend.storage.parts_visual_store import present
+
         if not store.get_part(part_id):
             return jsonify(ok=False,error="Part not found"),404
         try:
@@ -77,8 +82,7 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured):
         user = session.get("user")
         if not user:
             return jsonify({"ok": False, "error": "unauthorized"}), 401
-        from backend.storage import parts_manual_store as pm_store
-        from backend.storage.parts_visual_store import present, present_many
+
         if request.method == "GET":
             q = (request.args.get("q") or "").strip()
             category = (request.args.get("category") or "all").strip().lower()
@@ -121,7 +125,7 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured):
                 related_context=body.get("related_context") or "",
                 notes=body.get("notes") or "",
                 source_urls=body.get("source_urls") or "",
-                ai_fn=ai_callable,
+                ai_fn=ai_callable, visual_registry=visuals,
             )
             return jsonify({"ok": True, **result})
         except ValueError as exc:
@@ -136,8 +140,7 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured):
         user = session.get("user")
         if not user:
             return jsonify({"ok": False, "error": "unauthorized"}), 401
-        from backend.storage import parts_manual_store as pm_store
-        from backend.storage.parts_visual_store import present
+
         existing = pm_store.get_part(part_id)
         if not existing:
             return jsonify({"ok": False, "error": "Part not found"}), 404
@@ -161,8 +164,7 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured):
         user = session.get("user")
         if not user:
             return jsonify({"ok": False, "error": "unauthorized"}), 401
-        from backend.storage import parts_manual_store as pm_store
-        from backend.storage.parts_visual_store import present
+
         from backend.ai import parts_ai_lookup as lookup, parts_visual_search as visual
         existing = pm_store.get_part(part_id)
         if not existing:
@@ -179,7 +181,7 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured):
             review_candidates = []
             if mode=="photos":
                 if visual.enabled():
-                    found=visual.search(pn,name,mfg,existing.get("photos",[]),web,urls,force=True,cross_refs=existing.get("oem_numbers",[]),review=review_candidates)
+                    found=visual.search(pn,name,mfg,existing.get("photos",[]),web,urls,force=True,cross_refs=existing.get("oem_numbers",[]),review=review_candidates,registry=visuals)
                 else:
                     found,image_provider=lookup.search_part_images(pn,name,mfg,existing.get("category",""),8)
                 incoming=lookup.filter_product_photos(found,pn,name,mfg)
@@ -218,8 +220,7 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured):
             return jsonify(ok=False,error="unauthorized"),401
         if _current_viewer_role(user) != "developer":
             return jsonify(ok=False,error="Developer access required"),403
-        from backend.storage import parts_manual_store as pm_store
-        from backend.storage.parts_visual_store import present_many
+
         if request.method == "GET":
             items=present_many(pm_store.list_parts())
             return jsonify(ok=True,total=len(items),ids=[i["id"] for i in items],missing_ids=[i["id"] for i in items if not i["photos"]])
