@@ -165,25 +165,8 @@ async def runtime_update_middleware(update: Update, ctx) -> None:
 
 
 def _acquire_instance_lock():
-    """Prevent two Railway processes sharing the volume from polling one bot."""
-    try:
-        import fcntl
-        lock_path = Path(config.DATA_DIR) / ".kurtex-bot.lock"
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        handle = lock_path.open("a+")
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        handle.seek(0)
-        handle.truncate()
-        handle.write(str(os.getpid()))
-        handle.flush()
-        return handle
-    except BlockingIOError:
-        logger.critical("Another bot process already owns the polling lock; stopping duplicate instance.")
-        return None
-    except (ImportError, OSError) as exc:
-        logger.warning("Could not create single-instance lock: %s", exc)
-        return True
-
+    from bot_app.instance_lock import acquire
+    return acquire(config.DATA_DIR,required=bool(os.getenv("RAILWAY_PROJECT_ID") or os.getenv("RAILWAY_ENVIRONMENT_NAME")))
 
 def with_typing(fn):
     """Run command directly without burning a blocking sendChatAction round-trip."""

@@ -48,7 +48,15 @@ class ThreadedPicklePersistence(PicklePersistence):
             super()._dump_singlefile()
             with temporary.open("r+b") as handle:
                 os.fsync(handle.fileno())
+            os.chmod(temporary, 0o600)
             os.replace(temporary, original)
+            # Persist the rename itself across a host crash where supported.
+            if hasattr(os, "O_DIRECTORY"):
+                fd = os.open(original.parent, os.O_DIRECTORY | os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
         finally:
             self.filepath = original
             temporary.unlink(missing_ok=True)
