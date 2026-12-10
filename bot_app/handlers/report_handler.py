@@ -538,11 +538,14 @@ async def cb_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 await application.update_persistence()
 
             if case_id:
-                saved = await async_save_maintenance_report(case_id, dict(data), report_text, [])
-                if saved:
-                    logger.info("Case %s fleet data saved: vtype=%s", case_id, data.get("vehicle_type"))
-                else:
-                    logger.warning("Case %s not found in DB for fleet data save", case_id)
+                message_id = ctx.user_data["report_delivery"].get("message_id")
+                receipt = f"{dest_id}:{message_id}" if type(message_id) is int and message_id > 0 else None
+                saved = await async_save_maintenance_report(
+                    case_id, dict(data), report_text, [], delivery_receipt=receipt,
+                )
+                if not saved:
+                    raise LookupError("The report case is unavailable")
+                logger.info("Case %s fleet data saved: vtype=%s", case_id, data.get("vehicle_type"))
 
         except Exception as exc:
             logger.exception("Report delivery/save failed (delivered=%s): %s", already_sent, exc)

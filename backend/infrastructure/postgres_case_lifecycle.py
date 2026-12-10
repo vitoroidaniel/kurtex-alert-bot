@@ -7,6 +7,7 @@ import json
 import re
 from psycopg import sql
 from backend.core.app_time import utc_now, parse_timestamp, chicago_date_str
+from backend.core.maintenance_report import apply_report
 from backend.core.test_case_rules import TEST_LANE_STAGE, should_auto_move_to_test_lane
 from backend.infrastructure.postgres_case_persistence import CasePersistence
 
@@ -89,27 +90,13 @@ class PostgresCaseLifecycle:
             self.persistence.save(conn,case,event="bot_report")
             return case
 
-    def save_maintenance_report(self,case_id,data,report_text,media):
-        if not isinstance(data,dict) or not isinstance(media,list):
-            raise ValueError("Invalid report")
+    def save_maintenance_report(self, case_id, data, report_text, media, *, delivery_receipt=None):
         with self.pg.transaction() as conn:
-            case=self._get(conn,case_id,True)
+            case = self._get(conn, case_id, True)
             if not case:
                 return None
-            for field in ("vehicle_type","unit_number","load_type","location","priority",
-                          "pickup","delivery","comments","setpoint","current_temp","temp_recorder"):
-                case[field]=data.get("load" if field=="load_type" else field,"")
-            stamp=now_iso()
-            case.update(report_driver=data.get("driver",""),issue_text=data.get("issue",""),
-                        report_text=report_text,report_data=dict(data),media=media,
-                        reported_at=stamp,updated_at=stamp)
-            if case.get("status")!="done" and not case.get("closed_at"):
-                case["status"]="reported"
-                if not case.get("notes"):
-                    case["notes"]="case reported"
-                if not case.get("board_stage") and not case.get("test_lane_overridden") and should_auto_move_to_test_lane(case):
-                    case["board_stage"]=TEST_LANE_STAGE
-            self.persistence.save(conn,case,event="bot_report")
+            if apply_report(case, data, report_text, media, now_iso(), delivery_receipt=delivery_receipt):
+                self.persistence.save(conn, case, event="bot_report")
             return case
 
     def close_case(self,case_id,notes=None,*,replaced_parts=None,parts_replaced=None,closed_by_id=None,closed_by_name=None):

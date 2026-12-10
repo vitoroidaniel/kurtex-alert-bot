@@ -24,6 +24,7 @@ from backend.core.app_time import (
     utc_now,
     week_start_str,
 )
+from backend.core.maintenance_report import apply_report
 from backend.core.test_case_rules import TEST_LANE_STAGE, should_auto_move_to_test_lane
 from backend.storage import db
 from backend.core.attachment_transitions import apply_attachment, _sanitize_attachment_filename, _can_edit_attachment
@@ -279,7 +280,7 @@ def report_case(case_id: str, notes: Optional[str] = "case reported") -> Optiona
         return case
 
 
-def save_maintenance_report(case_id: str, data: dict, report_text: str, media: list) -> Optional[dict]:
+def save_maintenance_report(case_id: str, data: dict, report_text: str, media: list, *, delivery_receipt=None) -> Optional[dict]:
     """Persist report fields atomically without reopening a concurrently closed case."""
     saved_snapshot = None
     storage_dir = _storage_dir()
@@ -288,27 +289,8 @@ def save_maintenance_report(case_id: str, data: dict, report_text: str, media: l
         if not row:
             return None
         case = json.loads(row["data_json"])
-        for field in (
-            "vehicle_type", "unit_number", "load_type", "location", "priority",
-            "pickup", "delivery", "comments", "setpoint", "current_temp", "temp_recorder",
-        ):
-            case[field] = data.get("load" if field == "load_type" else field, "")
-        now = now_iso()
-        case.update({
-            "report_driver": data.get("driver", ""),
-            "issue_text":    data.get("issue", ""),
-            "report_text":   report_text,
-            "report_data":   dict(data),
-            "media":         media,
-            "reported_at":   now,
-            "updated_at":    now,
-        })
-        if case.get("status") != "done" and not case.get("closed_at"):
-            case["status"] = "reported"
-            if not case.get("notes"):
-                case["notes"] = "case reported"
-            if not case.get("board_stage") and not case.get("test_lane_overridden") and should_auto_move_to_test_lane(case):
-                case["board_stage"] = TEST_LANE_STAGE
+        if not apply_report(case, data, report_text, media, now_iso(), delivery_receipt=delivery_receipt):
+            return case
         _upsert_case_row(conn, case)
         saved_snapshot = dict(case)
     if saved_snapshot and saved_snapshot.get("status") == "reported" and not saved_snapshot.get("closed_at"):
@@ -669,8 +651,10 @@ async def async_assign_case(case_id, agent_id, agent_name, agent_username, allow
         assign_case, case_id, agent_id, agent_name, agent_username, allow_reassign
     )
 
-async def async_save_maintenance_report(case_id, data, report_text, media):
-    return await asyncio.to_thread(save_maintenance_report, case_id, data, report_text, media)
+async def async_save_maintenance_report(case_id, data, report_text, media, *, delivery_receipt=None):
+    return await asyncio.to_thread(
+        save_maintenance_report, case_id, data, report_text, media, delivery_receipt=delivery_receipt,
+    )
 
 async def async_close_case(
     case_id,

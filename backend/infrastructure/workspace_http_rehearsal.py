@@ -16,9 +16,10 @@ from backend.infrastructure.case_domain_rehearsal import fixture
 from backend.infrastructure.case_runtime_schema import prepare
 from backend.infrastructure.postgres import Postgres
 from backend.infrastructure.postgres_case_reader import PostgresCaseReader
+from backend.infrastructure.postgres_case_lifecycle import PostgresCaseLifecycle
 from backend.infrastructure.postgres_documents import PostgresDocuments
 from backend.infrastructure.postgres_roster import PostgresRoster
-from backend.infrastructure.postgres_workspace import PostgresWorkspace
+from backend.infrastructure.postgres_workspace import PostgresWorkspace, is_maintenance_report
 from backend.infrastructure.validation_probe import settings
 
 
@@ -101,6 +102,16 @@ def verify(pg, cases_schema, core_schema):
     assert saved["workspace_attachments"] == detail["workspace_attachments"]
     assert reader.get(seeded)["workspace_notes"], "Expense edit lost an existing note"
 
+    lifecycle = PostgresCaseLifecycle(pg, cases_schema, core_schema, is_maintenance_report=is_maintenance_report)
+    report = {"vehicle_type": "truck", "unit_number": "QA-201", "issue": "Synthetic Telegram report"}
+    first = lifecycle.save_maintenance_report(case_id, report, "Synthetic report", [], delivery_receipt="-100:24")
+    retry = lifecycle.save_maintenance_report(case_id, report, "Synthetic report", [], delivery_receipt="-100:24")
+    assert first == retry == reader.get(case_id)
+    with pg.transaction(read_only=True) as conn:
+        count = conn.execute(sql.SQL("SELECT count(*) AS n FROM {} WHERE case_id=%s AND event_type='bot_report'")
+                             .format(events), (case_id,)).fetchone()["n"]
+    assert count == 1, "Replaying a Telegram receipt duplicated its case event"
+
 
 def run():
     url, _, private_only = settings()
@@ -118,7 +129,7 @@ def run():
                 for schema in (cases_schema, core_schema):
                     conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
     return {"case_create_retries": 8, "committed_cases": 1, "case_events": 1,
-            "stale_revision_rejected": True, "expense_cents": 12575,
+            "stale_revision_rejected": True, "expense_cents": 12575, "telegram_replay_events": 1,
             "existing_notes_and_attachments_preserved": True}
 
 

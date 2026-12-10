@@ -12,13 +12,13 @@ from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("BOT_TOKEN", "123456:TESTTOKEN")
 
-from telegram.error import NetworkError
+from telegram.error import Forbidden, NetworkError
 from telegram.ext import ConversationHandler, PicklePersistence
 from telegram.ext import Application, PersistenceInput
 from telegram.request import HTTPXRequest
 
 import bot
-from bot_app.handlers import report_handler
+from bot_app.handlers import alert_handler, report_handler
 from bot_app.network import InteractiveTelegramRequest, background_telegram
 from bot_app.persistence import ThreadedPicklePersistence
 from bot_app.update_processor import PerUserUpdateProcessor
@@ -163,6 +163,42 @@ class TelegramReliabilityTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(saved.await_count, 2)
             self.assertNotIn("report", ctx.user_data)
 
+    async def test_missing_case_retains_delivered_draft(self):
+        ctx = self.report_context()
+        with (patch.object(report_handler, "config", SimpleNamespace(REPORTS_GROUP_ID=-100)),
+              patch.object(report_handler, "safe_send_message", new=AsyncMock(return_value=SimpleNamespace(message_id=20))) as sent,
+              patch.object(report_handler, "async_save_maintenance_report", new=AsyncMock(side_effect=[None, True])) as saved,
+              patch.object(report_handler, "safe_edit_message_text", new=AsyncMock()) as edit):
+            self.assertEqual(await report_handler.cb_confirm(self.report_update(), ctx), report_handler.CONFIRM)
+            self.assertIn("report", ctx.user_data)
+            self.assertIn("report_delivery", ctx.user_data)
+            self.assertIn("draft was preserved", edit.await_args.args[1])
+            self.assertEqual(await report_handler.cb_confirm(self.report_update(), ctx), ConversationHandler.END)
+            sent.assert_awaited_once()
+            self.assertEqual([call.kwargs["delivery_receipt"] for call in saved.await_args_list], ["-100:20", "-100:20"])
+            self.assertNotIn("report", ctx.user_data)
+
+    async def test_blocked_on_duty_admin_falls_back_to_other_admins(self):
+        update = SimpleNamespace(
+            effective_message=SimpleNamespace(text="#alert synthetic", caption=None, photo=[], sender_chat=None),
+            effective_user=SimpleNamespace(id=41, first_name="Synthetic", last_name="Driver", username=None, is_bot=False),
+            effective_chat=SimpleNamespace(title="Synthetic Drivers"),
+        )
+        handler = alert_handler.AlertHandler()
+        on_duty = {"id": 101}
+        fallback = {"id": 102}
+        with (patch.object(alert_handler, "TRIGGER_WORDS", ["#alert"]),
+              patch.object(alert_handler, "get_on_shift_admins", return_value=[on_duty]),
+              patch.object(alert_handler, "get_all_admins", return_value=[on_duty, fallback]),
+              patch.object(alert_handler, "async_create_case", new=AsyncMock()),
+              patch.object(alert_handler, "async_upsert_active_alert", new=AsyncMock()) as persist,
+              patch.object(alert_handler, "safe_send_message", new=AsyncMock(
+                  side_effect=[Forbidden("blocked"), SimpleNamespace(message_id=42)],
+              )) as sent):
+            await handler.handle(update, SimpleNamespace(bot=object()))
+        self.assertEqual([call.args[1] for call in sent.await_args_list], [101, 102])
+        self.assertEqual(persist.await_args.args[1]["recipients"], {102: [42]})
+
     async def test_confirmation_edit_failure_does_not_turn_success_into_failed_send(self):
         ctx = self.report_context()
         with (patch.object(report_handler, "config", SimpleNamespace(REPORTS_GROUP_ID=-100)),
@@ -188,7 +224,8 @@ class TelegramReliabilityTests(unittest.IsolatedAsyncioTestCase):
                 ctx.user_data = app.user_data[1]
                 ctx.application = app
 
-                async def save(*args):
+                async def save(*args, delivery_receipt=None):
+                    self.assertEqual(delivery_receipt, "-100:20")
                     restored = await PicklePersistence(path).get_user_data()
                     self.assertEqual(restored[1]["report_delivery"]["message_id"], 20)
                     raise RuntimeError("DB unavailable")
