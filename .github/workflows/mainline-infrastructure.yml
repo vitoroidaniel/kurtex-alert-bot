@@ -1,7 +1,7 @@
 name: Mainline infrastructure rehearsal
 on:
   push:
-    branches: [mainline-runtime-validation, mainline-case-domain-rehearsal, master]
+    branches: [mainline-runtime-validation, mainline-case-domain-rehearsal, mainline-durable-worker, master]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -41,3 +41,5 @@ jobs:
       - run: python -m backend.infrastructure.validation_probe
 
       - run: python -m backend.infrastructure.case_domain_rehearsal
+
+      - run: python -m backend.infrastructure.job_rehearsal
