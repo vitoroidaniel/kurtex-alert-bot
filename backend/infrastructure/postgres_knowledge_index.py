@@ -6,7 +6,7 @@ import time
 from contextlib import contextmanager
 from psycopg import sql
 from backend.ai.knowledge_index import fingerprint,chunks,cloud_embeddings,MODEL
-from backend.ai.maintenance_ai import tokens
+from backend.ai.maintenance_ai import tokens, COMPONENTS
 from backend.infrastructure.postgres_fleet_sheets import indexed_row
 
 class PostgresKnowledgeIndex:
@@ -44,7 +44,7 @@ class PostgresKnowledgeIndex:
                 db.execute("INSERT INTO documents VALUES (%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET signature=excluded.signature,title=excluded.title,source=excluded.source",(ident,sig,item.get("title",""),item.get("source","manual")))
                 for n,(offset,content) in enumerate(chunks(item["content"])):
                     terms=sorted(tokens(content+" "+str(item.get("title",""))+" "+" ".join(item.get("tags") or [])))
-                    db.execute("INSERT INTO chunks VALUES (%s,%s,%s,%s,%s,%s,%s)",(ident,n,offset,content,json.dumps(terms),None,None))
+                    db.execute("INSERT INTO chunks (doc,ordinal,\"offset\",content,terms,vector,model) VALUES (%s,%s,%s,%s,%s,%s,%s)",(ident,n,offset,content,json.dumps(terms),None,None))
     def enrich(self,limit=16):
         with self.connect() as db:
             rows=db.execute("SELECT doc,ordinal,content FROM chunks WHERE vector IS NULL OR model IS NULL OR model!=%s ORDER BY doc,ordinal LIMIT %s",(MODEL,limit)).fetchall()
