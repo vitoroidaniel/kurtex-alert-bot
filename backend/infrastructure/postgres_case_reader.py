@@ -72,6 +72,44 @@ class PostgresCaseReader:
         return {"cases":[json.loads(r["data_json"]) for r in rows[:limit]],
                 "next_cursor":rows[limit-1]["id"] if len(rows)>limit else None}
 
+    def history_page(self,*,kind,status,include_test,offset,limit):
+        """SQL count and page in one snapshot, without decoding off-page cases.
+
+        This fast path is limited to plain status filters. Canonical JSON flags
+        remain authoritative rather than inferring hidden/test from lane names.
+        """
+        if kind not in ("all","active","missed","workspace_closed","testing") or type(offset)!=int or offset<0 or type(limit)!=int or not 1<=limit<=500:
+            raise ValueError("Invalid history page")
+        # Python truthiness for the historical JSON flag values.
+        def truth(key):
+            return sql.SQL("coalesce(data_json::jsonb->{} NOT IN ('null'::jsonb,'false'::jsonb,'0'::jsonb,'\"\"'::jsonb,'[]'::jsonb,'{{}}'::jsonb),false)").format(sql.Literal(key))
+        test=sql.SQL("({} OR {})").format(truth("is_test"),truth("is_testing"))
+        predicates=[];args=[]
+        if kind=="testing":predicates.append(test)
+        elif not (include_test and kind=="workspace_closed"):predicates.append(sql.SQL("NOT {}").format(test))
+        if kind=="active":predicates.append(sql.SQL("coalesce(nullif(status,''),'open') IN ('open','assigned','reported')"))
+        if kind=="missed":predicates.append(sql.SQL("status='missed'"))
+        if kind=="workspace_closed":
+            predicates.extend([sql.SQL("status='done'"),sql.SQL("NOT {}").format(truth("board_hidden")),
+                sql.SQL("EXISTS(SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(data_json::jsonb->'workspace_history')='array' THEN data_json::jsonb->'workspace_history' ELSE '[]'::jsonb END) h WHERE h->>'action'='close')")])
+        if status:
+            predicates.append(sql.SQL("lower(coalesce(nullif(status,''),'open'))=%s"));args.append(status)
+        where=sql.SQL(" AND ").join(predicates) if predicates else sql.SQL("TRUE")
+        with self.pg.transaction(read_only=True) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            total=conn.execute(sql.SQL("SELECT count(*) AS n FROM {} WHERE {}").format(self.cases,where),args).fetchone()["n"]
+            rows=conn.execute(sql.SQL('SELECT data_json FROM {} WHERE {} ORDER BY coalesce(opened_at,\'\') COLLATE "C" DESC,id LIMIT %s OFFSET %s').format(self.cases,where),[*args,limit,min(offset,2**63-1)]).fetchall() if offset<total else []
+        return {"cases":[normalize(json.loads(r["data_json"])) for r in rows],"total":total}
+
+    def agent_cases(self,agent_id,status,limit):
+        if type(agent_id)!=int or not 0<agent_id<2**63 or type(limit)!=int or not 1<=limit<=500:raise ValueError("Invalid agent query")
+        where=sql.SQL("agent_id=%s");args=[agent_id]
+        if status=="active":where+=sql.SQL(" AND status IN ('assigned','reported')")
+        elif status in ("assigned","reported","done"):where+=sql.SQL(" AND status=%s");args.append(status)
+        with self.pg.transaction(read_only=True) as conn:
+            rows=conn.execute(sql.SQL("SELECT data_json FROM {} WHERE {} ORDER BY opened_at DESC NULLS LAST,id LIMIT %s").format(self.cases,where),[*args,limit]).fetchall()
+        return [normalize(json.loads(r["data_json"])) for r in rows]
+
     def export_cases(self):
         """Canonical records for lossless CSV export, not display projections."""
         with self.pg.transaction(read_only=True) as conn:

@@ -1,6 +1,6 @@
 """Read query parity using shared business rules and explicit native dependencies."""
 from flask import g,jsonify,request
-from api.routes import fleet_analytics, agent_analytics, parts_related
+from api.routes import fleet_analytics, agent_analytics, parts_related, operational_intelligence
 from backend.core.operational_analytics import matches_agent,duplicate_user_names,norm_uname
 from backend.core.case_presentation import fmt_secs
 from backend.core.test_case_rules import is_test_group_name
@@ -31,18 +31,49 @@ def register(app,services,ai):
     def testing(case):
         return bool(case.get("is_test") or case.get("is_testing"))
     def load():
-        return services.cases.report_candidates()
+        if not hasattr(g,'native_case_snapshot'):g.native_case_snapshot=services.cases.report_candidates()
+        return g.native_case_snapshot
     _,_,attention,*_=home.register(app,app.logger,load,case_local_date,testing,serialize,ai,allowed,chicago_timestamp,chicago_now,
                                     cases_version=version,maintenance_report=is_maintenance_report)
     case_queries.register(app,app.logger,DataUnavailable,allowed,valid_date,load,chicago_date_str,testing,chicago_now,attention,
                           case_local_date,today_str,week_start_str,history_test,lambda:{},serialize,lambda c:c["id"],
-                          maintenance_report=is_maintenance_report)
+                          maintenance_report=is_maintenance_report,history_page=services.cases.history_page)
     fleet_queries.register(app,app.logger,DataUnavailable,None,allowed,chicago_now,load,case_local_date,resolve,serialize,fmt_dt,
                            cases_version=version)
     fleet_analytics.register(app,app.logger,DataUnavailable,lambda:"native",load,fmt_dt,case_local_date,history_test,chicago_now,cases_version=version)
     agent_analytics.register(app,app.logger,DataUnavailable,load,services.roster.get_all_user_dicts,allowed,serialize)
 
     parts_related.register(app,load,history_test,is_test_group_name,serialize,part_lookup=services.parts.catalog.get_part)
+
+    operational_intelligence.register(app,app.logger,lambda:[c for c in load() if not history_test(c) and not testing(c)],fmt_dt,serialize,fail_closed=True)
+
+    @app.get("/api/agents/<int:agent_id>/cases")
+    def api_native_agent_cases(agent_id):
+        actor=g.native_actor
+        if actor["role"] not in ("developer","super_admin") and actor["id"]!=agent_id:return jsonify(error="forbidden"),403
+        try:limit=max(1,min(int(request.args.get("limit",100)),500))
+        except (ValueError,TypeError):limit=100
+        status=request.args.get("status","active").strip().lower()
+        try:cases=services.cases.agent_cases(agent_id,status,limit)
+        except ValueError as exc:return jsonify(error=str(exc)),400
+        rows=[serialize(c) for c in cases if actor["role"]=="developer" or not (testing(c) or history_test(c))]
+        return jsonify(agent_id=agent_id,status=status,total=len(rows),cases=rows)
+
+    @app.get("/api/developer/users/<int:user_id>/cases")
+    def api_native_team_cases(user_id):
+        actor=g.native_actor
+        if actor["role"] not in ("developer","super_admin"):return jsonify(error="forbidden"),403
+        from backend.infrastructure.postgres_case_reader import PostgresCaseReader
+        active=[];done=[]
+        for c in load():
+            if str(c.get("agent_id") or "")!=str(user_id) or not is_maintenance_report(c) or c.get("board_hidden"):continue
+            if actor["role"]!="developer" and (testing(c) or history_test(c)):continue
+            if PostgresCaseReader.active_board_case(c):active.append(c)
+            elif c.get("status")=="done" and any(isinstance(h,dict) and h.get("action")=="close" for h in c.get("workspace_history") or []):done.append(c)
+        active.sort(key=lambda c:c.get("reported_at") or c.get("opened_at") or "",reverse=True)
+        done.sort(key=lambda c:c.get("closed_at") or "",reverse=True)
+        return jsonify(ok=True,user=services.roster.get_user(user_id) or {"id":user_id,"name":f"Agent {user_id}"},active_cases=[serialize(c) for c in active],
+            done_cases=[serialize(c) for c in done[:40]],roster=sorted(services.roster.get_all_user_dicts(),key=lambda u:((u.get("name") or "").casefold(),str(u["id"]))))
 
     @app.get("/api/my_profile")
     def api_native_my_profile():
@@ -99,6 +130,7 @@ def register(app,services,ai):
         endpoint=request.endpoint
         required={"api_home_briefing":"cases","api_home_agent_dashboard":"cases","api_home_ai_summary":"cases",
                   "api_unit":"cases","api_issue_search":"cases","api_fleet":"fleet","api_cases":"cases",
+                  "api_native_agent_cases":"cases","api_native_team_cases":"users","api_recurring_problems":"fleet_intel","api_similar_cases":"cases","api_part_cases":"parts_manual",
                   "api_native_my_profile":"my_profile","api_native_case_summary":"cases","api_parts_manual_similar_cases":"parts_manual","api_parts_manual_similar_cases_query":"parts_manual",
                   "api_native_stats":"overview","api_trends":"trends","api_comparison":"comparison","api_fleet_intelligence":"fleet_intel",
                   "api_agent":"agents","api_agents":"agents","api_native_intelligence":"kurtex_intelligence","api_native_intelligence_state":"kurtex_intelligence"}.get(endpoint)

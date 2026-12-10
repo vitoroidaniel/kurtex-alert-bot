@@ -823,6 +823,19 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     require_status(client.post("/api/workspace/order/reset",headers=headers),503)
     result=require_status(client.get("/api/cases?filter=all&limit=2"),200)
     assert len(result["cases"])==2 and result["total"]>=4
+    # Force the original filtering path with a no-op equipment/source option,
+    # and compare full response shapes and order, including out-of-range pages.
+    for kind in ("all","active","missed","workspace_closed","testing"):
+        for offset in (0,1,100000):
+            url=f"/api/cases?filter={kind}&include_test=1&limit=2&offset={offset}"
+            fast=require_status(client.get(url),200)
+            slow=require_status(client.get(url+"&source=any"),200)
+            assert fast==slow,(kind,offset,fast,slow)
+    require_status(client.get("/api/agents/101/cases?limit=1"),200)
+    require_status(client.get("/api/agents/102/cases"),403)
+    require_status(client.get("/api/developer/users/101/cases"),403)
+    for url in ("/api/recurring_problems","/api/similar_cases?q=brake","/api/part_cases?q=brake"):
+        assert isinstance(require_status(client.get(url),200)["items"],list)
     assert require_status(client.get("/api/cases?filter=all&search=QA-100"),200)["total"]>=1
     expenses=require_status(client.get("/api/fleet_expenses?start=2026-12-10&end=2026-12-10"),200)
     assert isinstance(expenses,dict)
@@ -941,6 +954,8 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     summary=require_status(developer.get("/api/case-summary?id=synthetic-case-1"),200)
     assert summary["ai"] is False and isinstance(summary["summary"],str)
     require_status(developer.get("/api/parts-manual/similar-cases?part_number=NOT-A-REAL-PART"),200)
+    team=require_status(developer.get("/api/developer/users/101/cases"),200)
+    assert team["ok"] and isinstance(team["active_cases"],list)
     report=inventory(app)
     assert report["native_http_routes"]>50 and report["missing"]
     print("[NATIVE API ROUTE INVENTORY] "+json.dumps(report,sort_keys=True))

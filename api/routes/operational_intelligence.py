@@ -3,7 +3,7 @@ from collections import defaultdict
 import re
 from flask import jsonify, request, session
 
-def register(app, logger, load_cases, fmt_dt, serialize_case):
+def register(app, logger, load_cases, fmt_dt, serialize_case, *, fail_closed=False):
     def _case_search_text(c):
         return " ".join(str(c.get(k) or "") for k in ("description","notes","issue_text","vehicle_type","unit_number","load_type")).lower()
 
@@ -65,7 +65,7 @@ def register(app, logger, load_cases, fmt_dt, serialize_case):
             rows.sort(key=lambda x:(-x["open_count"],-x["count"],x["unit"]))
             return jsonify({"items":rows[:60]})
         except Exception as e:
-            logger.error("recurring problems error: %s",e); return jsonify({"items":[]})
+            logger.error("recurring problems error: %s",e); return (jsonify(error="Historical data unavailable"),503) if fail_closed else jsonify({"items":[]})
 
     @app.route("/api/similar_cases")
     def api_similar_cases():
@@ -88,7 +88,7 @@ def register(app, logger, load_cases, fmt_dt, serialize_case):
             scored.sort(key=lambda x:x[0],reverse=True)
             return jsonify({"items":[{"score":round(sc,2),"matched":m,"case":serialize_case(c)} for sc,c,m in scored[:6]]})
         except Exception as e:
-            logger.error("similar cases error: %s",e); return jsonify({"items":[]})
+            logger.error("similar cases error: %s",e); return (jsonify(error="Historical data unavailable"),503) if fail_closed else jsonify({"items":[]})
 
     @app.route("/api/part_cases")
     def api_part_cases():
@@ -102,6 +102,6 @@ def register(app, logger, load_cases, fmt_dt, serialize_case):
             rows.sort(key=lambda x:(-x[0],x[1].get("opened_at","") or ""),reverse=False)
             return jsonify({"items":[{"matched":h[:5],"case":serialize_case(c)} for _,c,h in rows[:30]]})
         except Exception as e:
-            logger.error("part cases error: %s",e); return jsonify({"items":[]})
+            logger.error("part cases error: %s",e); return (jsonify(error="Historical data unavailable"),503) if fail_closed else jsonify({"items":[]})
 
     return (_case_search_text, _terms, api_recurring_problems, api_similar_cases, api_part_cases,)
