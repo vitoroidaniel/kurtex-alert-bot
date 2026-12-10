@@ -534,8 +534,12 @@ async def cb_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             # or a restart can then finish saving without posting the report twice.
             application = getattr(ctx, "application", None)
             if application is not None and application.persistence:
-                application.mark_data_for_update_persistence(user_ids=[update.effective_user.id])
-                await application.update_persistence()
+                persistence = application.persistence
+                if hasattr(persistence, "checkpoint_delivery"):
+                    await persistence.checkpoint_delivery(update.effective_user.id, ctx.user_data)
+                else:
+                    application.mark_data_for_update_persistence(user_ids=[update.effective_user.id])
+                    await application.update_persistence()
 
             if case_id:
                 message_id = ctx.user_data["report_delivery"].get("message_id")

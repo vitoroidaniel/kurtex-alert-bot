@@ -42,6 +42,7 @@ jobs:
 
       - run: python -m unittest discover -s tests -p 'test_bot_instance_lock.py' -v
       - run: python -m unittest discover -s tests -p 'test_telegram_reliability.py' -v
+      - run: python -m unittest discover -s tests -p 'test_telegram_session_snapshot.py' -v
       - run: python -m unittest discover -s tests -p 'test_maintenance_report.py' -v
 
       - run: python -m unittest discover -s tests -p 'test_extracted_operations_routes.py' -v
