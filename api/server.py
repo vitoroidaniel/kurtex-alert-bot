@@ -57,6 +57,23 @@ def _api_session_secret() -> str:
 app = Flask(__name__, template_folder=str(Path(__file__).resolve().parents[1] / "templates"),
             static_folder=str(Path(__file__).resolve().parents[1] / "static"))
 app.secret_key = _api_session_secret()
+from backend.storage import web_security
+web_security.initialize(DATA_DIR)
+
+@app.before_request
+def validate_registered_web_session():
+    user = session.get("user")
+    if not user:
+        return None
+    try:
+        active = web_security.valid(DATA_DIR,user["id"],session.get("web_session_id"))
+    except Exception:
+        return jsonify(error="Session verification unavailable."),503
+    if not active:
+        session.clear()
+        if request.path.startswith("/api/"):
+            return jsonify(error="Session expired or revoked. Sign in again."),401
+
 sock = Sock(app)
 app.config["MAX_CONTENT_LENGTH"] = 82 * 1024 * 1024
 web_login_complete = register_web_sso(app, DATA_DIR, lambda: _current_allowed_pages())
@@ -2597,6 +2614,7 @@ def _finish_web_login(user_id, stored, data, remember):
         "photo_url": data.get("photo_url", ""), "role": stored.get("role", "agent"),
     }
     session["workspace_csrf"] = secrets.token_urlsafe(32)
+    session["web_session_id"] = web_security.issue(DATA_DIR,user_id,"backend")
     response = web_login_complete(user_id)
     if response is None:
         response = redirect("/")
@@ -2636,6 +2654,8 @@ def _web_login_csrf_valid():
 
 @app.route("/auth/telegram", methods=["GET", "POST"])
 def telegram_auth():
+    if not web_security.attempt(DATA_DIR,"login-telegram:"+str(request.remote_addr),limit=40):
+        return "Too many sign-in attempts. Retry in five minutes.",429
     if request.method == "POST":
         if not _web_login_csrf_valid():
             return redirect("/login?account=new&error=invalid")
@@ -2663,6 +2683,8 @@ def telegram_auth():
 
 @app.post("/auth/account-code")
 def account_code_login():
+    if not web_security.attempt(DATA_DIR,"login-code:"+str(request.remote_addr),limit=20):
+        return "Too many sign-in attempts. Retry in five minutes.",429
     if not _web_login_csrf_valid():
         return redirect("/login?error=invalid&switch=1")
     from backend.web_account_codes import consume_code
@@ -2679,6 +2701,8 @@ def account_code_login():
 
 @app.post("/auth/remembered")
 def remembered_account_login():
+    if not web_security.attempt(DATA_DIR,"login-remember:"+str(request.remote_addr),limit=40):
+        return "Too many sign-in attempts. Retry in five minutes.",429
     if not _web_login_csrf_valid():
         return redirect("/login?error=invalid&switch=1")
     selected = request.form.get("account", "")
@@ -2720,6 +2744,10 @@ def forget_account():
 
 @app.route("/logout")
 def logout():
+    user=session.get("user") or {}
+    token=session.get("web_session_id")
+    if user.get("id") and token:
+        web_security.revoke(DATA_DIR,user["id"],web_security.digest(token))
     session.clear()
     return redirect("/login")
 
