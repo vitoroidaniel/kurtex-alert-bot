@@ -48,7 +48,8 @@ def register(app,services,ai):
     def api_native_my_profile():
         actor=g.native_actor
         user={**actor,"first_name":actor.get("name","")}
-        cases=[c for c in load() if matches_agent(c,user,duplicate_names=duplicate_user_names(services.roster.get_all_user_dicts())) and (actor["role"]=="developer" or not history_test(c))]
+        names=duplicate_user_names(services.roster.get_all_user_dicts())
+        cases=[c for c in load() if matches_agent(c,user,duplicate_names=names) and (actor["role"]=="developer" or not history_test(c))]
         total=len(cases);done=sum(c.get("status")=="done" for c in cases)
         recent=sorted(cases,key=lambda c:c.get("opened_at") or "",reverse=True)[:10]
         today=[c for c in cases if case_local_date(c)==today_str()]
