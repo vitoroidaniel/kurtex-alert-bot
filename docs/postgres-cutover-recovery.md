@@ -26,3 +26,11 @@ Railway reports PostgreSQL PITR enabled and daily/weekly/monthly volume schedule
 ## Release gate
 
 The integration PR remains draft until all native write paths, application wiring, non-database files, job producers, final restoration, secret isolation and CI are verified. Do not merge the deployment-only branches into the default bot startup configuration.
+
+## PostgreSQL PITR restoration rehearsal — 2026-12-10
+
+A recovery copy was restored into a new private Railway service named `kurtex-postgres-recovery-verification` (service `d4042963-eccf-4307-9037-515ae3f48080`) with requested target 2026-12-10T17:35:00Z. Its deployment was `bd970161-0272-421e-9dca-4f5430b10fe8`. PostgreSQL logs confirmed archive recovery complete and database ready for connections at 17:49:27 UTC. Railway database statistics then successfully returned the expected `kurtex_runtime_jobs_v1.jobs` and `schema_version` tables. These are approximate table statistics, not a row-level checksum or a proof of post-cutover business write recovery. The primary was not overwritten or redirected. The source PostgreSQL currently holds runtime queue state, not live cases.
+
+The source database audit found no blocked queries or deadlocks and identified absent SQL statement monitoring. Installed supported `pg_stat_statements` 1.12; subsequent database statistics reported query monitoring enabled. Redis audit found no configured memory cap; retain bounded TTL-based ephemeral data and do not change unsupported managed database settings manually.
+
+The native Parts Manual route composition now requires the complete catalog/photo/gallery/job/sheet dependency set. Its independent worker entry point is wired behind explicit native storage and import-ID configuration; do not enable it until a verified native application schema and complete runtime authorization are in place. Legacy synchronous import endpoints are rejected in native mode to avoid bypassing fenced job transactions.
