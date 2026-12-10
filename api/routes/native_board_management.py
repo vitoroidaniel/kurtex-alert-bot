@@ -2,10 +2,25 @@
 import re
 from flask import jsonify,request
 from backend.infrastructure.postgres_board_management import BoardManagement
+from api.routes import workspace_history
+from backend.core.workspace_history import get_global_workspace_history
+from backend.infrastructure.postgres_workspace import is_maintenance_report
+from contextlib import contextmanager
+from psycopg import sql
 
 
 def register(app,services,actor_lookup,read_actor,active_agent):
     manager=BoardManagement(services.workspace)
+
+    @contextmanager
+    def history_connection():
+        with services.workspace.pg.transaction(read_only=True) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            conn.execute(sql.SQL("SET LOCAL search_path TO {}, {}, pg_catalog").format(sql.Identifier(services.workspace.schema),sql.Identifier(services.workspace.core_schema)))
+            yield conn
+    workspace_history.register(app,read_actor,services.cases.report_candidates,is_maintenance_report,
+        lambda **kwargs:get_global_workspace_history(history_connection,**kwargs),services.roster.get_all_user_dicts,
+        lambda role:"super_admin" if role in ("admin","manager") else role,lambda actor:actor["role"] in ("developer","super_admin"))
     def result(fn,conflict=400):
         try:return jsonify(ok=True,**fn())
         except PermissionError as exc:return jsonify(error=str(exc)),403
@@ -33,7 +48,7 @@ def register(app,services,actor_lookup,read_actor,active_agent):
                 if not isinstance(stage,str) or stage not in services.board_configuration.allowed_stages():return jsonify(error="Invalid workflow stage."),400
             if data.get("priority"):
                 priority=data["priority"]
-                if priority not in ("low","normal","medium","high","urgent"):return jsonify(error="Invalid priority."),400
+                if priority not in ("low","normal","medium","high"):return jsonify(error="Invalid priority."),400
             if target is None and stage is None and priority is None:return jsonify(error="Choose an update."),400
         return result(lambda:services.workspace.bulk(actor,ids,action,target=target,stage=stage,priority=priority))
 

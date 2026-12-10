@@ -791,6 +791,8 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     require_status(client.get("/api/home/agent-dashboard"),200)
     require_status(client.get("/api/fleet"),200)
     require_status(client.get("/api/workspace/board"),200)
+    require_status(client.get("/api/workspace/proofs"),200)
+    require_status(client.get("/api/workspace/history"),403)
     require_status(client.get("/api/ai/chats"),200)
     require_status(client.post("/api/ai/chats",json={"title":"Composed QA"},headers=headers),201)
     # Native mobile PKCE uses real persisted codes and bearer tokens.
@@ -862,6 +864,9 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     foreign=services.security.issue(101,"other-browser")
     security("revoke",404,session_id=sha256(foreign.encode()).hexdigest())
     assert services.security.active_session(101,foreign)
+    history=require_status(developer.get("/api/workspace/history?days=all&limit=2"),200)
+    assert history["total"]>=1 and len(history["events"])<=2
+    require_status(developer.get("/api/workspace/agents/101/recent-actions"),200)
     report=inventory(app)
     assert report["native_http_routes"]>50 and report["missing"]
     print("[NATIVE API ROUTE INVENTORY] "+json.dumps(report,sort_keys=True))
