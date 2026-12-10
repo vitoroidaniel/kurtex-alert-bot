@@ -10,6 +10,7 @@ from backend.core.app_time import utc_now, parse_timestamp, chicago_date_str
 from backend.core.maintenance_report import apply_report
 from backend.core.test_case_rules import TEST_LANE_STAGE, should_auto_move_to_test_lane
 from backend.infrastructure.postgres_case_persistence import CasePersistence
+from backend.infrastructure.postgres_board_configuration import lock_board, allowed_stages_in_transaction
 
 
 def now_iso():
@@ -23,6 +24,7 @@ class PostgresCaseLifecycle:
         if core_schema!="kurtex_core_"+schema.removeprefix("kurtex_domain_"):
             raise ValueError("Case and core schemas must belong to the same import")
         self.pg=pg
+        self.core_schema=core_schema
         self.persistence=CasePersistence(schema,core_schema)
         self.cases=self.persistence.cases
         self.alerts=sql.Identifier(core_schema,"active_alerts")
@@ -49,9 +51,10 @@ class PostgresCaseLifecycle:
               "group_name":group_name,"description":description,"opened_at":now_iso(),
               "assigned_at":None,"closed_at":None,"agent_id":None,"agent_name":None,
               "agent_username":None,"board_stage":"","status":"open","notes":None,"report_msg_id":None}
-        if should_auto_move_to_test_lane(case):
-            case["board_stage"]=TEST_LANE_STAGE
         with self.pg.transaction() as conn:
+            lock_board(conn,self.core_schema,shared=True)
+            if TEST_LANE_STAGE in allowed_stages_in_transaction(conn,self.core_schema) and should_auto_move_to_test_lane(case):
+                case["board_stage"]=TEST_LANE_STAGE
             # Serialize retries by case ID, including the case's initial insertion.
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",("case:"+case_id,))
             existing=self._get(conn,case_id,True)

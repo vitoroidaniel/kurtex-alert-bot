@@ -144,14 +144,44 @@ def register(app,services):
         except PermissionError as exc:
             return jsonify(error=str(exc)), 403
 
-    @app.get("/api/workspace/lanes")
+    def mutate_lane(method, lane_id=None):
+        actor, error = actor_lookup()
+        if error:
+            return error
+        data = request.get_json(silent=True)
+        if data is None:
+            data = {}
+        if not isinstance(data,dict):
+            return jsonify(error="Invalid lane payload."),400
+        if lane_id is not None:
+            data = {**data,"lane_id":lane_id}
+        try:
+            return jsonify(ok=True, **configuration.change_lane(method,data,actor=actor)), 201 if method=="POST" else 200
+        except PermissionError as exc:
+            return jsonify(error=str(exc)),403
+        except LookupError as exc:
+            return jsonify(error=str(exc)),404
+        except ValueError as exc:
+            return jsonify(error=str(exc)),400
+
+    @app.route("/api/workspace/lanes", methods=["GET","POST","PATCH","DELETE"])
     def api_native_workspace_lanes():
+        if request.method!="GET":
+            return mutate_lane(request.method)
         actor, error = read_actor()
         if error:
             return error
         data = configuration.snapshot()
         return jsonify(ok=True, lanes=data["custom_lanes"], deleted_builtin_lanes=data["deleted_builtin_lanes"],
                        lane_labels=data["lane_labels"], lane_colors=data["lane_colors"])
+
+    @app.post("/api/workspace/lanes/restore")
+    def api_native_workspace_lanes_restore():
+        return mutate_lane("RESTORE")
+
+    @app.route("/api/workspace/lanes/<path:lane_id>", methods=["PATCH","DELETE"])
+    def api_native_workspace_lane_manage(lane_id):
+        return mutate_lane(request.method,lane_id)
 
     @app.route("/api/workspace/categories", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     def api_native_workspace_categories():
@@ -246,7 +276,7 @@ def register(app,services):
         return jsonify(ok=True, case_reads=services.accounts.save_case_reads(actor["id"], updates))
 
     def allowed_stage(value):
-        return str(value or "").strip() in {"",*BUILTIN_STAGES,*(x["id"] for x in services.documents.custom_lanes())}
+        return str(value or "").strip() in configuration.allowed_stages()
 
     def active_agent(uid):
         if not str(uid).isascii() or not str(uid).isdecimal():

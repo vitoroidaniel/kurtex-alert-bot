@@ -15,6 +15,7 @@ from backend.core.test_case_rules import should_auto_move_to_test_lane
 from backend.core.board_transitions import _board_undo_snapshot,apply_board_move,update_undo,apply_undo
 from backend.core.workspace_case_transitions import write_workspace
 from backend.infrastructure.postgres_case_persistence import CasePersistence
+from backend.infrastructure.postgres_board_configuration import lock_board, allowed_stages_in_transaction
 from backend.infrastructure.postgres_case_children import sync_children
 from backend.infrastructure.postgres_case_expenses import FINANCIAL_FIELDS,encoded
 
@@ -120,10 +121,15 @@ class PostgresWorkspace:
                 "close","reopen","set_test","rank","note","note_edit","note_delete","note_pin","reassign","move","stage","edit"):
             raise ValueError("Unsupported case operation")
         with self.pg.transaction() as conn:
+            lock_board(conn,self.core_schema,shared=True)
+            stages=allowed_stages_in_transaction(conn,self.core_schema)
+            for key in ("stage","board_stage"):
+                if key in payload and str(payload[key] or "") not in stages:
+                    raise ValueError("Workflow lane no longer exists. Refresh and retry.")
             tx=PostgresWorkspaceTransaction(conn,self.schema,self.core_schema)
             case,review=write_workspace(tx,actor,payload,case_id,now_iso=now_iso,is_maintenance_report=is_maintenance_report,
                 workspace_can_edit=workspace_can_edit,workspace_revision=workspace_revision,close_record=close_record,
-                should_auto_move_to_test_lane=should_auto_move_to_test_lane,board_snapshot=_board_undo_snapshot,
+                should_auto_move_to_test_lane=lambda case: "test" in stages and should_auto_move_to_test_lane(case),board_snapshot=_board_undo_snapshot,
                 board_move=apply_board_move,board_undo=update_undo)
             if review and self.enqueue_review is not None:
                 self.enqueue_review(conn,case)
@@ -133,10 +139,13 @@ class PostgresWorkspace:
         if not actor.get("id") or actor.get("role") not in ("agent","manager","admin","super_admin","developer"):
             raise PermissionError("You cannot undo this move.")
         with self.pg.transaction() as conn:
+            lock_board(conn,self.core_schema,shared=True)
             tx=PostgresWorkspaceTransaction(conn,self.schema,self.core_schema)
             case=tx.get_case(case_id)
             if not case:
                 raise LookupError("Case not found.")
             apply_undo(case,actor,token,now_iso(),is_maintenance_report)
+            if str(case.get('board_stage') or '') not in allowed_stages_in_transaction(conn,self.core_schema):
+                raise ValueError('Workflow lane no longer exists. Refresh and retry.')
             tx.save(case,create=False,event_type="undo_move",actor_id=str(actor["id"]),actor_name=str(actor["name"]))
             return case

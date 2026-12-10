@@ -142,6 +142,34 @@ def verify(pg, cases_schema, core_schema):
     assert require_status(manager.get(quick_url), 200)["quick_replies"] is None
     assert require_status(client.put(quick_url, json={"reset":True}, headers=headers), 200)["quick_replies"] is None
 
+    lane_url = "/api/workspace/lanes"
+    require_status(client.post(lane_url,json={"name":"QA Lane"},headers=headers),403)
+    require_status(manager.post(lane_url,json={"name":"QA Lane"}),403)
+    created_lane = require_status(manager.post(lane_url,json={"name":"QA Lane","color":"#123456"},headers=manager_headers),201)["lane"]
+    lane_id = created_lane["id"]
+    renamed = require_status(manager.patch(lane_url+"/"+lane_id,json={"name":"QA Renamed","color":"#654321"},headers=manager_headers),200)
+    assert renamed["name"]=="QA Renamed" and renamed["color"]=="#654321"
+    seeded = "synthetic-case-1"
+    original = reader.get(seeded)
+    detail = require_status(client.get("/api/case",query_string={"id":seeded}),200)
+    require_status(client.patch(endpoint+"/"+seeded,json={"action":"stage","stage":lane_id,"revision":detail["revision"]},headers=headers),200)
+    assert reader.get(seeded)["board_stage"]==lane_id
+    current_order = require_status(client.get(order_url),200)["order"]
+    group = "agent_workflow:stage:"+lane_id
+    require_status(client.put(order_url,json={"group":group,"ids":[seeded],"version":current_order["version"]},headers=headers),200)
+    deleted = require_status(manager.delete(lane_url+"/"+lane_id,headers=manager_headers),200)
+    assert deleted["moved_cases"]==1
+    after = reader.get(seeded)
+    assert after["board_stage"]=="" and after["amount"]==original["amount"]
+    assert after["workspace_notes"]==original["workspace_notes"] and after["workspace_attachments"]==original["workspace_attachments"]
+    assert group not in require_status(client.get(order_url),200)["order"]["groups"]
+    detail = require_status(client.get("/api/case",query_string={"id":seeded}),200)
+    require_status(client.patch(endpoint+"/"+seeded,json={"action":"stage","stage":lane_id,"revision":detail["revision"]},headers=headers),400)
+    hidden = require_status(manager.delete(lane_url+"/monitoring",headers=manager_headers),200)
+    assert "monitoring" in hidden["deleted_builtin_lanes"]
+    restored = require_status(manager.post(lane_url+"/restore",json={"lane_id":"monitoring"},headers=manager_headers),200)
+    assert "monitoring" not in restored["deleted_builtin_lanes"]
+
     pref_url = "/api/workspace/preferences"
     require_status(forbidden.get(pref_url), 403)
     require_status(client.put(pref_url, json={"board_view":"table"}), 403)
