@@ -105,3 +105,45 @@ class PostgresAccountState:
                 conn.execute(sql.SQL("UPDATE {} SET seen=1,data_json=%s WHERE id=%s AND user_key=%s")
                              .format(self.notifications), (encoded(item), row["id"], uid))
             return {"ok": True}
+
+    def get_overview(self,user_id):
+        value=self.get_preferences(user_id).get("overview")
+        return value if isinstance(value,self.SECTION_TYPES["overview"]) else {}
+
+    def save_overview(self,user_id,value):
+        return self.save_section(user_id,"overview",value)
+
+    def get_interface(self,user_id):
+        value=self.get_preferences(user_id).get("interface")
+        return value if isinstance(value,self.SECTION_TYPES["interface"]) else {}
+
+    def save_interface(self,user_id,value):
+        return self.save_section(user_id,"interface",value)
+
+    def get_home_grid(self,user_id):
+        value=self.get_preferences(user_id).get("home_grid")
+        return value if isinstance(value,self.SECTION_TYPES["home_grid"]) else {}
+
+    def save_home_grid(self,user_id,value):
+        return self.save_section(user_id,"home_grid",value)
+
+    def get_home_notes(self,user_id):
+        value=self.get_preferences(user_id).get("home_notes")
+        return value if isinstance(value,self.SECTION_TYPES["home_notes"]) else []
+
+    def save_home_notes(self,user_id,value):
+        return self.save_section(user_id,"home_notes",value)
+
+    def get_quick_replies(self,user_id):
+        value=self.get_preferences(user_id).get("quick_replies")
+        return value if isinstance(value,self.SECTION_TYPES["quick_replies"]) else None
+
+    def save_quick_replies(self,user_id,value):
+        return self.save_section(user_id,"quick_replies",value)
+
+    def get_case_reads(self,user_id):
+        value=self.get_preferences(user_id).get("case_reads")
+        return value if isinstance(value,self.SECTION_TYPES["case_reads"]) else {}
+
+    def save_case_reads(self,user_id,value):
+        return self.save_section(user_id,"case_reads",value)
