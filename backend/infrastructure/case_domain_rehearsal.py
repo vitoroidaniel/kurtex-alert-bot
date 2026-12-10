@@ -28,7 +28,7 @@ def fixture(root):
          "board_rank":1.25,"workspace_notes":[{"id":"note-1","text":"Synthetic note\nLine 2","author_id":101,"pinned":True,"created_at":now}],
          "workspace_attachments":[{"id":"file-1","name":"Synthetic invoice.pdf","size":42,"extension":"pdf","category":"proof","proof_type":"invoice","version_num":2,"versions":[{"id":"old-1","version":1},{"id":"new-2","version":2}],"created_at":now}]},
         {"id":"synthetic-case-2","status":"closed","source":"workspace","opened_at":now,"closed_at":now,
-         "amount":"500","expenses":[{"type":"Parts","amount":"300.25"},{"type":"Labor","amount":"199.75"}]},
+         "amount":"500","expenses":[{"type":"Parts","amount":"300.25"},{"type":"Shop repair","amount":"199.75"}]},
         {"id":"synthetic-case-3","status":"reported","source":"workspace","opened_at":now,"repair_amount":"125.75"},
         {"id":"synthetic-case-4","status":"reported","source":"workspace","opened_at":now,"amount":""},
     ]
@@ -80,6 +80,10 @@ if __name__=="__main__":
     try:
         result=run()
     except Exception as exc:
+        import os
+        if os.environ.get('KURTEX_VALIDATION_MODE')=='ci' and os.environ.get('GITHUB_ACTIONS')=='true':
+            import traceback
+            traceback.print_exc()
         print("[CASE DOMAIN REHEARSAL] FAILED",type(exc).__name__,flush=True)
         raise SystemExit(1) from None
     print("[CASE DOMAIN REHEARSAL] "+json.dumps(result,sort_keys=True),flush=True)
