@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import traceback
 import uuid
 from psycopg import sql
 
@@ -50,7 +51,9 @@ def run():
             schema=lambda domain:"kurtex_"+domain+"_"+suffix
             with isolated_database(os.environ["KURTEX_ARCHIVE_ADMIN_URL"],retain_verified=True) as conn:
                 database=conn.execute("SELECT current_database()").fetchone()[0]
+                print('[NATIVE CANDIDATE] archive reconciliation started',flush=True)
                 archive=transfer(root,before,conn)
+                print('[NATIVE CANDIDATE] archive reconciliation passed',flush=True)
                 pg=SingleConnection(conn)
                 domains={}
                 for name,operation in (
@@ -61,10 +64,12 @@ def run():
                     ("auxiliary",lambda:auxiliary.migrate(pg,root,manifest,schema("aux"))),
                     ("ai",lambda:ai.migrate(pg,root,manifest,root/"ai-media",schema("ai"))),
                 ):
+                    print('[NATIVE CANDIDATE] domain '+name+' started',flush=True)
                     result=operation()
                     if not result.get("exact_rows_verified"):
                         raise ValueError("Domain reconciliation failed: "+name)
                     domains[name]={k:(v.get("count") if isinstance(v,dict) else v) for k,v in result["tables"].items()}
+                print("[NATIVE CANDIDATE] native reader verification started",flush=True)
                 reads=verify(pg,root,suffix)
                 if inventory(root,manifest)!=before:
                     raise ValueError("Source recovery inventory changed")
@@ -97,7 +102,8 @@ def main():
             print("[NATIVE CANDIDATE] "+json.dumps(report,sort_keys=True),flush=True)
             state["status"]="verified"
         except Exception as exc:
-            print("[NATIVE CANDIDATE] FAILED "+type(exc).__name__,flush=True)
+            frames=[{"file":Path(frame.filename).name,"line":frame.lineno,"function":frame.name} for frame in traceback.extract_tb(exc.__traceback__)]
+            print("[NATIVE CANDIDATE] FAILED "+json.dumps({"type":type(exc).__name__,"sqlstate":getattr(exc,"sqlstate",None),"frames":frames},sort_keys=True),flush=True)
             state["status"]="failed"
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
