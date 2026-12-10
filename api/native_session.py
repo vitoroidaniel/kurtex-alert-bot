@@ -5,6 +5,8 @@ An explicit endpoint/method allowlist permits only tested writes in the
 isolated HTTP harness; it is not a production activation mechanism.
 """
 import hmac
+import hashlib
+import re
 from flask import g, jsonify, request, session
 
 SAFE_METHODS = frozenset(("GET", "HEAD", "OPTIONS"))
@@ -15,6 +17,7 @@ AUTH_REHEARSAL = frozenset((
     ("GET", "native_login"), ("GET", "web_start"), ("POST", "exchange"),
     ("POST", "telegram_auth"), ("POST", "account_code_login"), ("POST", "remembered_account_login"),
     ("POST", "forget_accounts"), ("POST", "forget_account"), ("GET", "logout"),
+    ("GET", "mobile_login_start"), ("POST", "mobile_token_exchange"),
 ))
 
 
@@ -22,6 +25,15 @@ def register_session_guard(app, services, *, test_writes=(), test_auth=False):
     allowed = frozenset(test_writes)
     if (allowed or test_auth) and not app.testing:
         raise RuntimeError("Native write rehearsal requires a testing application")
+
+    if test_auth:
+        from flask.sessions import SecureCookieSessionInterface
+        class BearerSessionInterface(SecureCookieSessionInterface):
+            def save_session(self,app,state,response):
+                # A mobile access token must never turn into a browser session.
+                if getattr(g,"native_bearer_request",False):return
+                super().save_session(app,state,response)
+        app.session_interface=BearerSessionInterface()
 
     @app.before_request
     def validate_native_session():
@@ -33,20 +45,34 @@ def register_session_guard(app, services, *, test_writes=(), test_auth=False):
             # exposed by the read-only preview.
             return None
         writing = request.method not in SAFE_METHODS
-        if writing and (request.method, endpoint) not in allowed:
+        if writing and (request.method, endpoint) not in allowed and not (test_auth and endpoint=="mobile_logout"):
             return jsonify(error="Native rehearsal is read-only"), 503
         if not app.secret_key:
             return jsonify(error="Native rehearsal is not configured to accept sessions"), 503
+        authorization=request.headers.get("Authorization","")
+        mobile=bool(authorization and request.path.startswith("/api/") and test_auth)
+        if mobile:
+            g.native_bearer_request=True
+            if not re.fullmatch(r"Bearer [A-Za-z0-9_-]{40,128}",authorization):
+                return jsonify(error="Invalid mobile token"),401
+            digest=hashlib.sha256(authorization[7:].encode()).hexdigest()
+            uid=services.tokens.mobile_uid(digest)
+            if uid is None:return jsonify(error="Session expired"),401
+            # Do not inherit browser credentials, CSRF or elevation from cookies.
+            session.clear()
+            session["user"]={"id":uid}
+            g.mobile_authenticated=True
+            g.mobile_token_hash=digest
         user = session.get("user")
         token = session.get("web_session_id")
         raw_id = user.get("id") if isinstance(user, dict) else None
         ident = str(raw_id) if type(raw_id) in (str, int) else ""
-        if not ident.isascii() or not ident.isdecimal() or len(ident)>19 or not isinstance(token,str) or not token or len(token)>128:
+        if not ident.isascii() or not ident.isdecimal() or len(ident)>19 or (not mobile and (not isinstance(token,str) or not token or len(token)>128)):
             return jsonify(error="Sign in required"), 401
         uid = int(ident)
         if not 0 < uid < 2**63:
             return jsonify(error="Sign in required"), 401
-        if not services.security.active_session(uid, token):
+        if not mobile and not services.security.active_session(uid, token):
             return jsonify(error="Session expired"), 401
         stored = services.roster.get_user(uid)
         if not stored:
@@ -69,7 +95,7 @@ def register_session_guard(app, services, *, test_writes=(), test_auth=False):
         )
         if required and required not in g.native_pages and role != "developer":
             return jsonify(error="Page access denied"), 403
-        if writing:
+        if writing and not mobile:
             csrf = session.get("workspace_csrf")
             supplied = request.headers.get("X-Workspace-CSRF", "")
             if not isinstance(csrf, str) or not csrf or not supplied or not hmac.compare_digest(csrf.encode(), supplied.encode()):

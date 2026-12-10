@@ -16,6 +16,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 from api.routes import auth
 from backend.web_login_flow import select_login_view
 from backend.web_sso import register_web_sso
+from backend.mobile_auth import register_mobile_auth
 
 COOKIE_TTL = 30 * 86400
 ROLES = {"agent", "super_admin", "developer", "manager", "admin"}
@@ -55,6 +56,7 @@ def register_native_login(app, services, *, bot_token, render_login):
 
     complete = register_web_sso(app, None, pages, tokens=services.tokens,
                                 user_lookup=lookup, issue_session=services.security.issue)
+    complete_mobile=register_mobile_auth(app,None,pages,tokens=services.tokens,user_lookup=lookup,authenticate=False)
     def signer(salt):
         return URLSafeTimedSerializer(app.secret_key, salt=salt)
 
@@ -106,6 +108,7 @@ def register_native_login(app, services, *, bot_token, render_login):
 
     def finish(uid, stored, data, remember):
         pending = session.get("web_sso_pending")
+        mobile_pending=session.get("mobile_oauth")
         previous = session.get("user")
         bearer = session.get("web_session_id")
         if isinstance(previous,dict) and previous.get("id") and isinstance(bearer,str) and bearer:
@@ -119,7 +122,11 @@ def register_native_login(app, services, *, bot_token, render_login):
                            "photo_url":data.get("photo_url",""), "role":stored["role"]}
         session["workspace_csrf"] = secrets.token_urlsafe(32)
         session["web_session_id"] = services.security.issue(uid,"backend")
-        response = complete(uid)
+        if isinstance(mobile_pending,dict) and 0<=time.time()-float(mobile_pending.get('ts',0))<=600:
+            response=complete_mobile(uid,mobile_pending)
+            response.headers['Referrer-Policy']='no-referrer'
+        else:
+            response = complete(uid)
         if response is None:
             response = redirect("/")
         old = ids()

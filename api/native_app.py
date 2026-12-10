@@ -10,7 +10,7 @@ from api.native_session import register_session_guard
 from api.routes import native_attachments, native_team, parts_import, native_support
 from api import native_chat
 from api.native_login import register_native_login
-from api.routes import native_queries
+from api.routes import native_queries,native_security
 from api.routes import native_realtime
 from backend.core.app_time import chicago_now
 from backend.infrastructure.native_services import NativeServices, ReadOnlyTransactions
@@ -109,6 +109,7 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
     native_queries.register(app,services,unavailable)
     native_realtime.register(app,services,presence)
     native_team.register(app,services)
+    native_security.register(app,services)
     native_support.register(app,services)
 
     def attachment_actor(*,write=False):

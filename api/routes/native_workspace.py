@@ -62,7 +62,7 @@ def register(app,services):
         if "cases" not in g.native_pages:
             return None,(jsonify(error="You do not have access to cases."),403)
         token=session.get("workspace_csrf","")
-        if not isinstance(token,str) or not token or not hmac.compare_digest(token,request.headers.get("X-Workspace-CSRF","")):
+        if not getattr(g,"mobile_authenticated",False) and (not isinstance(token,str) or not token or not hmac.compare_digest(token,request.headers.get("X-Workspace-CSRF",""))):
             return None,(jsonify(error="Reload the page before updating reports."),403)
         return actor,None
 

@@ -88,6 +88,7 @@ def register(app,services,presence=None):
         actor=g.native_actor
         uid=actor["id"]
         token=session.get("web_session_id")
+        mobile_digest=getattr(g,"mobile_token_hash",None)
         try:
             duration=float(request.args.get("max_seconds",75))
             if not math.isfinite(duration):raise ValueError()
@@ -95,7 +96,9 @@ def register(app,services,presence=None):
         except (ValueError,TypeError):duration=75
         if not slots.acquire(blocking=False):return jsonify(error="Realtime capacity reached. Retry with polling."),503
         def authorized():
-            if not services.security.active_session(uid,token):return None
+            if mobile_digest:
+                if services.tokens.mobile_uid(mobile_digest)!=uid:return None
+            elif not services.security.active_session(uid,token):return None
             user=services.roster.get_user(uid)
             if not user:return None
             role=user["role"]

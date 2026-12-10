@@ -11,7 +11,7 @@ def canonical(path):
 def inventory(app):
     declared=set()
     skipped=[]
-    sources=[ROOT/"api/server.py",ROOT/"backend/web_sso.py"]
+    sources=[ROOT/"api/server.py",ROOT/"backend/web_sso.py",ROOT/"backend/mobile_auth.py"]
     sources.extend(p for p in sorted((ROOT/"api/routes").glob("*.py")) if not p.name.startswith("native_"))
     for path in sources:
         tree=ast.parse(path.read_text(encoding="utf-8-sig"))
@@ -23,7 +23,7 @@ def inventory(app):
                     skipped.append(str(path.relative_to(ROOT))+":"+str(node.lineno));continue
                 url=deco.args[0].value
                 # Relative blueprint paths need separately resolved registration prefixes.
-                if not url.startswith(("/api/","/auth/")) and url not in ("/login","/logout","/","/telegram/report"):continue
+                if not url.startswith(("/api/","/auth/")) and url not in ("/login","/logout","/","/telegram/report","/mobile/login"):continue
                 try:
                     methods=next((ast.literal_eval(k.value) for k in deco.keywords if k.arg=="methods"),["GET" if deco.func.attr=="route" else deco.func.attr.upper()])
                 except (ValueError,TypeError):

@@ -309,10 +309,13 @@ def verify_native_login(pg, cases_schema, core_schema, security_schema, aux_sche
             ("web_account_codes_web_codes", "digest text PRIMARY KEY, uid bigint NOT NULL, expires bigint NOT NULL"),
             ("web_sso_codes_codes", "digest text PRIMARY KEY, expires bigint NOT NULL"),
             ("mobile_auth_mobile_tokens", "hash text PRIMARY KEY, user_id bigint NOT NULL, expires bigint NOT NULL"),
+            ("mobile_auth_mobile_codes", "jti text PRIMARY KEY, expires bigint NOT NULL"),
         ):
             conn.execute(sql.SQL("CREATE TABLE {} ({})").format(sql.Identifier(aux_schema,name),sql.SQL(columns)))
         conn.execute(sql.SQL('CREATE TABLE {} (key text PRIMARY KEY, "window" bigint NOT NULL, count bigint NOT NULL)')
                      .format(sql.Identifier(security_schema,"limits")))
+    with pg.transaction() as conn:
+        conn.execute(sql.SQL("CREATE TABLE {} (uid bigint PRIMARY KEY,nonce text NOT NULL,enabled bigint NOT NULL,last_step bigint NOT NULL,created bigint NOT NULL)").format(sql.Identifier(security_schema,"totp")))
     services = SimpleNamespace(
         roster=PostgresRoster(pg,core_schema),
         permissions=PostgresPermissions(pg,core_schema,ROLE_PERMISSION_DEFAULTS,ROLE_PERMISSION_PAGES),
@@ -763,7 +766,7 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     except RuntimeError:pass
     else:raise AssertionError("Writable provider accepted by preview")
     app=create_validation_app(services,session_secret=secrets.token_urlsafe(32),bot_token="123456:OFFLINE_FIXTURE",
-        render_login=lambda **data:jsonify(data),test_writes=(("PUT","api_interface_preferences"),("POST","api_ai_chats")))
+        render_login=lambda **data:jsonify(data),test_writes=(("PUT","api_interface_preferences"),("POST","api_ai_chats"),("POST","api_native_developer_security"),("PUT","api_native_workspace_preferences")))
     # Never publish an application-ready health result from a test fixture.
     client=app.test_client()
     assert require_status(client.get("/health/live"),200)["application_ready"] is False
@@ -790,6 +793,66 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     require_status(client.get("/api/workspace/board"),200)
     require_status(client.get("/api/ai/chats"),200)
     require_status(client.post("/api/ai/chats",json={"title":"Composed QA"},headers=headers),201)
+    # Native mobile PKCE uses real persisted codes and bearer tokens.
+    from urllib.parse import urlsplit,parse_qs
+    from backend.mobile_auth import _challenge
+    from backend.storage.web_security import code_at
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+    verifier=secrets.token_urlsafe(48)
+    state=secrets.token_urlsafe(24)
+    flow=app.test_client()
+    require_status(flow.get("/mobile/login",query_string={"state":state,"challenge":_challenge(verifier)}),302)
+    csrf=require_status(flow.get("/login"),200)["csrf"]
+    callback=flow.post("/auth/account-code",data={"code":services.tokens.issue_code(101),"csrf":csrf})
+    assert callback.status_code==302 and callback.headers["Location"].startswith("kurtex://auth?")
+    payload={"code":parse_qs(urlsplit(callback.headers["Location"]).query)["code"][0],"state":state,"verifier":verifier}
+    native=app.test_client()
+    require_status(native.post("/api/mobile/token",json=[]),400)
+    require_status(native.post("/api/mobile/token",json={**payload,"verifier":"a"*43}),403)
+    def exchange(_):
+        return app.test_client().post("/api/mobile/token",json=payload)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        exchanges=list(pool.map(exchange,range(2)))
+    assert sorted(r.status_code for r in exchanges)==[200,401]
+    access=next(r.get_json()["access_token"] for r in exchanges if r.status_code==200)
+    bearer={"Authorization":"Bearer "+access}
+    response=native.get("/api/mobile/session",headers=bearer)
+    assert require_status(response,200)["user"]["id"]==101 and not response.headers.getlist("Set-Cookie")
+    require_status(native.get("/api/cases",headers=bearer),200)
+    require_status(native.get("/api/cases"),401)
+    require_status(native.put("/api/workspace/preferences",json={"board_view":"grid"},headers=bearer),200)
+    require_status(native.post("/api/workspace/order/reset",headers=bearer),503)
+    require_status(client.get("/api/cases",headers={"Authorization":"Bearer "+"x"*64}),401)
+    require_status(native.post("/api/developer/security",json={"command":"status"},headers=bearer),403)
+    require_status(native.post("/api/mobile/logout",headers=bearer),200)
+    require_status(native.get("/api/mobile/session",headers=bearer),401)
+    # Browser developer security: fresh Telegram code, enrollment, TOTP
+    # replay prevention, elevated session binding and owned session revocation.
+    developer=app.test_client()
+    csrf=require_status(developer.get("/login"),200)["csrf"]
+    require_status(developer.post("/auth/account-code",data={"code":services.tokens.issue_code(104),"csrf":csrf}),302)
+    with developer.session_transaction() as state:
+        dh={"X-Workspace-CSRF":state["workspace_csrf"]}
+    url="/api/developer/security"
+    def security(command,status=200,**data):
+        return require_status(developer.post(url,json={"command":command,**data},headers=dh),status)
+    require_status(client.post(url,json={"command":"status"},headers=headers),403)
+    assert security("status")["totp_enabled"] is False
+    security("enroll",403,telegram_code="invalid")
+    enrollment=security("enroll",telegram_code=services.tokens.issue_code(104))
+    assert enrollment["qr_png"].startswith("iVBOR")
+    step=int(time.time())//30
+    otp=code_at(enrollment["secret"],step)
+    security("confirm enrollment",code=otp)
+    security("verify",403,code=otp)
+    assert security("status")["elevated"] is True
+    target=services.security.issue(104,"other-browser")
+    security("revoke",session_id=sha256(target.encode()).hexdigest())
+    assert not services.security.active_session(104,target)
+    foreign=services.security.issue(101,"other-browser")
+    security("revoke",404,session_id=sha256(foreign.encode()).hexdigest())
+    assert services.security.active_session(101,foreign)
     report=inventory(app)
     assert report["native_http_routes"]>50 and report["missing"]
     print("[NATIVE API ROUTE INVENTORY] "+json.dumps(report,sort_keys=True))

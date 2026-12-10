@@ -22,7 +22,7 @@ def _challenge(verifier):
     return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode('ascii')).digest()).decode('ascii').rstrip('=')
 
 
-def register_mobile_auth(app, data_dir, allowed_pages, *, tokens=None, user_lookup=None):
+def register_mobile_auth(app, data_dir, allowed_pages, *, tokens=None, user_lookup=None, authenticate=True):
     if tokens is None:
         from backend.storage.legacy_auth_tokens import LegacyAuthTokens
         tokens=LegacyAuthTokens(data_dir,mobile=True)
@@ -43,7 +43,6 @@ def register_mobile_auth(app, data_dir, allowed_pages, *, tokens=None, user_look
         tokens.issue_mobile_code(jti,int(time.time())+180)
         return redirect(CALLBACK + '?' + urlencode({'code': code, 'state': state}))
 
-    @app.before_request
     def mobile_authenticate():
         if not request.path.startswith('/api/'):
             return
@@ -87,18 +86,22 @@ def register_mobile_auth(app, data_dir, allowed_pages, *, tokens=None, user_look
         g.mobile_authenticated = True
         g.mobile_token_hash = digest
 
+    if authenticate:app.before_request(mobile_authenticate)
+
     @app.route('/mobile/login')
     def mobile_login_start():
         challenge = request.args.get('challenge', '')
         state = request.args.get('state', '')
         if not re.fullmatch(r'[A-Za-z0-9_-]{43}', challenge) or not re.fullmatch(r'[A-Za-z0-9_-]{16,128}', state):
             return 'Invalid mobile login request.', 400
+        session.pop('web_sso_pending',None)
         session['mobile_oauth'] = {'challenge': challenge, 'state': state, 'ts': time.time()}
         return redirect('/login')
 
     @app.route('/api/mobile/token', methods=['POST'])
     def mobile_token_exchange():
-        data = request.get_json(silent=True) or {}
+        data = request.get_json(silent=True)
+        if not isinstance(data,dict):return jsonify(error="Invalid exchange request"),400
         verifier = str(data.get('verifier') or '')
         code = str(data.get('code') or '')
         state = str(data.get('state') or '')
@@ -131,8 +134,8 @@ def register_mobile_auth(app, data_dir, allowed_pages, *, tokens=None, user_look
     @app.route('/api/mobile/logout', methods=['POST'])
     def mobile_logout():
         digest = getattr(g, 'mobile_token_hash', None)
-        if digest:
-            tokens.revoke_mobile(digest)
+        if not digest:return jsonify(error='Mobile login required.'),401
+        tokens.revoke_mobile(digest)
         session.clear()
         return jsonify({'ok': True})
 
