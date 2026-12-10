@@ -739,7 +739,7 @@ def register_workspace_routes(server):
         return jsonify({"ok": True, **result, "file_cleanup_pending": cleanup_pending})
 
     from api.routes.workspace_attachments import register as register_attachments
-    register_attachments(server, _data_dir, _workspace_actor, _workspace_actor_read)
+    api_workspace_direct_start, api_workspace_direct_finish, api_workspace_attachment_upload, api_workspace_attachment_file, api_workspace_attachment_new_version, api_workspace_attachment_version_file, api_workspace_attachments_bulk = register_attachments(server, _data_dir, _workspace_actor, _workspace_actor_read)
 
     @app.route("/api/workspace/realtime-ticket", methods=["POST"])
     def api_workspace_realtime_ticket():
