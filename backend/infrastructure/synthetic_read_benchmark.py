@@ -29,7 +29,7 @@ def run():
                 INSERT INTO {} (id,status,data_json)
                 SELECT id, status, jsonb_build_object('id',id,'status',status,'amount','120.50')::text
                 FROM (SELECT 'synthetic-' || lpad(i::text,6,'0') AS id,
-                             CASE WHEN i%2=0 THEN 'reported' ELSE 'closed' END AS status
+                             CASE WHEN mod(i,2)=0 THEN 'reported' ELSE 'closed' END AS status
                       FROM generate_series(1,%s) AS n(i)) AS fixture
             """).format(cases), (CASE_COUNT,))
             conn.execute(sql.SQL('CREATE INDEX ON {} (id COLLATE "C")').format(cases))
