@@ -58,6 +58,14 @@ class PostgresDocuments:
                              .format(self.table),("workspace_issue_categories_v1",)).fetchone()
             return self._decode(row)
 
+    def custom_lanes(self):
+        from backend.core.board_lane_rules import _sanitize_custom_lanes
+        with self.pg.transaction(read_only=True) as conn:
+            row=conn.execute(sql.SQL("SELECT version,data_json FROM {} WHERE key=%s")
+                             .format(self.table),("workspace_custom_lanes_v1",)).fetchone()
+            record=self._decode(row)
+            return _sanitize_custom_lanes(record["value"]) if record else []
+
     def create(self, key, value):
         with self.pg.transaction() as conn:
             row = conn.execute(sql.SQL("INSERT INTO {} (key,version,data_json) VALUES(%s,1,%s) "
