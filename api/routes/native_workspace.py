@@ -62,8 +62,10 @@ def register(app,services):
         return str(value or "").strip() in {"",*BUILTIN_STAGES,*(x["id"] for x in services.documents.custom_lanes())}
 
     def active_agent(uid):
-        user=services.roster.get_user(uid)
-        return user if user and user.get("role") in ("agent","super_admin","developer","manager","admin") else None
+        if not str(uid).isascii() or not str(uid).isdecimal():
+            return None
+        user=services.roster.get_user(int(uid))
+        return {**user,"id":int(uid)} if user and user.get("role") in ("agent","super_admin","developer","manager","admin") else None
 
     def role(value):
         return "super_admin" if value in ("manager","admin") else value
