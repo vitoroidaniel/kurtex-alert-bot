@@ -97,13 +97,38 @@ def ai_serialized(fn):
             res = fn(*args, **kwargs)
             if isinstance(res, Response) and res.is_streamed:
                 inner = res.response
+                release_guard = Lock()
+                released = False
+
+                def release_once():
+                    nonlocal released
+                    with release_guard:
+                        if not released:
+                            released = True
+                            lock.release()
+
                 def _guarded():
                     try:
                         for chunk in inner:
                             yield chunk
                     finally:
-                        lock.release()
+                        try:
+                            close = getattr(inner, "close", None)
+                            if close:
+                                close()
+                        finally:
+                            release_once()
+
+                def close_response():
+                    try:
+                        close = getattr(inner, "close", None)
+                        if close:
+                            close()
+                    finally:
+                        release_once()
+
                 res.response = _guarded()
+                res.call_on_close(close_response)
                 handed_to_stream = True
             return res
         finally:
@@ -2012,8 +2037,11 @@ def api_ai_chat():
         if wants_stream:
             def _stream_refusal():
                 yield _sse_frame("delta", {"delta": refusal_text})
-                final_payload = _finalize_ai_chat(chat, history, chats, display_message, refusal_text, active_ids, request_id, response_contract, display_message, empty_ctx, empty_res, image_urls, active_media, False, False, started_guard)
-                yield _sse_frame("done", final_payload)
+                try:
+                    final_payload = _finalize_ai_chat(chat, history, chats, display_message, refusal_text, active_ids, request_id, response_contract, display_message, empty_ctx, empty_res, image_urls, active_media, False, False, started_guard)
+                    yield _sse_frame("done", final_payload)
+                except ChatConflict as exc:
+                    yield _sse_frame("error", {"error": str(exc), "stage": "save_chat", "code": "chat_conflict"})
             return Response(stream_with_context(_stream_refusal()), content_type="text/event-stream; charset=utf-8", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
         return jsonify(_finalize_ai_chat(chat, history, chats, display_message, refusal_text, active_ids, request_id, response_contract, display_message, empty_ctx, empty_res, image_urls, active_media, False, False, started_guard))
 
@@ -2027,8 +2055,11 @@ def api_ai_chat():
             if wants_stream:
                 def _stream_fast():
                     yield _sse_frame("delta", {"delta": fast_answer})
-                    final_payload = _finalize_ai_chat(chat, history, chats, display_message, fast_answer, active_ids, request_id, response_contract, display_message, fast_ctx, fast_res, image_urls, active_media, False, False, started_fast)
-                    yield _sse_frame("done", final_payload)
+                    try:
+                        final_payload = _finalize_ai_chat(chat, history, chats, display_message, fast_answer, active_ids, request_id, response_contract, display_message, fast_ctx, fast_res, image_urls, active_media, False, False, started_fast)
+                        yield _sse_frame("done", final_payload)
+                    except ChatConflict as exc:
+                        yield _sse_frame("error", {"error": str(exc), "stage": "save_chat", "code": "chat_conflict"})
                 return Response(stream_with_context(_stream_fast()), content_type="text/event-stream; charset=utf-8", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
             return jsonify(_finalize_ai_chat(chat, history, chats, display_message, fast_answer, active_ids, request_id, response_contract, display_message, fast_ctx, fast_res, image_urls, active_media, False, False, started_fast))
 
@@ -2137,6 +2168,8 @@ def api_ai_chat():
                 stage="save_chat"
                 final_payload=_finalize_ai_chat(chat,history,chats,display_message,answer,active_ids,request_id,response_contract,retrieval_query,ctx,research,image_urls,active_media,wants_similar_cases,visual_description_only,started)
                 yield _sse_frame("done",final_payload)
+            except ChatConflict as exc:
+                yield _sse_frame("error", {"error":str(exc),"stage":"save_chat","code":"chat_conflict"})
             except Exception as e:
                 logger.exception("Kurtex AI stream failed at stage=%s: %s",stage,e)
                 _notify_user("ai","Kurtex AI unavailable","AI chat failed at "+stage+". Try again or check AI Training diagnostics.","warning")
@@ -2153,6 +2186,8 @@ def api_ai_chat():
         answer=_cf_ai(messages,max_tok,.1,images=pass_images)
         stage="save_chat"
         return jsonify(_finalize_ai_chat(chat,history,chats,display_message,answer,active_ids,request_id,response_contract,retrieval_query,ctx,research,image_urls,active_media,wants_similar_cases,visual_description_only,started))
+    except ChatConflict:
+        raise
     except Exception as e:
         logger.exception("Kurtex AI chat failed at stage=%s: %s",stage,e)
         _notify_user("ai","Kurtex AI unavailable","AI chat failed at "+stage+". Try again or check AI Training diagnostics.","warning")
@@ -3321,78 +3356,14 @@ def api_case_telegram_media(case_id, index):
         logger.exception("Telegram report media preview failed")
         return jsonify({"error": "Unable to retrieve this Telegram attachment. Retry or re-upload the original to the case.", "code": "telegram_upstream"}), 502
 
-_ISSUE_SUMMARY_CACHE = {}
-_ISSUE_SUMMARY_LOCK = Lock()
+from backend.ai.issue_summaries import summarize as _summarize_issue
 _ISSUE_SUMMARY_FILE = DATA_DIR / "issue_summaries.json"
-_ISSUE_SUMMARY_MAX_WORDS = 5
-
-
-def _issue_summary_fallback(text, limit=_ISSUE_SUMMARY_MAX_WORDS):
-    words = re.sub(r"\s+", " ", str(text or "")).strip().split(" ")
-    words = [w for w in words if w]
-    if len(words) <= limit:
-        return " ".join(words)
-    return " ".join(words[:limit]).rstrip(",.;:-") + "вЂ¦"
-
-
-def _issue_summary_clean(raw, limit=_ISSUE_SUMMARY_MAX_WORDS):
-    line = next((ln for ln in str(raw or "").splitlines() if ln.strip()), "")
-    line = re.sub(r"^(?:summary|issue|title)\s*[:\-]\s*", "", line.strip(), flags=re.I).strip(" \t\"'`*.")
-    words = [w for w in re.split(r"\s+", line) if w]
-    return " ".join(words[:limit])
-
-
-def _issue_summary_load():
-    with _ISSUE_SUMMARY_LOCK:
-        if _ISSUE_SUMMARY_CACHE.get("__loaded__"):
-            return
-        _ISSUE_SUMMARY_CACHE["__loaded__"] = True
-        try:
-            data = json.loads(_ISSUE_SUMMARY_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                _ISSUE_SUMMARY_CACHE.update({str(k): str(v) for k, v in data.items() if str(v).strip()})
-        except Exception:
-            pass
 
 
 def _issue_summary_for(text):
-    """Return a 2-5 word AI headline for a long issue text (cached); short text is returned unchanged."""
-    import hashlib
-    text = re.sub(r"\s+", " ", str(text or "")).strip()
-    if not text:
-        return "", False
-    if len(text.split(" ")) <= _ISSUE_SUMMARY_MAX_WORDS:
-        return text, False
-    key = hashlib.sha1(text.lower().encode("utf-8")).hexdigest()
-    _issue_summary_load()
-    cached = _ISSUE_SUMMARY_CACHE.get(key)
-    if cached:
-        return cached, True
-    try:
-        answer = _cf_ai([
-            {"role": "system", "content": "You write ultra-short headlines for fleet maintenance reports. Summarize the reported issue in 2 to 5 words as a plain noun phrase, in the same language as the report. Use no quotes, no punctuation at the end, no preamble. Output only the headline."},
-            {"role": "user", "content": text[:900]},
-        ], max_tokens=24, temperature=0.1)
-        summary = _issue_summary_clean(answer)
-    except Exception as exc:
-        logger.warning("Issue summary failed: %s", exc)
-        summary = ""
-    if len(summary) < 3:
-        return _issue_summary_fallback(text), False
-    with _ISSUE_SUMMARY_LOCK:
-        _ISSUE_SUMMARY_CACHE[key] = summary
-        try:
-            store = {k: v for k, v in _ISSUE_SUMMARY_CACHE.items() if k != "__loaded__"}
-            if len(store) > 5000:
-                for k in list(store)[:len(store) - 5000]:
-                    store.pop(k, None)
-                    _ISSUE_SUMMARY_CACHE.pop(k, None)
-            tmp = _ISSUE_SUMMARY_FILE.with_suffix(".tmp")
-            tmp.write_text(json.dumps(store, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(_ISSUE_SUMMARY_FILE)
-        except Exception:
-            pass
-    return summary, True
+    from backend.storage.document_state import DocumentState
+    state = DocumentState(DATA_DIR, "issue-summaries", _ISSUE_SUMMARY_FILE, dict)
+    return _summarize_issue(text, state=state, ai_call=_cf_ai, logger=logger)
 
 
 @app.route("/api/case-summary")
