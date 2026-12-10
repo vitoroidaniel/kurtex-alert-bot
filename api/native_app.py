@@ -5,10 +5,8 @@ No legacy server import, Telegram polling, implicit local database initializatio
 or fake authentication. Production serving and writes remain prohibited until
 all existing endpoint contracts are connected.
 """
-import hashlib
-import time
-from flask import Flask, g, jsonify, request, session
-from psycopg import sql
+from flask import Flask, g, jsonify
+from api.native_session import register_session_guard
 from backend.core.app_time import chicago_now
 from backend.core.chat_presentation import chat_title, strip_live_board_context
 from backend.infrastructure.native_services import NativeServices
@@ -28,42 +26,7 @@ def create_rehearsal_app(services, *, session_secret=None):
                       SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE="Lax")
     app.extensions["kurtex_native_services"]=services
 
-    @app.before_request
-    def validate():
-        if request.endpoint in ("health","preview_infrastructure","preview_not_ready"):
-            return None
-        if request.method not in ("GET","HEAD","OPTIONS"):
-            return jsonify(error="Native rehearsal is read-only"),503
-        if not app.secret_key:
-            return jsonify(error="Native rehearsal is not configured to accept sessions"),503
-        user=session.get("user") or {}
-        token=session.get("web_session_id")
-        if not isinstance(user,dict) or not str(user.get("id","")).isdigit() or not isinstance(token,str) or not token:
-            return jsonify(error="Sign in required"),401
-        uid=int(user["id"])
-        # Deliberately do not touch session last-seen or extend its lifetime.
-        with services.security.pg.transaction(read_only=True) as conn:
-            active=conn.execute(sql.SQL("SELECT 1 FROM {} WHERE id=%s AND uid=%s AND revoked=0 AND expires>%s")
-                                .format(services.security.sessions),(hashlib.sha256(token.encode()).hexdigest(),uid,int(time.time()))).fetchone()
-        if not active:
-            return jsonify(error="Session expired"),401
-        stored=services.roster.get_user(uid)
-        if not stored:
-            return jsonify(error="Access denied"),403
-        role=stored.get("role")
-        if role in ("manager","admin"):
-            role="super_admin"
-        if role not in ("agent","super_admin","developer"):
-            return jsonify(error="Access denied"),403
-        g.native_actor={**stored,"id":uid,"role":role}
-        g.native_pages=set(services.permissions.load().get(role,()))
-        endpoint=request.endpoint or ""
-        required=("parts_manual" if endpoint.startswith("api_parts_") else
-                  "cases" if endpoint in ("api_case_detail", "api_report") or endpoint.startswith(("api_smart_","fleet_sheets.")) else
-                  "kurtex_intelligence" if endpoint.startswith("api_knowledge_") else
-                  "ai_assistant" if endpoint.startswith("api_ai_") or endpoint=="api_video_transcript" else None)
-        if required and required not in g.native_pages and role!="developer":
-            return jsonify(error="Page access denied"),403
+    register_session_guard(app, services)
 
     def sheet_actor(*,write=False,manager=False):
         user=getattr(g,"native_actor",None)

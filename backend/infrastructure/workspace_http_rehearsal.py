@@ -11,6 +11,10 @@ from flask import Flask, g, jsonify, session
 from psycopg import sql
 
 from api.routes import native_workspace
+from api.native_session import register_session_guard
+from backend.core.role_policy import ROLE_PERMISSION_DEFAULTS, ROLE_PERMISSION_PAGES
+from backend.infrastructure.postgres_permissions import PostgresPermissions
+from backend.infrastructure.postgres_web_security import PostgresWebSecurity
 from backend.infrastructure import case_domain_migration, core_domain_migration
 from backend.infrastructure.case_domain_rehearsal import fixture
 from backend.infrastructure.case_runtime_schema import prepare
@@ -193,10 +197,76 @@ def verify(pg, cases_schema, core_schema):
     assert count == 1, "Replaying a Telegram receipt duplicated its case event"
 
 
+def verify_native_sessions(pg, cases_schema, core_schema, security_schema):
+    # Real security rows and signed Flask cookies, not the fixture actor shortcut.
+    with pg.transaction() as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(security_schema)))
+        conn.execute(sql.SQL("CREATE TABLE {} (id text PRIMARY KEY, uid bigint NOT NULL, client text NOT NULL, "
+                             "created bigint NOT NULL, seen bigint NOT NULL, expires bigint NOT NULL, revoked bigint NOT NULL)")
+                     .format(sql.Identifier(security_schema, "sessions")))
+    services = SimpleNamespace(
+        cases=PostgresCaseReader(pg, cases_schema),
+        documents=PostgresDocuments(pg, core_schema),
+        roster=PostgresRoster(pg, core_schema),
+        workspace=PostgresWorkspace(pg, cases_schema, core_schema),
+        board_configuration=PostgresBoardConfiguration(pg, cases_schema, core_schema),
+        accounts=PostgresBoardPreferences(pg, core_schema),
+        permissions=PostgresPermissions(pg, core_schema, ROLE_PERMISSION_DEFAULTS, ROLE_PERMISSION_PAGES),
+        security=PostgresWebSecurity(pg, security_schema),
+    )
+    def make_app(writes=()):
+        app = Flask(__name__)
+        app.config.update(TESTING=True, SECRET_KEY=secrets.token_urlsafe(32))
+        register_session_guard(app, services, test_writes=writes)
+        native_workspace.register(app, services)
+        return app
+
+    app = make_app((("PUT", "api_native_workspace_preferences"),))
+    preview = make_app()
+    url = "/api/workspace/preferences"
+    require_status(app.test_client().get(url), 401)
+    token = services.security.issue(101, "synthetic-browser")
+    csrf = secrets.token_urlsafe(32)
+    def signed(browser, uid=101, bearer=token):
+        with browser.session_transaction() as state:
+            state["user"] = {"id": uid, "role": "developer"}
+            state["web_session_id"] = bearer
+            state["workspace_csrf"] = csrf
+        return browser
+    browser = signed(app.test_client())
+    roster = require_status(browser.get("/api/workspace/agents"), 200)
+    assert roster["current_user_role"] == "agent", "Cookie role must not override database role"
+    require_status(browser.put(url, json={"board_view":"board"}), 403)
+    require_status(browser.put(url, json={"board_view":"board"}, headers={"X-Workspace-CSRF":"wrong"}), 403)
+    require_status(browser.put(url, json={"board_view":"board"}, headers={"X-Workspace-CSRF":csrf}), 200)
+    require_status(browser.post("/api/workspace/order/reset", headers={"X-Workspace-CSRF":csrf}), 503)
+    require_status(signed(preview.test_client()).put(url, json={"board_view":"grid"}, headers={"X-Workspace-CSRF":csrf}), 503)
+    require_status(signed(app.test_client(), uid=102).get(url), 401)
+    require_status(signed(app.test_client(), bearer="unknown-token").get(url), 401)
+    require_status(signed(app.test_client(), bearer="").get(url), 401)
+
+    before = services.permissions.load()
+    services.permissions.save({"agent":["overview"]}, editable_roles=("agent",))
+    try:
+        require_status(browser.get(url), 403)
+    finally:
+        services.permissions.save(before, editable_roles=("agent",))
+
+    from hashlib import sha256
+    assert services.security.revoke(101, sha256(token.encode()).hexdigest())
+    require_status(browser.get(url), 401)
+    expired = services.security.issue(101, "synthetic-browser")
+    with pg.transaction() as conn:
+        conn.execute(sql.SQL("UPDATE {} SET expires=0 WHERE id=%s").format(services.security.sessions),
+                     (sha256(expired.encode()).hexdigest(),))
+    require_status(signed(app.test_client(), bearer=expired).get(url), 401)
+
+
 def run():
     url, _, private_only = settings()
     suffix = uuid.uuid4().hex
     cases_schema, core_schema = "kurtex_domain_" + suffix, "kurtex_core_" + suffix
+    security_schema = "kurtex_security_" + suffix
     with tempfile.TemporaryDirectory() as directory, Postgres(url, private_only=private_only) as pg:
         target, manifest = fixture(Path(directory))
         try:
@@ -204,13 +274,16 @@ def run():
             core_domain_migration.copy_and_verify(pg, core_domain_migration.load(target, manifest), core_schema)
             prepare(pg, cases_schema, target)
             verify(pg, cases_schema, core_schema)
+            verify_native_sessions(pg, cases_schema, core_schema, security_schema)
         finally:
             with pg.transaction() as conn:
-                for schema in (cases_schema, core_schema):
+                for schema in (security_schema, cases_schema, core_schema):
                     conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
     return {"case_create_retries": 8, "committed_cases": 1, "case_events": 1,
             "stale_revision_rejected": True, "expense_cents": 12575, "telegram_replay_events": 1,
-            "existing_notes_and_attachments_preserved": True, "report_rows": 4}
+            "existing_notes_and_attachments_preserved": True, "report_rows": 4,
+            "native_session_revocation": True, "native_session_expiry": True, "native_session_csrf": True,
+            "native_session_role_and_page_permissions": True, "preview_write_rejected": True}
 
 
 if __name__ == "__main__":

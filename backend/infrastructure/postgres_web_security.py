@@ -32,6 +32,15 @@ class PostgresWebSecurity:
                          (digest(token), int(uid), str(client)[:24], now, now, now+TTL))
         return token
 
+    def active_session(self, uid, token):
+        """Check a registered session without extending it or accepting legacy grace."""
+        if not isinstance(token, str) or not token or len(token) > 128:
+            return False
+        with self.pg.transaction(read_only=True) as conn:
+            row = conn.execute(sql.SQL("SELECT 1 FROM {} WHERE id=%s AND uid=%s AND revoked=0 AND expires>%s")
+                               .format(self.sessions), (digest(token), int(uid), int(time.time()))).fetchone()
+            return row is not None
+
     def valid(self, uid, token):
         now = int(time.time())
         with self.pg.transaction() as conn:

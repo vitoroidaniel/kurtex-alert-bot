@@ -68,7 +68,8 @@ async def exercise(pg, import_id, root):
     # An unbound PicklePersistence can emit persistent references for None.
     old.set_bot(ExtBot(token="123456:FIXTURE", request=OfflineTelegram(), get_updates_request=OfflineTelegram()))
     await old.update_user_data(101, draft)
-    await old.update_conversation(handler, (101, 101), CONFIRM)
+    # The production report handler is per_user=True, per_chat=False.
+    await old.update_conversation(handler, (101,), CONFIRM)
     digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
     evidence = services.sessions.import_snapshot(snapshot, digest)
     assert evidence["user_count"] == evidence["conversation_count"] == 1
@@ -77,7 +78,7 @@ async def exercise(pg, import_id, root):
     app = build_postgres_application(services, bot_request=transport, updates_request=OfflineTelegram())
     async with app:
         assert app.user_data[101] == draft
-        assert await app.persistence.get_conversations(handler) == {(101, 101): CONFIRM}
+        assert await app.persistence.get_conversations(handler) == {(101,): CONFIRM}
         update = Update.de_json({
             "update_id": 1001,
             "callback_query": {

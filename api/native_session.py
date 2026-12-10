@@ -1,0 +1,62 @@
+"""Native session and page authorization, shared by isolated HTTP rehearsals.
+
+The default is read-only. The private preview never opts into mutations.
+An explicit endpoint/method allowlist permits only tested writes in the
+isolated HTTP harness; it is not a production activation mechanism.
+"""
+import hmac
+from flask import g, jsonify, request, session
+
+SAFE_METHODS = frozenset(("GET", "HEAD", "OPTIONS"))
+PUBLIC_HEALTH = frozenset(("health", "preview_infrastructure", "preview_not_ready"))
+
+
+def register_session_guard(app, services, *, test_writes=()):
+    allowed = frozenset(test_writes)
+    if allowed and not app.testing:
+        raise RuntimeError("Native write rehearsal requires a testing application")
+
+    @app.before_request
+    def validate_native_session():
+        endpoint = request.endpoint or ""
+        if endpoint in PUBLIC_HEALTH:
+            return None
+        writing = request.method not in SAFE_METHODS
+        if writing and (request.method, endpoint) not in allowed:
+            return jsonify(error="Native rehearsal is read-only"), 503
+        if not app.secret_key:
+            return jsonify(error="Native rehearsal is not configured to accept sessions"), 503
+        user = session.get("user")
+        token = session.get("web_session_id")
+        raw_id = user.get("id") if isinstance(user, dict) else None
+        ident = str(raw_id) if type(raw_id) in (str, int) else ""
+        if not ident.isascii() or not ident.isdecimal() or len(ident)>19 or not isinstance(token,str) or not token or len(token)>128:
+            return jsonify(error="Sign in required"), 401
+        uid = int(ident)
+        if not 0 < uid < 2**63:
+            return jsonify(error="Sign in required"), 401
+        if not services.security.active_session(uid, token):
+            return jsonify(error="Session expired"), 401
+        stored = services.roster.get_user(uid)
+        if not stored:
+            return jsonify(error="Access denied"), 403
+        role = stored.get("role")
+        if role in ("manager", "admin"):
+            role = "super_admin"
+        if role not in ("agent", "super_admin", "developer"):
+            return jsonify(error="Access denied"), 403
+        g.native_actor = {**stored, "id":uid, "role":role}
+        g.native_pages = set(services.permissions.load().get(role, ()))
+        required = (
+            "parts_manual" if endpoint.startswith("api_parts_") else
+            "cases" if endpoint in ("api_case_detail", "api_report", "api_workspace_write") or endpoint.startswith(("api_native_workspace_", "api_smart_", "fleet_sheets.")) else
+            "kurtex_intelligence" if endpoint.startswith("api_knowledge_") else
+            "ai_assistant" if endpoint.startswith("api_ai_") or endpoint == "api_video_transcript" else None
+        )
+        if required and required not in g.native_pages and role != "developer":
+            return jsonify(error="Page access denied"), 403
+        if writing:
+            csrf = session.get("workspace_csrf")
+            supplied = request.headers.get("X-Workspace-CSRF", "")
+            if not isinstance(csrf, str) or not csrf or not supplied or not hmac.compare_digest(csrf.encode(), supplied.encode()):
+                return jsonify(error="Reload the page before updating reports."), 403
