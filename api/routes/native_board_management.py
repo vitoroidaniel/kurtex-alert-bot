@@ -19,7 +19,7 @@ def register(app,services,actor_lookup,read_actor,active_agent):
             conn.execute(sql.SQL("SET LOCAL search_path TO {}, {}, pg_catalog").format(sql.Identifier(services.workspace.schema),sql.Identifier(services.workspace.core_schema)))
             yield conn
     workspace_history.register(app,read_actor,services.cases.report_candidates,is_maintenance_report,
-        lambda **kwargs:get_global_workspace_history(history_connection,**kwargs),services.roster.get_all_user_dicts,
+        lambda **kwargs:get_global_workspace_history(history_connection,placeholder="%s",**kwargs),services.roster.get_all_user_dicts,
         lambda role:"super_admin" if role in ("admin","manager") else role,lambda actor:actor["role"] in ("developer","super_admin"))
     def result(fn,conflict=400):
         try:return jsonify(ok=True,**fn())

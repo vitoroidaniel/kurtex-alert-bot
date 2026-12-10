@@ -41,8 +41,10 @@ def get_global_workspace_history(
     include_test: bool = False,
     limit: int = 80,
     offset: int = 0,
+    placeholder: str = "?",
 ) -> dict:
     """Return paginated global workspace audit events with actor/action/time/text filtering."""
+    if placeholder not in ("?", "%s"):raise ValueError("Invalid database placeholder")
     limit = max(1, min(int(limit or 80), 250))
     offset = max(0, int(offset or 0))
     actor_raw = str(actor_filter or "all").strip()
@@ -157,7 +159,7 @@ def get_global_workspace_history(
         # Surface permanent deletion markers & deleted case audit records
         deleted_audit_by_cid: dict[str, dict] = {}
         audit_kv = conn.execute(
-            "SELECT data_json FROM kv_state WHERE key=?", ("workspace_deleted_records",)
+            "SELECT data_json FROM kv_state WHERE key="+placeholder, ("workspace_deleted_records",)
         ).fetchone()
         if audit_kv and audit_kv["data_json"]:
             try:
