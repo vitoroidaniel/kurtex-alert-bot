@@ -10,8 +10,9 @@ import time
 from flask import Flask, g, jsonify, request, session
 from psycopg import sql
 from backend.core.app_time import chicago_now
+from backend.core.chat_presentation import chat_title, strip_live_board_context
 from backend.infrastructure.native_services import NativeServices
-from api.routes import preferences, notifications, smart_lists, fleet_sheets, knowledge_notes, parts_catalog
+from api.routes import preferences, notifications, smart_lists, fleet_sheets, knowledge_notes, parts_catalog, ai_chats
 
 
 def create_rehearsal_app(services, *, session_secret=None):
@@ -57,7 +58,8 @@ def create_rehearsal_app(services, *, session_secret=None):
         endpoint=request.endpoint or ""
         required=("parts_manual" if endpoint.startswith("api_parts_") else
                   "cases" if endpoint.startswith(("api_smart_","fleet_sheets.")) else
-                  "kurtex_intelligence" if endpoint.startswith("api_knowledge_") else None)
+                  "kurtex_intelligence" if endpoint.startswith("api_knowledge_") else
+                  "ai_assistant" if endpoint.startswith("api_ai_") or endpoint=="api_video_transcript" else None)
         if required and required not in g.native_pages and role!="developer":
             return jsonify(error="Page access denied"),403
 
@@ -80,6 +82,13 @@ def create_rehearsal_app(services, *, session_secret=None):
     knowledge_notes.register(app,unavailable,unavailable,chicago_now,document_factory=services.document)
     parts_catalog.register(app,app.logger,lambda _user:g.native_actor["role"],unavailable,lambda:False,
                            **services.parts.catalog_dependencies())
+
+    ai_chats.register(app,app.logger,lambda fn:fn,
+        lambda:services.chats.read(str(g.native_actor["id"])),unavailable,chat_title,
+        lambda:chicago_now().isoformat(timespec="seconds"),strip_live_board_context,
+        lambda:services.document("ai-maintenance-knowledge",list).read(),
+        unavailable,lambda:services.chats,lambda:False,lambda:"",
+        lambda:g.native_actor["role"]=="developer",unavailable)
 
     @app.get("/health/live")
     def health():
