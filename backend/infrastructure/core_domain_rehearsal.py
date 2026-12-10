@@ -30,7 +30,7 @@ def run():
             c.execute("INSERT INTO kv_state VALUES('qa',1,'{}')")
             c.execute("INSERT INTO bot_feedback(id,user_id,message,created_at,updated_at) VALUES('qa',101,'Test feedback',?,?)",(now,now))
             c.execute("INSERT INTO bot_feedback_messages(feedback_id,author_id,sender_role,created_at) VALUES('qa','101','developer',?)",(now,))
-            c.execute("INSERT INTO dashboard_release_notes(title,created_by,created_at) VALUES('QA','101',?)",(now,))
+            c.execute("INSERT INTO dashboard_release_notes(title,body,created_by,created_at) VALUES('QA','Synthetic release','101',?)",(now,))
             note=c.execute("INSERT INTO feedback_private_notes(feedback_id,author_id,author_name,created_at) VALUES('qa','101','QA',?)",(now,)).lastrowid
             c.execute("INSERT INTO feedback_note_reactions VALUES(?,'101',1)",(note,))
             c.execute("INSERT INTO workspace_presence(session_id,user_id,user_name,action,updated_at,expires_at) VALUES('ephemeral',101,'QA','view',0,1)")
