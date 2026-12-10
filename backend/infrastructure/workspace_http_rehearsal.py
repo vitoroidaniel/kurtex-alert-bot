@@ -1,0 +1,126 @@
+"""Exercise authenticated workspace route inputs with isolated PostgreSQL fixtures."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import secrets
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+import uuid
+
+from flask import Flask, g, jsonify, session
+from psycopg import sql
+
+from api.routes import native_workspace
+from backend.infrastructure import case_domain_migration, core_domain_migration
+from backend.infrastructure.case_domain_rehearsal import fixture
+from backend.infrastructure.case_runtime_schema import prepare
+from backend.infrastructure.postgres import Postgres
+from backend.infrastructure.postgres_case_reader import PostgresCaseReader
+from backend.infrastructure.postgres_documents import PostgresDocuments
+from backend.infrastructure.postgres_roster import PostgresRoster
+from backend.infrastructure.postgres_workspace import PostgresWorkspace
+from backend.infrastructure.validation_probe import settings
+
+
+def fixture_app(pg, cases_schema, core_schema):
+    services = SimpleNamespace(
+        cases=PostgresCaseReader(pg, cases_schema),
+        documents=PostgresDocuments(pg, core_schema),
+        roster=PostgresRoster(pg, core_schema),
+        workspace=PostgresWorkspace(pg, cases_schema, core_schema),
+    )
+    services.roster.add_user(101, "Synthetic Agent", "test_agent", "agent")
+    app = Flask(__name__)
+    app.config.update(TESTING=True, SECRET_KEY=secrets.token_urlsafe(32))
+
+    @app.before_request
+    def load_fixture_session():
+        # This harness verifies the workspace gate, not the native login flow.
+        uid = session.get("user_id")
+        actor = services.roster.get_user(uid) if uid else None
+        if actor is None:
+            return jsonify(error="Sign in required"), 401
+        g.native_actor = {**actor, "id": uid}
+        g.native_pages = set(session.get("fixture_pages", []))
+
+    native_workspace.register(app, services)
+    return app, services.cases
+
+
+def client_for(app, *, cases_access=True):
+    client = app.test_client()
+    with client.session_transaction() as state:
+        state["user_id"] = 101
+        state["fixture_pages"] = ["cases"] if cases_access else []
+        state["workspace_csrf"] = secrets.token_urlsafe(32)
+        token = state["workspace_csrf"]
+    return client, {"X-Workspace-CSRF": token}
+
+
+def require_status(response, expected):
+    if response.status_code != expected:
+        raise AssertionError(f"Expected {expected}, got {response.status_code}: {response.get_json()}")
+    return response.get_json()
+
+
+def verify(pg, cases_schema, core_schema):
+    app, reader = fixture_app(pg, cases_schema, core_schema)
+    endpoint = "/api/workspace/cases"
+    payload = {"request_id": "synthetic-browser-1", "unit_number": "QA-201",
+               "driver": "Synthetic Driver", "issue": "Synthetic engine repair", "vehicle_type": "truck"}
+    client, headers = client_for(app)
+    forbidden, forbidden_headers = client_for(app, cases_access=False)
+    require_status(app.test_client().post(endpoint, json=payload), 401)
+    require_status(client.post(endpoint, json=payload), 403)
+    require_status(forbidden.post(endpoint, json=payload, headers=forbidden_headers), 403)
+
+    def submit(_):
+        concurrent_client, concurrent_headers = client_for(app)
+        return require_status(concurrent_client.post(endpoint, json=payload, headers=concurrent_headers), 200)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        results = list(executor.map(submit, range(8)))
+    ids = {reply["case"]["full_id"] for reply in results}
+    assert len(ids) == 1, "Concurrent retries created extra cases"
+    case_id = ids.pop()
+    with pg.transaction(read_only=True) as conn:
+        events = sql.Identifier(cases_schema, "case_events")
+        count = conn.execute(sql.SQL("SELECT count(*) AS n FROM {} WHERE case_id=%s").format(events), (case_id,)).fetchone()["n"]
+        assert count == 1, "Retried create duplicated the board event"
+
+    seeded = "synthetic-case-1"
+    detail = require_status(client.get("/api/case", query_string={"id": seeded}), 200)
+    assert detail["expense_resolution"]["total_cents"] == 120050
+    write_url = endpoint + "/" + seeded
+    edit = {"action": "edit", "revision": detail["revision"],
+            "fields": {"expenses": [{"type": "Parts", "amount": "125.75"}]}}
+    require_status(client.patch(write_url, json=edit, headers=headers), 200)
+    require_status(client.patch(write_url, json=edit, headers=headers), 409)
+    saved = require_status(client.get("/api/case", query_string={"id": seeded}), 200)
+    assert saved["expense_resolution"]["total_cents"] == 12575
+    assert saved["workspace_attachments"] == detail["workspace_attachments"]
+    assert reader.get(seeded)["workspace_notes"], "Expense edit lost an existing note"
+
+
+def run():
+    url, _, private_only = settings()
+    suffix = uuid.uuid4().hex
+    cases_schema, core_schema = "kurtex_domain_" + suffix, "kurtex_core_" + suffix
+    with tempfile.TemporaryDirectory() as directory, Postgres(url, private_only=private_only) as pg:
+        target, manifest = fixture(Path(directory))
+        try:
+            case_domain_migration.copy_and_verify(pg, case_domain_migration.source_rows(target, manifest), cases_schema)
+            core_domain_migration.copy_and_verify(pg, core_domain_migration.load(target, manifest), core_schema)
+            prepare(pg, cases_schema, target)
+            verify(pg, cases_schema, core_schema)
+        finally:
+            with pg.transaction() as conn:
+                for schema in (cases_schema, core_schema):
+                    conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
+    return {"case_create_retries": 8, "committed_cases": 1, "case_events": 1,
+            "stale_revision_rejected": True, "expense_cents": 12575,
+            "existing_notes_and_attachments_preserved": True}
+
+
+if __name__ == "__main__":
+    print("[WORKSPACE HTTP REHEARSAL] " + json.dumps(run(), sort_keys=True))
