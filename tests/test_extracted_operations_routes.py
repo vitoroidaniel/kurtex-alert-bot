@@ -1,6 +1,7 @@
 """Exercise extracted routes against isolated Flask apps and mocked storage."""
 from datetime import datetime, timezone
 from pathlib import Path
+import os
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -14,6 +15,9 @@ class ExtractedRoutesTests(unittest.TestCase):
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        env = patch.dict(os.environ, {"DATA_DIR": self.tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
         self.app = Flask(__name__)
         self.app.secret_key = "isolated-test-only"
         self.app.testing = True

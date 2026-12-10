@@ -9,6 +9,8 @@ permissions:
 jobs:
   recovery:
     runs-on: ubuntu-latest
+    env:
+      DATA_DIR: ${{ runner.temp }}/kurtex-ci-data
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
