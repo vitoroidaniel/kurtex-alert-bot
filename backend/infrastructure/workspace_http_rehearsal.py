@@ -12,6 +12,10 @@ from psycopg import sql
 
 from api.routes import native_workspace
 from api.native_session import register_session_guard
+from api.native_login import register_native_login
+from backend.infrastructure.postgres_auth_state import PostgresAuthState
+from backend.infrastructure.postgres_permissions import PostgresSecurityAudit
+from backend.infrastructure.core_runtime_schema import prepare as prepare_core
 from backend.core.role_policy import ROLE_PERMISSION_DEFAULTS, ROLE_PERMISSION_PAGES
 from backend.infrastructure.postgres_permissions import PostgresPermissions
 from backend.infrastructure.postgres_web_security import PostgresWebSecurity
@@ -262,28 +266,126 @@ def verify_native_sessions(pg, cases_schema, core_schema, security_schema):
     require_status(signed(app.test_client(), bearer=expired).get(url), 401)
 
 
+def verify_native_login(pg, core_schema, security_schema, aux_schema):
+    import hashlib
+    import hmac
+    import time
+    import os
+    from urllib.parse import urlsplit, parse_qs
+    from unittest.mock import patch
+    from backend.web_sso import _challenge
+    with pg.transaction() as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(aux_schema)))
+        for name, columns in (
+            ("web_remember_grants_grants", "digest text PRIMARY KEY, uid bigint NOT NULL, expires bigint NOT NULL"),
+            ("web_account_codes_web_codes", "digest text PRIMARY KEY, uid bigint NOT NULL, expires bigint NOT NULL"),
+            ("web_sso_codes_codes", "digest text PRIMARY KEY, expires bigint NOT NULL"),
+        ):
+            conn.execute(sql.SQL("CREATE TABLE {} ({})").format(sql.Identifier(aux_schema,name),sql.SQL(columns)))
+        conn.execute(sql.SQL('CREATE TABLE {} (key text PRIMARY KEY, "window" bigint NOT NULL, count bigint NOT NULL)')
+                     .format(sql.Identifier(security_schema,"limits")))
+    services = SimpleNamespace(
+        roster=PostgresRoster(pg,core_schema),
+        permissions=PostgresPermissions(pg,core_schema,ROLE_PERMISSION_DEFAULTS,ROLE_PERMISSION_PAGES),
+        security=PostgresWebSecurity(pg,security_schema),
+        tokens=PostgresAuthState(pg,aux_schema),
+        audit=PostgresSecurityAudit(pg,core_schema),
+    )
+    app = Flask(__name__)
+    app.config.update(TESTING=True, SECRET_KEY=secrets.token_urlsafe(32), SESSION_COOKIE_SECURE=True,
+                      SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
+    token = "123456:OFFLINE_FIXTURE"
+    register_session_guard(app,services,test_auth=True)
+    register_native_login(app,services,bot_token=token,render_login=lambda **data:jsonify(data))
+    browser = app.test_client()
+    def login_csrf(client):
+        return require_status(client.get("/login"),200)["csrf"]
+    csrf = login_csrf(browser)
+    code = services.tokens.issue_code(101)
+    require_status(browser.post("/auth/account-code",data={"code":code}),302)
+    # Failed CSRF does not consume the code.
+    require_status(browser.post("/auth/account-code",data={"code":code,"csrf":csrf,"remember":"1"}),302)
+    bootstrap = require_status(browser.get("/api/frontend/bootstrap"),200)
+    assert bootstrap["user"]["id"] == 101
+    assert services.tokens.consume_code(code) is None
+    remembered = browser.get_cookie("kurtex_remember").value
+    account_cookie = browser.get_cookie("kurtex_accounts").value
+    saved = require_status(browser.get("/login"),200)
+    assert saved["accounts"][0]["trusted"] is True
+    require_status(browser.get("/logout"),302)
+    require_status(browser.get("/api/frontend/bootstrap"),401)
+    require_status(browser.post("/auth/remembered",data={"account":"101","csrf":login_csrf(browser)}),302)
+    assert require_status(browser.get("/api/frontend/bootstrap"),200)["user"]["id"] == 101
+    assert browser.get_cookie("kurtex_remember").value != remembered
+    replay = app.test_client()
+    replay.set_cookie("kurtex_remember",remembered)
+    replay.set_cookie("kurtex_accounts",account_cookie)
+    require_status(replay.post("/auth/remembered",data={"account":"101","csrf":login_csrf(replay)}),302)
+    require_status(replay.get("/api/frontend/bootstrap"),401)
+    # Switching accounts issues a fresh session and preserves remembered choices.
+    old_session = browser.get_cookie("session").value
+    manager_code = services.tokens.issue_code(102)
+    require_status(browser.post("/auth/account-code",data={"code":manager_code,"csrf":login_csrf(browser),"remember":"1"}),302)
+    assert require_status(browser.get("/api/frontend/bootstrap"),200)["user"]["id"] == 102
+    stale = app.test_client()
+    stale.set_cookie("session",old_session)
+    require_status(stale.get("/api/frontend/bootstrap"),401)
+    require_status(browser.post("/auth/forget-account",data={"account":"101","csrf":login_csrf(browser)}),302)
+    assert [a["id"] for a in require_status(browser.get("/login"),200)["accounts"]] == [102]
+    # Real Telegram signature verification and a full PKCE frontend exchange.
+    verifier = secrets.token_urlsafe(48)
+    state = secrets.token_urlsafe(24)
+    with patch.dict(os.environ,{"DESKTOP_PUBLIC_URL":"https://desktop.example.test"}):
+        sso = app.test_client()
+        require_status(sso.get("/auth/web/start",query_string={"client":"desktop","state":state,"challenge":_challenge(verifier)}),302)
+        data = {"id":101,"first_name":"Synthetic Agent","auth_date":int(time.time())}
+        message = "\n".join(f"{key}={value}" for key,value in sorted(data.items()))
+        data["hash"] = hmac.new(hashlib.sha256(token.encode()).digest(),message.encode(),hashlib.sha256).hexdigest()
+        csrf = login_csrf(sso)
+        bad = dict(data,hash="0"*64)
+        require_status(sso.post("/auth/telegram",data={"payload":json.dumps(bad),"csrf":csrf}),302)
+        require_status(sso.get("/api/frontend/bootstrap"),401)
+        result = sso.post("/auth/telegram",data={"payload":json.dumps(data),"csrf":csrf})
+        assert result.status_code == 302
+        location = urlsplit(result.headers["Location"])
+        assert location.netloc == "desktop.example.test"
+        params = parse_qs(location.query)
+        exchange = {"client":"desktop","state":state,"verifier":verifier,"code":params["code"][0]}
+        require_status(sso.post("/api/web/exchange",json={**exchange,"verifier":"a"*43}),403)
+        exchanged = require_status(sso.post("/api/web/exchange",json=exchange),200)
+        frontend = app.test_client()
+        frontend.set_cookie("session",exchanged["session_cookie"])
+        assert require_status(frontend.get("/api/frontend/bootstrap"),200)["user"]["id"] == 101
+        require_status(sso.post("/api/web/exchange",json=exchange),401)
+
+
 def run():
     url, _, private_only = settings()
     suffix = uuid.uuid4().hex
     cases_schema, core_schema = "kurtex_domain_" + suffix, "kurtex_core_" + suffix
     security_schema = "kurtex_security_" + suffix
+    aux_schema = "kurtex_aux_" + suffix
     with tempfile.TemporaryDirectory() as directory, Postgres(url, private_only=private_only) as pg:
         target, manifest = fixture(Path(directory))
         try:
             case_domain_migration.copy_and_verify(pg, case_domain_migration.source_rows(target, manifest), cases_schema)
             core_domain_migration.copy_and_verify(pg, core_domain_migration.load(target, manifest), core_schema)
             prepare(pg, cases_schema, target)
+            prepare_core(pg, core_schema, target)
             verify(pg, cases_schema, core_schema)
             verify_native_sessions(pg, cases_schema, core_schema, security_schema)
+            verify_native_login(pg, core_schema, security_schema, aux_schema)
         finally:
             with pg.transaction() as conn:
-                for schema in (security_schema, cases_schema, core_schema):
+                for schema in (aux_schema, security_schema, cases_schema, core_schema):
                     conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
     return {"case_create_retries": 8, "committed_cases": 1, "case_events": 1,
             "stale_revision_rejected": True, "expense_cents": 12575, "telegram_replay_events": 1,
             "existing_notes_and_attachments_preserved": True, "report_rows": 4,
             "native_session_revocation": True, "native_session_expiry": True, "native_session_csrf": True,
-            "native_session_role_and_page_permissions": True, "preview_write_rejected": True}
+            "native_session_role_and_page_permissions": True, "preview_write_rejected": True,
+            "native_login_account_codes": True, "remember_grant_rotation": True,
+            "account_switch": True, "telegram_signed_login": True, "pkce_exchange_one_use": True}
 
 
 if __name__ == "__main__":

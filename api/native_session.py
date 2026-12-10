@@ -11,15 +11,26 @@ SAFE_METHODS = frozenset(("GET", "HEAD", "OPTIONS"))
 PUBLIC_HEALTH = frozenset(("health", "preview_infrastructure", "preview_not_ready"))
 
 
-def register_session_guard(app, services, *, test_writes=()):
+AUTH_REHEARSAL = frozenset((
+    ("GET", "native_login"), ("GET", "web_start"), ("POST", "exchange"),
+    ("POST", "telegram_auth"), ("POST", "account_code_login"), ("POST", "remembered_account_login"),
+    ("POST", "forget_accounts"), ("POST", "forget_account"), ("GET", "logout"),
+))
+
+
+def register_session_guard(app, services, *, test_writes=(), test_auth=False):
     allowed = frozenset(test_writes)
-    if allowed and not app.testing:
+    if (allowed or test_auth) and not app.testing:
         raise RuntimeError("Native write rehearsal requires a testing application")
 
     @app.before_request
     def validate_native_session():
         endpoint = request.endpoint or ""
         if endpoint in PUBLIC_HEALTH:
+            return None
+        if test_auth and (request.method, endpoint) in AUTH_REHEARSAL:
+            # Login routes verify form CSRF or PKCE themselves. They are never
+            # exposed by the read-only preview.
             return None
         writing = request.method not in SAFE_METHODS
         if writing and (request.method, endpoint) not in allowed:
