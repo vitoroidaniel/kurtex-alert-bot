@@ -82,7 +82,8 @@ def verify_knowledge_http(pg,schema):
     from concurrent.futures import ThreadPoolExecutor
     from types import SimpleNamespace
     from flask import Flask,g,jsonify,request,session
-    from api.routes import native_knowledge
+    from api.routes import native_knowledge,native_generation
+    import io
     from backend.infrastructure.postgres_documents import PostgresDocuments
     from backend.infrastructure.native_document_state import NativeDocumentState
     from backend.infrastructure.postgres_knowledge_index import PostgresKnowledgeIndex
@@ -111,7 +112,19 @@ def verify_knowledge_http(pg,schema):
             if uid not in ("101","102"):return jsonify(error="Unauthorized"),401
             g.native_actor={"id":uid,"role":"developer" if uid=="102" else "agent"}
             session["user"]={"id":uid}
+            g.native_pages={"cases","ai_assistant"}
+        class Provider:
+            model="synthetic"
+            calls=[]
+            fail=False
+            def configured(self):return True
+            def _cf_ai(self,messages,**kwargs):
+                self.calls.append(messages)
+                if self.fail:raise RuntimeError("Synthetic failure")
+                return "Inspect brake wear using the reviewed lesson."
+        provider=Provider()
         native_knowledge.register(app,services,lambda *a,**k:None)
+        native_generation.register(app,services,provider)
         def req(method,url,status=200,uid="102",**kwargs):
             response=app.test_client().open(url,method=method,headers={"X-Fixture-UID":uid},**kwargs)
             assert response.status_code==status,(method,url,response.status_code,response.get_json())
@@ -143,6 +156,26 @@ def verify_knowledge_http(pg,schema):
         req("POST",fleet,status=403,uid="101")
         req("POST",fleet)
         assert any(c["case_id"]=="source-case" for c in services.fleet_knowledge.matches("brake inspection"))
+        req("POST",fleet+"/import-csv",data={"file":(io.BytesIO(b"id,issue_text,status\\nsource-case,Wrong,done\\nexternal-case,Air suspension,done\\n"),"qa.csv")})
+        assert any(c["case_id"]=="source-case" for c in services.fleet_knowledge.matches("brake inspection"))
+        assert any(c["case_id"]=="external-case" for c in services.fleet_knowledge.matches("air suspension"))
+        # The real PostgreSQL chat repository is used with a synthetic model.
+        base="/api/ai/chat"
+        payload={"message":"How to inspect truck brakes?","request_id":"qa-native-generation"}
+        result=req("POST",base,uid="101",json=payload)
+        assert result["answer"] and any(x["id"]==lesson for x in result["knowledge_sources"])
+        assert len(provider.calls)==1
+        assert req("POST",base,uid="101",json=payload)["replayed"] and len(provider.calls)==1
+        req("POST",base,uid="101",status=409,json={**payload,"message":"Another brake question"})
+        req("POST",base,uid="102",status=404,json={**payload,"chat_id":result["chat_id"]})
+        saved=services.chats.read("101")
+        provider.fail=True
+        req("POST",base,uid="101",status=503,json={"message":"Truck brake maintenance","chat_id":result["chat_id"]})
+        assert services.chats.read("101")==saved
+        provider.fail=False
+        req("POST",base,uid="101",status=503,json={**payload,"web_search":True})
+        response=app.test_client().post(base,json={**payload,"stream":True},headers={"X-Fixture-UID":"101"})
+        assert b"event: done" in response.data and b"event: delta" in response.data
     finally:
         with pg.transaction() as conn:conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(core)))
 
