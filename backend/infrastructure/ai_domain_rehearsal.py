@@ -78,6 +78,87 @@ def verify_chat_http(pg,schema,original_media):
     assert req("GET",base+"/qa").get_json()["messages"][0]["content"]=="Synthetic transcript café"
 
 
+def verify_parts_http(pg):
+    """Isolated PostgreSQL catalog and job contract; no live enrichment calls."""
+    from flask import Flask,g,jsonify,request,session
+    from api.routes import parts_catalog,parts_import
+    from backend.infrastructure.auxiliary_domain_migration import PARTS
+    from backend.infrastructure.parts_repositories import PartsRepositories
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    ident=uuid.uuid4().hex
+    schema="kurtex_aux_"+ident
+    integer={"id","position","size","total","processed","imported","skipped","stop","created_at","checked_at","expires_at"}
+    real={"started_at","updated_at","started","updated","lease_until"}
+    with pg.transaction() as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        for table,names in PARTS.items():
+            key={"parts_visual_assets":"digest","parts_visual_gallery":"identity"}.get(table,"id")
+            columns=[]
+            for name in names.split():
+                kind="text"
+                if name=="data":kind="bytea"
+                elif name in real and table in ("parts_import_jobs","parts_manual_import_lock"):kind="double precision"
+                elif name in integer and (name not in ("id","created_at") or (name=="id" and table=="parts_manual_import_lock") or (name=="created_at" and table=="parts_visual_assets")):kind="bigint"
+                columns.append(sql.SQL("{} {}{}").format(sql.Identifier(name),sql.SQL(kind),sql.SQL(" PRIMARY KEY" if name==key else "")))
+            conn.execute(sql.SQL("CREATE TABLE {} ({})").format(sql.Identifier(schema,table),sql.SQL(",").join(columns)))
+    try:
+        parts=PartsRepositories.from_import(pg,ident)
+        app=Flask(__name__)
+        app.config.update(TESTING=True,SECRET_KEY="synthetic-test-only-key")
+        @app.before_request
+        def auth():
+            uid=request.headers.get("X-Fixture-UID")
+            if uid not in ("101","102"):return jsonify(error="Unauthorized"),401
+            g.native_actor={"id":uid,"role":"developer" if uid=="102" else "agent"}
+            session["user"]={"id":uid,"name":"Fixture"}
+        def role(_):return g.native_actor["role"]
+        def unavailable(*args,**kwargs):raise AssertionError("External enrichment must not run in the API")
+        parts_catalog.register(app,app.logger,role,unavailable,lambda:False,**parts.catalog_dependencies())
+        # Explicit synthetic discovery inputs; catalog and queue are real PG.
+        smart=SimpleNamespace(list_all=lambda:[{"id":"fixture","name":"Parts","fields":[{"key":"pn","label":"Part number"}]}],
+            get_list_with_entries=lambda ident:({},[{"values":{"pn":"QA-9002"}},{"values":{"pn":"QA-9002"}}]))
+        fleet=SimpleNamespace(schema="kurtex_sheets_"+ident,part_import_sources=lambda:[])
+        parts_import.register(app,app.logger,role,unavailable,lambda:False,lambda:[],lambda c:False,lambda n:False,
+            **parts.import_dependencies(smart,fleet))
+        def req(method,url,status=200,uid="102",**kwargs):
+            response=app.test_client().open(url,method=method,headers={"X-Fixture-UID":uid},**kwargs)
+            assert response.status_code==status,(method,url,response.status_code,response.get_json())
+            return response.get_json()
+        base="/api/parts-manual"
+        item=req("POST",base,status=201,uid="101",json={"name":"Fixture brake part","part_number":"QA-9001",
+            "summary":"Original technical description","estimated_price":"$120"})["item"]
+        url=base+"/"+item["id"]
+        assert req("GET",base+"?q=QA-9001")["total"]==1
+        edited=req("PUT",url,json={"summary":"Reviewed technical description"})["item"]
+        assert edited["summary"]=="Reviewed technical description"
+        unchanged=parts.catalog.refresh_dynamic_fields(item["id"],edited,{"photos":[{}]})
+        assert unchanged["estimated_price"]=="$120" and unchanged["summary"]==edited["summary"]
+        priced=parts.catalog.refresh_dynamic_fields(item["id"],edited,{"price_quotes":[{"shop":"Fixture supplier","price":"$130","price_num":130}],"estimated_price":"$130"})
+        assert priced["estimated_price"]=="$130" and priced["summary"]==edited["summary"]
+        req("GET",base+"/import-sources",status=403,uid="101")
+        source=req("GET",base+"/import-sources")["sources"][0]
+        assert source["new_count"]==1
+        job=req("POST",base+"/import-job",status=202,json={"source_ids":[source["id"]]})["job"]
+        assert job["status"]=="queued" and job["total"]==1
+        req("POST",base+"/maintenance",status=409,json={"action":"delete_all","confirmation":"DELETE ALL PARTS","expected_count":1})
+        jid,lease=parts.jobs.claim()
+        assert jid==job["id"]
+        index,record=parts.jobs._next_item(jid,lease)
+        draft={"name":"Fixture imported part","part_number":"QA-9002"}
+        assert not parts.jobs._finish_item(jid,"stale-lease",index,record,draft,False)
+        assert parts.jobs._finish_item(jid,lease,index,record,draft,False)
+        assert not parts.jobs._finish_item(jid,lease,index,record,draft,False)
+        assert parts.jobs._next_item(jid,lease) is None
+        assert req("GET",base+"/import-job")["job"]["status"]=="complete"
+        assert req("GET",base+"?q=QA-9002")["total"]==1
+        req("DELETE",url,uid="101")
+        req("GET",url,status=404)
+    finally:
+        with pg.transaction() as conn:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
 def run():
     url,_,private=settings()
     with tempfile.TemporaryDirectory() as tmp:
@@ -117,6 +198,7 @@ def run():
                     row=c.execute(sql.SQL("SELECT chats FROM {} WHERE id='101'").format(sql.Identifier(schema,"chat_users"))).fetchone()
                     assert json.loads(row["chats"])[0]["messages"][0]["content"]=="Synthetic transcript café"
                 verify_chat_http(pg,schema,{digest:b"synthetic AI video",audio:b"synthetic audio"})
+                verify_parts_http(pg)
                 # A corrupted/missing blob aborts the target creation as a whole.
                 (source/"ai_media"/audio).write_bytes(b"corrupted fixture")
                 try:
@@ -129,7 +211,8 @@ def run():
                 return {"tables_verified":len(result["tables"]),"referenced_media_verified":2,
                         "reviewed_lesson_preserved":True,"deleted_case_tombstones_preserved":True,
                         "bad_media_aborted":True,"exact_rows_verified":True,"media_destination_verified":False,
-                        "native_chat_http":True,"chat_revision_conflict":True,"chat_media_ownership":True}
+                        "native_chat_http":True,"chat_revision_conflict":True,"chat_media_ownership":True,
+                        "parts_catalog_http":True,"parts_job_lease_fencing":True,"parts_refresh_preserves_description":True}
             finally:
                 with pg.transaction() as c:
                     c.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
