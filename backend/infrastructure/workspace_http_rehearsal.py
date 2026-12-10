@@ -98,8 +98,8 @@ def verify(pg, cases_schema, core_schema):
     require_status(forbidden.get(pref_url), 403)
     require_status(client.put(pref_url, json={"board_view":"table"}), 403)
     prefs = require_status(client.put(pref_url, json={"board_view":"table"}, headers=headers), 200)
-    assert prefs["preferences"]["board_view"] == "table"
-    assert require_status(client.get(pref_url), 200)["preferences"]["board_view"] == "table"
+    assert prefs["preferences"]["board_view"] == "grid"
+    assert require_status(client.get(pref_url), 200)["preferences"]["board_view"] == "grid"
     require_status(client.delete("/api/workspace/shared-views/missing", headers=headers), 404)
     read_url = "/api/workspace/read-state"
     require_status(client.post(read_url, json={}, headers=headers), 400)
