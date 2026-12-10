@@ -87,7 +87,32 @@ class NativeServices:
                 schema="kurtex_"+domain+"_"+import_id
                 if not conn.execute("SELECT 1 FROM pg_namespace WHERE nspname=%s",(schema,)).fetchone():
                     raise RuntimeError("Missing reconciled domain: "+domain)
-        pg=ReadOnlyTransactions(pg)
+        return cls._compose(ReadOnlyTransactions(pg),import_id,media,permission_defaults,pages,presence)
+
+    @classmethod
+    def from_validation(cls,pg,import_id,*,media,permission_defaults,pages,presence=None):
+        """Writable composition only on the explicitly isolated validation database."""
+        from backend.infrastructure.validation_probe import settings
+        from urllib.parse import urlsplit
+        url,_,_=settings()
+        if not isinstance(import_id,str) or not re.fullmatch(r"[a-f0-9]{32}",import_id):
+            raise ValueError("Verified synthetic import required")
+        if not callable(getattr(media,"read_blob",None)) or not callable(getattr(media,"put_blob",None)):
+            raise ValueError("Explicit media backend required")
+        if getattr(getattr(pg,"pool",None),"conninfo",None)!=url:
+            raise RuntimeError("Connection must match isolated validation configuration")
+        with pg.transaction(read_only=True) as conn:
+            name=conn.execute("SELECT current_database() AS name").fetchone()["name"]
+            if name.startswith(("kurtex_live_","kurtex_rehearsal_")) or name!=urlsplit(url).path.lstrip("/"):
+                raise RuntimeError("Writable composition is not permitted on a retained or live database")
+            for domain in ("domain","core","security","aux","sheets","ai"):
+                schema="kurtex_"+domain+"_"+import_id
+                if not conn.execute("SELECT 1 FROM pg_namespace WHERE nspname=%s",(schema,)).fetchone():
+                    raise RuntimeError("Missing validation domain: "+domain)
+        return cls._compose(pg,import_id,media,permission_defaults,pages,presence)
+
+    @classmethod
+    def _compose(cls,pg,import_id,media,permission_defaults,pages,presence):
         domain,core,security,aux,sheets,ai=("kurtex_"+x+"_"+import_id for x in ("domain","core","security","aux","sheets","ai"))
         return cls(
             import_id=import_id,

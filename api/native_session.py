@@ -57,6 +57,9 @@ def register_session_guard(app, services, *, test_writes=(), test_auth=False):
         if role not in ("agent", "super_admin", "developer"):
             return jsonify(error="Access denied"), 403
         g.native_actor = {**stored, "id":uid, "role":role}
+        # Shared legacy-contract handlers read session.user. Refresh identity
+        # from the roster so a signed but outdated role is never authoritative.
+        session["user"]={**user,"id":uid,"role":role,"first_name":stored.get("name") or user.get("first_name",""),"username":stored.get("username","")}
         g.native_pages = set(services.permissions.load().get(role, ()))
         required = (
             "parts_manual" if endpoint.startswith("api_parts_") else

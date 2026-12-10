@@ -34,20 +34,25 @@ def delete_permissions(case,actor):
         return False,False
     return role in ("developer","super_admin","agent"),role in ("developer","super_admin")
 
+def category_resolver(services):
+    record=services.documents.issue_categories()
+    configured=_sanitize_issue_categories(record["value"]) if record else list(DEFAULT_ISSUE_CATEGORIES)
+    def resolve(case):
+        raw=str(case.get("issue_category") or "").strip()
+        source=str(case.get("issue_category_source") or "").strip().lower()
+        if raw:return raw,source if source in ("ai","manual") else "manual"
+        inferred=infer_issue_category(case,configured)
+        return inferred,"ai" if inferred else ""
+    return resolve
+
+
 def register(app,services):
     def categories():
         record=services.documents.issue_categories()
         return _sanitize_issue_categories(record["value"]) if record else list(DEFAULT_ISSUE_CATEGORIES)
 
     def case_serializer(actor):
-        configured=categories()
-        def resolve(case):
-            raw=str(case.get("issue_category") or "").strip()
-            source=str(case.get("issue_category_source") or "").strip().lower()
-            if raw:
-                return raw,source if source in ("ai","manual") else "manual"
-            inferred=infer_issue_category(case,configured)
-            return inferred,"ai" if inferred else ""
+        resolve=category_resolver(services)
         return lambda case:serialize_case(case,resolve_category=resolve,can_reassign=lambda c:can_move(c,actor),logger=app.logger)
 
     def actor_lookup():

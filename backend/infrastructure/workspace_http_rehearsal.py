@@ -738,6 +738,65 @@ def verify_knowledge_worker(pg,cases_schema,core_schema):
     assert worker.run_once()>0 and case["id"] not in records()
 
 
+def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
+    from api.native_app import create_validation_app,create_rehearsal_app
+    from backend.infrastructure.native_services import NativeServices
+    from backend.infrastructure.auxiliary_domain_migration import PARTS
+    from backend.infrastructure.api_route_inventory import inventory
+    from hashlib import sha256
+    ident=core_schema.removeprefix("kurtex_core_")
+    # The other domain rehearsals test their exact table layouts separately.
+    # These minimal synthetic tables let the actual composition root register
+    # every group and exercise the core authentication/case/account contracts.
+    with pg.transaction() as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier("kurtex_sheets_"+ident)))
+        for table in PARTS:
+            conn.execute(sql.SQL("CREATE TABLE {} (fixture_id text PRIMARY KEY)").format(sql.Identifier(aux_schema,table)))
+        conn.execute(sql.SQL("CREATE TABLE {} (id text PRIMARY KEY,chats text NOT NULL)").format(sql.Identifier("kurtex_ai_"+ident,"chat_users")))
+    class Media:
+        def __init__(self):self.data={}
+        def put_blob(self,raw):
+            key=sha256(raw).hexdigest();self.data[key]=raw;return key
+        def read_blob(self,key):return self.data[key]
+    services=NativeServices.from_validation(pg,ident,media=Media(),permission_defaults=ROLE_PERMISSION_DEFAULTS,pages=ROLE_PERMISSION_PAGES)
+    try:create_rehearsal_app(services)
+    except RuntimeError:pass
+    else:raise AssertionError("Writable provider accepted by preview")
+    app=create_validation_app(services,session_secret=secrets.token_urlsafe(32),bot_token="123456:OFFLINE_FIXTURE",
+        render_login=lambda **data:jsonify(data),test_writes=(("PUT","api_interface_preferences"),("POST","api_ai_chats")))
+    # Never publish an application-ready health result from a test fixture.
+    client=app.test_client()
+    assert require_status(client.get("/health/live"),200)["application_ready"] is False
+    require_status(client.get("/api/cases"),401)
+    csrf=require_status(client.get("/login"),200)["csrf"]
+    code=services.tokens.issue_code(101)
+    require_status(client.post("/auth/account-code",data={"code":code,"csrf":csrf}),302)
+    bootstrap=require_status(client.get("/api/frontend/bootstrap"),200)
+    assert bootstrap["user"]["id"]==101
+    with client.session_transaction() as state:
+        headers={"X-Workspace-CSRF":state["workspace_csrf"]}
+    require_status(client.put("/api/preferences/interface",json={"interface":{"theme":"dark"}}),403)
+    require_status(client.put("/api/preferences/interface",json={"interface":{"theme":"dark"}},headers=headers),200)
+    assert require_status(client.get("/api/preferences/interface"),200)["interface"]["theme"]=="dark"
+    require_status(client.post("/api/workspace/order/reset",headers=headers),503)
+    result=require_status(client.get("/api/cases?filter=all&limit=2"),200)
+    assert len(result["cases"])==2 and result["total"]>=4
+    assert require_status(client.get("/api/cases?filter=all&search=QA-100"),200)["total"]>=1
+    expenses=require_status(client.get("/api/fleet_expenses?start=2026-12-10&end=2026-12-10"),200)
+    assert isinstance(expenses,dict)
+    require_status(client.get("/api/home/briefing"),200)
+    require_status(client.get("/api/home/agent-dashboard"),200)
+    require_status(client.get("/api/fleet"),200)
+    require_status(client.get("/api/workspace/board"),200)
+    require_status(client.get("/api/ai/chats"),200)
+    require_status(client.post("/api/ai/chats",json={"title":"Composed QA"},headers=headers),201)
+    report=inventory(app)
+    assert report["native_http_routes"]>50 and report["missing"]
+    print("[NATIVE API ROUTE INVENTORY] "+json.dumps(report,sort_keys=True))
+    require_status(client.get("/logout"),302)
+    require_status(client.get("/api/cases"),401)
+
+
 def run():
     url, redis_url, private_only = settings()
     suffix = uuid.uuid4().hex
@@ -758,9 +817,10 @@ def run():
             verify_support(pg,core_schema,security_schema)
             verify_realtime(pg,cases_schema,core_schema,security_schema,redis_url,private_only)
             verify_knowledge_worker(pg,cases_schema,core_schema)
+            verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema)
         finally:
             with pg.transaction() as conn:
-                for schema in ("kurtex_ai_"+suffix,aux_schema, security_schema, cases_schema, core_schema):
+                for schema in ("kurtex_sheets_"+suffix,"kurtex_ai_"+suffix,aux_schema, security_schema, cases_schema, core_schema):
                     conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
     return {"case_create_retries": 8, "committed_cases": 1, "case_events": 1,
             "stale_revision_rejected": True, "expense_cents": 12575, "telegram_replay_events": 1,

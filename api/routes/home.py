@@ -7,7 +7,11 @@ from functools import lru_cache
 from flask import jsonify, session
 
 
-def register(app, logger, load_cases, case_local_date, is_testing, serialize_case, _cf_ai, _current_allowed_pages, chicago_timestamp, chicago_now):
+def register(app, logger, load_cases, case_local_date, is_testing, serialize_case, _cf_ai, _current_allowed_pages, chicago_timestamp, chicago_now, *, cases_version=None, maintenance_report=None):
+    if maintenance_report is None:
+        from backend.storage.case_store import is_maintenance_report as maintenance_report
+    if cases_version is None:
+        from backend.storage.case_store import get_cases_version as cases_version
     def _home_timestamp(value):
         try:
             return chicago_timestamp(value) if value else None
@@ -20,7 +24,6 @@ def register(app, logger, load_cases, case_local_date, is_testing, serialize_cas
 
 
     def _home_case_attention(case, now):
-        from backend.storage.case_store import is_maintenance_report
         if not _home_case_active(case):
             return None
         urgent = str(case.get("priority") or "normal").lower() in {"critical", "urgent", "high", "high priority"}
@@ -28,7 +31,7 @@ def register(app, logger, load_cases, case_local_date, is_testing, serialize_cas
         waiting = not case.get("agent_id") and str(case.get("agent_name") or "").strip().lower() in {"", "вЂ”", "unassigned"}
         started = _home_timestamp(case.get("reported_at") or case.get("opened_at"))
         age = max(0, (now - started).total_seconds() / 3600) if started else None
-        aging = is_maintenance_report(case) and age is not None and age >= 24
+        aging = maintenance_report(case) and age is not None and age >= 24
         if not (urgent or missed or waiting or aging):
             return None
         return {"attention_reason": "High priority" if urgent else "Missed case" if missed else "Awaiting assignment" if waiting else "Open over 24 hours",
@@ -45,9 +48,8 @@ def register(app, logger, load_cases, case_local_date, is_testing, serialize_cas
             return jsonify({"error": "unauthorized"}), 401
         if "cases" not in _current_allowed_pages():
             return jsonify({"error": "You do not have access to cases."}), 403
-        from backend.storage.case_store import get_cases_version
         try:
-            version = get_cases_version()
+            version = cases_version()
         except Exception:
             version = -1
         return jsonify(_cached_home_briefing(int(actor.get("id") or 0),
@@ -57,7 +59,6 @@ def register(app, logger, load_cases, case_local_date, is_testing, serialize_cas
 
     @lru_cache(maxsize=64)
     def _cached_home_briefing(_user_id, _role, _case_version, _time_bucket):
-        from backend.storage.case_store import is_maintenance_report
         cases = [c for c in load_cases() if not is_testing(c)]
         now = chicago_now()
         today = now.date()
@@ -67,7 +68,7 @@ def register(app, logger, load_cases, case_local_date, is_testing, serialize_cas
             dt = _home_timestamp(value)
             return bool(dt and dt.date() == day)
 
-        reports = [c for c in cases if is_maintenance_report(c)]
+        reports = [c for c in cases if maintenance_report(c)]
         reported_today = sum(on_date(c.get("reported_at") or c.get("opened_at"), today) for c in reports)
         reported_yesterday = sum(on_date(c.get("reported_at") or c.get("opened_at"), yesterday) for c in reports)
         resolved_today = sum(str(c.get("status") or "").lower() in {"done", "resolved", "closed"}
@@ -120,7 +121,7 @@ def register(app, logger, load_cases, case_local_date, is_testing, serialize_cas
             for entry in (c.get("workspace_notes") or []):
                 if isinstance(entry, dict):
                     add_event("note", entry.get("created_at"), entry.get("author"), entry.get("text"))
-            if is_maintenance_report(c):
+            if maintenance_report(c):
                 if "reported" not in recorded:
                     add_event("reported", c.get("reported_at") or c.get("opened_at"))
             else:
@@ -148,7 +149,6 @@ def register(app, logger, load_cases, case_local_date, is_testing, serialize_cas
             return jsonify({"error":"unauthorized"}), 401
         if "cases" not in _current_allowed_pages():
             return jsonify({"error":"forbidden"}), 403
-        from backend.storage.case_store import is_maintenance_report
         user = session["user"]
         identity_ids = {str(user.get("id") or "").strip()}
         identity_names = {str(user.get(k) or "").strip().casefold() for k in ("username", "name", "full_name")}

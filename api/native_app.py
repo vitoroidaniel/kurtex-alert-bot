@@ -9,13 +9,40 @@ from flask import Flask, g, jsonify
 from api.native_session import register_session_guard
 from api.routes import native_attachments, native_team, parts_import, native_support
 from api import native_chat
+from api.native_login import register_native_login
+from api.routes import native_queries
 from api.routes import native_realtime
 from backend.core.app_time import chicago_now
-from backend.infrastructure.native_services import NativeServices
+from backend.infrastructure.native_services import NativeServices, ReadOnlyTransactions
 from api.routes import preferences, notifications, smart_lists, fleet_sheets, knowledge_notes, parts_catalog, native_workspace, shifts
 
 
 def create_rehearsal_app(services, *, session_secret=None, attachment_storage=None, presence=None):
+    if not isinstance(services,NativeServices) or not isinstance(services.cases.pg,ReadOnlyTransactions):
+        raise RuntimeError("Read-only repository composition required for retained preview")
+    return _create_app(services,session_secret=session_secret,attachment_storage=attachment_storage,presence=presence)
+
+
+def create_validation_app(services, *, session_secret, bot_token, render_login, test_writes=(), attachment_storage=None, presence=None):
+    from backend.infrastructure.validation_probe import settings
+    settings()
+    if not isinstance(services,NativeServices) or isinstance(services.cases.pg,ReadOnlyTransactions):
+        raise RuntimeError("Writable validation composition required")
+    # Revalidate the actual provider before exposing any write route.
+    from urllib.parse import urlsplit
+    url,_,_=settings()
+    pg=services.cases.pg
+    if getattr(getattr(pg,"pool",None),"conninfo",None)!=url:
+        raise RuntimeError("Only the isolated validation connection is accepted")
+    with pg.transaction(read_only=True) as conn:
+        name=conn.execute("SELECT current_database() AS name").fetchone()["name"]
+        if name.startswith(("kurtex_live_","kurtex_rehearsal_")) or name!=urlsplit(url).path.lstrip("/"):
+            raise RuntimeError("Retained and live databases cannot accept validation writes")
+    return _create_app(services,session_secret=session_secret,attachment_storage=attachment_storage,presence=presence,
+                       test_writes=test_writes,login=(bot_token,render_login))
+
+
+def _create_app(services, *, session_secret=None, attachment_storage=None, presence=None, test_writes=(), login=None):
     if not isinstance(services,NativeServices):
         raise TypeError("Native application services required")
     # Independent of legacy application startup. No generated signing keys.
@@ -28,7 +55,9 @@ def create_rehearsal_app(services, *, session_secret=None, attachment_storage=No
                       SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE="Lax")
     app.extensions["kurtex_native_services"]=services
 
-    register_session_guard(app, services)
+    if login is not None:app.config['TESTING']=True
+    register_session_guard(app, services,test_writes=test_writes,test_auth=login is not None)
+    if login is not None:register_native_login(app,services,bot_token=login[0],render_login=login[1])
 
     def sheet_actor(*,write=False,manager=False):
         user=getattr(g,"native_actor",None)
@@ -77,6 +106,7 @@ def create_rehearsal_app(services, *, session_secret=None, attachment_storage=No
     shifts.register(app,shift_actor,lambda actor:shifts_payload(actor,services.roster,shift_name=shift_name),
                     chicago_now,repository=services.roster)
     native_workspace.register(app,services)
+    native_queries.register(app,services,unavailable)
     native_realtime.register(app,services,presence)
     native_team.register(app,services)
     native_support.register(app,services)
