@@ -47,5 +47,20 @@ class OpsPermissions(unittest.TestCase):
             self.assertEqual(client.get("/api/developer/operations").status_code,200)
             self.assertEqual(client.post("/api/developer/security",json={"command":"status"}).status_code,403)
             self.assertEqual(client.post("/api/developer/security",json={"command":"status"},headers={"X-Workspace-CSRF":"test-csrf"}).status_code,200)
+            from backend.web_account_codes import issue_code
+            from backend.storage.authenticator_qr import enrollment_uri
+            import base64
+            from urllib.parse import urlsplit, parse_qs
+            qr_response=client.post("/api/developer/security",json={"command":"enroll","telegram_code":issue_code(folder,102)},headers={"X-Workspace-CSRF":"test-csrf"})
+            self.assertEqual(qr_response.status_code,200)
+            self.assertIn("no-store",qr_response.headers["Cache-Control"])
+            payload=qr_response.get_json()
+            with Image.open(io.BytesIO(base64.b64decode(payload["qr_png"]))) as qr:
+                self.assertEqual(qr.format,"PNG")
+                self.assertEqual(qr.width,qr.height)
+            uri=urlsplit(enrollment_uri(payload["secret"],102))
+            self.assertEqual(uri.scheme,"otpauth")
+            self.assertEqual(parse_qs(uri.query)["secret"],[payload["secret"]])
+            self.assertFalse(web_security.enabled(folder,102))
             web_security.revoke(folder,102,web_security.digest(token))
             self.assertEqual(client.get("/api/developer/operations").status_code,401)
