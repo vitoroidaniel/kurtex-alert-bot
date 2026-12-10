@@ -31,3 +31,5 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_offsite_backup.py' -v
 
       - run: python -m unittest discover -s tests -p 'test_migration_inventory.py' -v
+
+      - run: python -m unittest discover -s tests -p 'test_independent_api.py' -v
