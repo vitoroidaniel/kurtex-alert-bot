@@ -9,13 +9,14 @@ from backend.infrastructure import case_domain_migration as cases
 from backend.infrastructure import core_domain_migration as core
 from backend.infrastructure import sheets_migration as sheets
 from backend.infrastructure import ai_domain_migration as ai
+from backend.infrastructure import security_domain_migration as security
 from backend.infrastructure.postgres import Postgres
 from backend.infrastructure.validation_probe import settings
 from backend.storage.migration_inventory import inventory
 
 
 def preflight(report):
-    expected = {"kurtex.sqlite3", "kurtex-smart-lists.sqlite3", *ai.SOURCES}
+    expected = {"kurtex.sqlite3", "kurtex-smart-lists.sqlite3", security.SOURCE, *ai.SOURCES}
     actual = {d["name"] for d in report["databases"]}
     if actual != expected:
         raise ValueError("Snapshot coverage mismatch; missing=" +
@@ -35,7 +36,7 @@ def rehearse(pg, directory, manifest, media_dir):
     core_rows = core.load(directory, manifest)
     suffix = uuid.uuid4().hex
     names = {key: "kurtex_" + prefix + "_" + suffix for key, prefix in
-             (("cases", "domain"), ("core", "core"), ("sheets", "sheets"), ("ai", "ai"))}
+             (("cases", "domain"), ("core", "core"), ("sheets", "sheets"), ("ai", "ai"), ("security", "security"))}
     completed = []
     reports = {}
     try:
@@ -44,6 +45,7 @@ def rehearse(pg, directory, manifest, media_dir):
             ("core", lambda: core.copy_and_verify(pg, core_rows, names["core"])),
             ("sheets", lambda: sheets.copy_and_verify(pg, directory, manifest, names["sheets"])),
             ("ai", lambda: ai.migrate(pg, directory, manifest, media_dir, names["ai"])),
+            ("security", lambda: security.migrate(pg, directory, manifest, names["security"])),
         ):
             reports[key] = operation()
             completed.append(key)
