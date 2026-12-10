@@ -698,6 +698,15 @@ def summary(sid):
             result.append({"name":c["name"],"type":c["type"],"count":r[0],"sum":r[1] or 0,"avg":r[2]})
         return result
 
+def part_import_sources():
+    """Read original cell values, not computed/display values, for parts discovery."""
+    init()
+    with read_conn() as db:
+        db.execute("BEGIN")
+        sheets=db.execute("SELECT id,name,columns_json FROM fleet_sheets WHERE archived=0 ORDER BY rowid DESC").fetchall()
+        return [(dict(sh),[dict(row) for row in db.execute(
+            "SELECT values_json FROM fleet_sheet_rows WHERE sheet_id=? AND values_json != '{}' ORDER BY position,id",(sh["id"],))]) for sh in sheets]
+
 def export_rows(sid):
     init()
     with read_conn() as db:
