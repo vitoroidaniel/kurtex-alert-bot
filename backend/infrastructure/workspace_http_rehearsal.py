@@ -869,6 +869,54 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     require_status(client.get("/api/cases"),401)
 
 
+def verify_board_management(pg,cases_schema,core_schema):
+    from backend.infrastructure.postgres_board_management import BoardManagement
+    from backend.infrastructure.postgres_case_persistence import CasePersistence
+    from backend.infrastructure.postgres_workspace import workspace_revision
+    reader=PostgresCaseReader(pg,cases_schema)
+    workspace=PostgresWorkspace(pg,cases_schema,core_schema)
+    persistence=CasePersistence(cases_schema,core_schema)
+    manager=BoardManagement(workspace)
+    a={"id":101,"name":"QA agent","role":"agent"}
+    m={"id":102,"name":"QA manager","role":"super_admin"}
+    d={"id":104,"name":"QA developer","role":"developer"}
+    original=reader.get("synthetic-case-1")
+    # Test with dedicated rows, leaving the existing fixture records unchanged.
+    import copy
+    ids=["qa-bulk-a","qa-bulk-b"]
+    for cid in ids:
+        case=copy.deepcopy(original)
+        case.update(id=cid,status="reported",closed_at=None,board_hidden=False,is_test=False,is_testing=False,board_stage="",
+                    reported_at="2026-12-10T15:00:00+00:00",agent_id=101,workspace_request_id=None)
+        case["workspace_notes"]=[];case["workspace_attachments"]=[]
+        with pg.transaction() as conn:persistence.save(conn,case,create=True,event="create")
+    before=reader.get(ids[0])
+    result=workspace.bulk(a,ids+["missing"],"update",priority="high")
+    assert result["updated_count"]==2 and len(result["skipped"])==1
+    current=reader.get(ids[0])
+    assert current["priority"]=="high" and current["amount"]==before["amount"]
+    try:manager.remove(a,ids[0],workspace_revision(before))
+    except ValueError:pass
+    else:raise AssertionError("Stale deletion accepted")
+    watermark=reader.board_watermark(101,"agent")
+    manager.remove(a,ids[0],workspace_revision(current))
+    hidden=reader.get(ids[0])
+    assert hidden["board_hidden"] and hidden["status"]=="done" and hidden["amount"]==before["amount"]
+    delta=reader.board_snapshot(101,"agent",since=watermark["version"],cursor=watermark["cursor"])
+    assert ids[0] in delta.get("removed_ids",[])
+    try:manager.all(m,hide=True,scope="test_only")
+    except PermissionError:pass
+    else:raise AssertionError("Manager cleared board")
+    case=reader.get(ids[1])
+    with pg.transaction() as conn:
+        case.update(is_test=True,board_stage="test")
+        persistence.save(conn,case,event="updated")
+    assert ids[1] not in manager.all(m,hide=False,scope="test_only")["closed_ids"]
+    assert ids[1] in manager.all(d,hide=True,scope="test_only")["deleted_ids"]
+    assert reader.get(ids[1])["amount"]==before["amount"]
+    assert manager.all(d,hide=True,scope="test_only")["deleted_count"]==0
+
+
 def run():
     url, redis_url, private_only = settings()
     suffix = uuid.uuid4().hex
@@ -890,6 +938,7 @@ def run():
             verify_realtime(pg,cases_schema,core_schema,security_schema,redis_url,private_only)
             verify_knowledge_worker(pg,cases_schema,core_schema)
             verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema)
+            verify_board_management(pg,cases_schema,core_schema)
         finally:
             with pg.transaction() as conn:
                 for schema in ("kurtex_sheets_"+suffix,"kurtex_ai_"+suffix,aux_schema, security_schema, cases_schema, core_schema):

@@ -122,18 +122,50 @@ class PostgresWorkspace:
             raise ValueError("Unsupported case operation")
         with self.pg.transaction() as conn:
             lock_board(conn,self.core_schema,shared=True)
-            stages=allowed_stages_in_transaction(conn,self.core_schema)
-            for key in ("stage","board_stage"):
-                if key in payload and str(payload[key] or "") not in stages:
-                    raise ValueError("Workflow lane no longer exists. Refresh and retry.")
-            tx=PostgresWorkspaceTransaction(conn,self.schema,self.core_schema)
-            case,review=write_workspace(tx,actor,payload,case_id,now_iso=now_iso,is_maintenance_report=is_maintenance_report,
-                workspace_can_edit=workspace_can_edit,workspace_revision=workspace_revision,close_record=close_record,
-                should_auto_move_to_test_lane=lambda case: "test" in stages and should_auto_move_to_test_lane(case),board_snapshot=_board_undo_snapshot,
-                board_move=apply_board_move,board_undo=update_undo)
-            if review and self.enqueue_review is not None:
-                self.enqueue_review(conn,case)
-            return case
+            return self._write_locked(conn,actor,payload,case_id)
+
+    def _write_locked(self,conn,actor,payload,case_id):
+        stages=allowed_stages_in_transaction(conn,self.core_schema)
+        for key in ("stage","board_stage"):
+            if key in payload and str(payload[key] or "") not in stages:
+                raise ValueError("Workflow lane no longer exists. Refresh and retry.")
+        tx=PostgresWorkspaceTransaction(conn,self.schema,self.core_schema)
+        case,review=write_workspace(tx,actor,payload,case_id,now_iso=now_iso,is_maintenance_report=is_maintenance_report,
+            workspace_can_edit=workspace_can_edit,workspace_revision=workspace_revision,close_record=close_record,
+            should_auto_move_to_test_lane=lambda case: "test" in stages and should_auto_move_to_test_lane(case),board_snapshot=_board_undo_snapshot,
+            board_move=apply_board_move,board_undo=update_undo)
+        if review and self.enqueue_review is not None:
+            self.enqueue_review(conn,case)
+        return case
+
+
+    def bulk(self,actor,ids,action,*,target=None,stage=None,priority=None):
+        """Commit each selected case atomically, with explicit skipped results."""
+        if not actor.get("id") or actor.get("role") not in ("agent","super_admin","developer"):
+            raise PermissionError("Authenticated case access required")
+        updated=[]; skipped=[]
+        for cid in sorted(set(ids)):
+            try:
+                with self.pg.transaction() as conn:
+                    lock_board(conn,self.core_schema,shared=True)
+                    tx=PostgresWorkspaceTransaction(conn,self.schema,self.core_schema)
+                    case=tx.get_case(cid)
+                    if not case:raise LookupError("Case not found.")
+                    if action in ("close","reopen"):
+                        self._write_locked(conn,actor,{"action":action,"revision":workspace_revision(case)},cid)
+                    else:
+                        if priority is not None and priority!=str(case.get("priority") or "normal"):
+                            case=self._write_locked(conn,actor,{"action":"edit","fields":{"priority":priority},"revision":workspace_revision(case)},cid)
+                        if target is not None or stage is not None:
+                            payload={"action":"move" if target is not None and stage is not None else "reassign" if target is not None else "stage",
+                                     "revision":workspace_revision(case)}
+                            if target is not None:payload["target"]=target
+                            if stage is not None:payload["stage"]=stage
+                            self._write_locked(conn,actor,payload,cid)
+                updated.append(cid)
+            except (PermissionError,LookupError,ValueError) as exc:
+                skipped.append({"id":cid,"reason":str(exc)})
+        return {"updated_ids":updated,"updated_count":len(updated),"skipped":skipped}
 
     def undo(self,actor,case_id,token):
         if not actor.get("id") or actor.get("role") not in ("agent","manager","admin","super_admin","developer"):

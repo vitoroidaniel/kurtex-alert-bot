@@ -1,6 +1,8 @@
 """Native Live Board case routes backed by PostgreSQL."""
 import os
 import hmac
+import re
+from api.routes import native_board_management
 from flask import g, jsonify, request, session
 from backend.core.board_lane_rules import BUILTIN_STAGES
 from backend.core.note_presentation import normalize_case_notes
@@ -288,6 +290,8 @@ def register(app,services):
             return None
         user=services.roster.get_user(int(uid))
         return {**user,"id":int(uid)} if user and user.get("role") in ("agent","super_admin","developer","manager","admin") else None
+
+    native_board_management.register(app,services,actor_lookup,read_actor,active_agent)
 
     def role(value):
         return "super_admin" if value in ("manager","admin") else value

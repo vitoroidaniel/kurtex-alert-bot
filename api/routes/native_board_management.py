@@ -1,0 +1,64 @@
+"""Native bulk and non-destructive board operations."""
+import re
+from flask import jsonify,request
+from backend.infrastructure.postgres_board_management import BoardManagement
+
+
+def register(app,services,actor_lookup,read_actor,active_agent):
+    manager=BoardManagement(services.workspace)
+    def result(fn,conflict=400):
+        try:return jsonify(ok=True,**fn())
+        except PermissionError as exc:return jsonify(error=str(exc)),403
+        except LookupError as exc:return jsonify(error=str(exc)),404
+        except ValueError as exc:return jsonify(error=str(exc)),conflict
+
+    @app.post("/api/workspace/cases/bulk")
+    def api_native_workspace_bulk():
+        actor,error=actor_lookup()
+        if error:return error
+        data=request.get_json(silent=True)
+        if not isinstance(data,dict):return jsonify(error="Invalid bulk payload."),400
+        ids=data.get("case_ids")
+        if not isinstance(ids,list) or not 1<=len(ids)<=100 or any(not isinstance(cid,str) or not 1<=len(cid)<=160 for cid in ids):
+            return jsonify(error="Select 1 to 100 valid cases."),400
+        action=data.get("action","update")
+        if action not in ("update","close","reopen"):return jsonify(error="Invalid bulk action."),400
+        target=stage=priority=None
+        if action=="update":
+            if data.get("agent_id"):
+                target=active_agent(data["agent_id"])
+                if not target:return jsonify(error="Choose an active agent."),400
+            if "board_stage" in data and data["board_stage"] is not None:
+                stage=data["board_stage"]
+                if not isinstance(stage,str) or stage not in services.board_configuration.allowed_stages():return jsonify(error="Invalid workflow stage."),400
+            if data.get("priority"):
+                priority=data["priority"]
+                if priority not in ("low","normal","medium","high","urgent"):return jsonify(error="Invalid priority."),400
+            if target is None and stage is None and priority is None:return jsonify(error="Choose an update."),400
+        return result(lambda:services.workspace.bulk(actor,ids,action,target=target,stage=stage,priority=priority))
+
+    @app.delete("/api/workspace/cases/<case_id>")
+    def api_native_workspace_remove(case_id):
+        actor,error=actor_lookup()
+        if error:return error
+        data=request.get_json(silent=True)
+        if not isinstance(data,dict) or data.get("confirm") is not True or not isinstance(data.get("revision"),str):
+            return jsonify(error="Confirm deletion and reload the case."),400
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",case_id):return jsonify(error="Invalid case ID."),400
+        if data.get("mode")=="permanent":
+            return jsonify(error="Recoverable permanent removal is not enabled until recycle-bin verification."),503
+        if data.get("mode")!="board":return jsonify(error="Invalid deletion option."),400
+        return result(lambda:manager.remove(actor,case_id,data["revision"]),409)
+
+    def all_cases(hide):
+        actor,error=actor_lookup()
+        if error:return error
+        data=request.get_json(silent=True)
+        if not isinstance(data,dict) or data.get("confirm") is not True:return jsonify(error="Confirmation required."),400
+        return result(lambda:manager.all(actor,hide=hide,scope=data.get("scope","active")))
+
+    @app.post("/api/workspace/board/close-all")
+    def api_native_workspace_close_all():return all_cases(False)
+
+    @app.post("/api/workspace/board/clear")
+    def api_native_workspace_clear():return all_cases(True)
