@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timezone
 
 from psycopg import sql
-from backend.storage.shift_store import _validate_time, _validate_days, _validate_timezone, is_shift_active_at
+from backend.core.shift_rules import _validate_days, _validate_time, _validate_timezone, is_shift_active_at
 
 ROLES = {"developer", "super_admin", "agent"}
 PROFILE_KEYS = ("title", "phone", "email", "notes")
