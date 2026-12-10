@@ -52,11 +52,11 @@ class PostgresBoardPreferences(PostgresAccountState):
                      .format(self.preferences),(json.dumps(data,ensure_ascii=False,separators=(",",":")),
                                                 datetime.now(timezone.utc).isoformat(),uid))
 
-    def get_shared_workspace_views(self):
+    def get_shared_workspace_views(self,data_dir=None):
         with self.pg.transaction(read_only=True) as conn:
             return self._shared(conn)
 
-    def get_workspace_board_prefs(self,user_id):
+    def get_workspace_board_prefs(self,user_id,data_dir=None):
         uid=self._uid(user_id)
         with self.pg.transaction(read_only=True) as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -64,7 +64,7 @@ class PostgresBoardPreferences(PostgresAccountState):
             data=self._decode(row["data_json"]) if row else {}
             return dict(_sanitize_workspace_board_prefs(data.get("workspace_board")),shared_views=self._shared(conn))
 
-    def save_workspace_board_prefs(self,user_id,payload,*,owner_name=""):
+    def save_workspace_board_prefs(self,user_id,payload,data_dir=None,*,owner_name=""):
         uid=self._uid(user_id)
         if not isinstance(payload,dict):
             raise ValueError("Invalid preferences")
@@ -104,7 +104,7 @@ class PostgresBoardPreferences(PostgresAccountState):
             self._save_user(conn,uid,data)
             return dict(prefs,shared_views=views)
 
-    def manage_shared_workspace_view(self,view_id,*,actor_id,is_manager=False,delete=False,updates=None):
+    def manage_shared_workspace_view(self,view_id,*,actor_id,is_manager=False,delete=False,updates=None,data_dir=None):
         uid=self._uid(actor_id)
         with self.pg.transaction() as conn:
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",(self.lock_key,))
