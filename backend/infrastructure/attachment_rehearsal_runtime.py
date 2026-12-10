@@ -16,7 +16,7 @@ import tempfile
 import threading
 
 from backend.infrastructure.recovery_runtime import latest_point
-from backend.storage.backup_ops import client, download
+from backend.storage.backup_ops import client, download, read_manifest, PREFIX
 from backend.storage import attachment_bucket as objects
 
 
@@ -70,10 +70,34 @@ def verify_one(entry):
         return "read_error"
 
 
+def pinned_point(store,bucket):
+    expected=os.environ.get("KURTEX_VERIFY_MANIFEST_SHA256","")
+    if not expected:
+        return latest_point(store,bucket)
+    if len(expected)!=64 or any(c not in "0123456789abcdef" for c in expected):
+        raise ValueError("Invalid recovery manifest digest")
+    # Restrict listing to the candidate's backup date, never verify a different snapshot.
+    date=os.environ["KURTEX_VERIFY_BACKUP_DATE"]
+    if len(date)!=8 or not date.isascii() or not date.isdecimal():
+        raise ValueError("Invalid recovery backup date")
+    for page in store.get_paginator("list_objects_v2").paginate(Bucket=bucket,Prefix="sqlite/"+date):
+        for item in page.get("Contents",[]):
+            key=item["Key"]
+            if not key.endswith("/manifest.json"):
+                continue
+            prefix=key[:-len("manifest.json")]
+            if not PREFIX.fullmatch(prefix):
+                continue
+            point=read_manifest(store,bucket,prefix)
+            if hashlib.sha256(json.dumps(point,sort_keys=True).encode("utf-8")).hexdigest()==expected:
+                return point
+    raise ValueError("Candidate recovery manifest not found")
+
+
 def run():
     store,bucket=client()
     try:
-        point=latest_point(store,bucket)
+        point=pinned_point(store,bucket)
         with tempfile.TemporaryDirectory(prefix="kurtex-file-verification-") as tmp:
             root=Path(tmp)
             names={"kurtex.sqlite3","attachment_bucket_migration.sqlite3"}
@@ -87,7 +111,7 @@ def run():
                     totals[result]=totals.get(result,0)+1
                     if sum(totals.values())%50==0:
                         print("[ATTACHMENT PROGRESS] "+str(sum(totals.values())),flush=True)
-            return {"backup_created_at":point["created_at"],"referenced_originals":len(expected),
+            return {"backup_created_at":point["created_at"],"manifest_sha256":hashlib.sha256(json.dumps(point,sort_keys=True).encode("utf-8")).hexdigest(),"referenced_originals":len(expected),
                     "historical_checksum_receipts":len(ledger),"results":totals,
                     "all_originals_verified":totals.get("verified",0)==len(expected),
                     "scope":"workspace attachment originals and historical versions; excludes Telegram and other media"}
