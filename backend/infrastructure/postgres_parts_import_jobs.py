@@ -69,8 +69,10 @@ class PostgresPartsImportJobs:
         if not row:
             raise ValueError("No finished import found")
         items=json.loads(row["items"])
-        failed=[items[i] for i,r in enumerate(json.loads(row["results"])) if r["status"]=="failed"]
-        return self.create(actor_id,actor_name,"Retry failed parts",failed)
+        results=json.loads(row["results"])
+        failed=[items[i] for i,r in enumerate(results) if r["status"]=="failed"]
+        remaining=items[len(results):] if row["status"]=="stopped" else []
+        return self.create(actor_id,actor_name,"Retry unfinished parts",failed+remaining)
 
     def claim(self,):
         now=time.time()
@@ -89,7 +91,7 @@ class PostgresPartsImportJobs:
             db.execute("UPDATE parts_import_jobs SET status='running',lease=%s,lease_until=%s,updated=%s WHERE id=%s",(lease,now+LEASE,now,row["id"]))
             return row["id"],lease
 
-    def heartbeat(self,ident,lease,done):
+    def heartbeat(self,ident,lease,done,on_progress=None):
         while not done.wait(10):
             try:
                 now=time.time()
@@ -99,6 +101,7 @@ class PostgresPartsImportJobs:
                         return
                     db.execute("UPDATE parts_import_jobs SET lease_until=%s,updated=%s WHERE id=%s AND lease=%s",(now+LEASE,now,ident,lease))
                     db.execute("UPDATE parts_manual_import_lock SET updated_at=%s WHERE id=1 AND lock_token=%s",(now,row["token"]))
+                if on_progress:on_progress(time.monotonic())
             except Exception:
                 log.warning("Parts import heartbeat failed")
 
@@ -152,10 +155,15 @@ class PostgresPartsImportJobs:
                        (len(results),sum(r["status"]=="imported" for r in results),now,row["token"]))
             return True
 
-    def process(self,ident,lease,ai_fn,shutdown=None):
+    def release(self,ident,lease):
+        """Release only this worker's lease after it has stopped processing."""
+        with self.catalog.write_tx() as db:
+            return db.execute("UPDATE parts_import_jobs SET lease='',lease_until=0,updated=%s WHERE id=%s AND lease=%s AND status='running'",(time.time(),ident,lease)).rowcount==1
+
+    def process(self,ident,lease,ai_fn,shutdown=None,on_progress=None):
         from backend.ai.parts_ai_lookup import enrich_part_with_ai
         done=threading.Event()
-        thread=threading.Thread(target=self.heartbeat,args=(ident,lease,done),daemon=True)
+        thread=threading.Thread(target=self.heartbeat,args=(ident,lease,done,on_progress),daemon=True)
         thread.start()
         try:
             while shutdown is None or not shutdown.is_set():
@@ -173,18 +181,25 @@ class PostgresPartsImportJobs:
                 except Exception:
                     failed=True
                     log.warning("Parts enrichment failed")
+                if shutdown is not None and shutdown.is_set():
+                    return
                 if not self._finish_item(ident,lease,index,item,draft,failed):
                     return
+                if on_progress:on_progress(time.monotonic())
         finally:
             done.set()
             thread.join(timeout=2)
+            # Once processing returns there can be no more catalog writes
+            # from this lease. An expired/replaced lease is unaffected.
+            self.release(ident,lease)
 
-    def run(self,shutdown,ai_fn):
+    def run(self,shutdown,ai_fn,on_progress=None):
         while not shutdown.is_set():
             try:
                 job=self.claim()
+                if on_progress:on_progress(time.monotonic())
                 if job:
-                    self.process(*job,ai_fn,shutdown=shutdown)
+                    self.process(*job,ai_fn,shutdown=shutdown,on_progress=on_progress)
                 else:
                     shutdown.wait(3)
             except Exception:

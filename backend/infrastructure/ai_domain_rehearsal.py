@@ -153,6 +153,28 @@ def verify_parts_http(pg):
         assert req("GET",base+"/import-job")["job"]["status"]=="complete"
         # Fuzzy search can return neighboring part numbers; verify exact identity.
         assert sum(i["part_number"]=="QA-9002" for i in req("GET",base+"?q=QA-9002")["items"])==1
+        resume=parts.jobs.create("102","Fixture","Interrupted import",[
+            {"part_number":"QA-9003"},{"part_number":"QA-9004"}])
+        rid,old_lease=parts.jobs.claim()
+        assert rid==resume["id"]
+        index,record=parts.jobs._next_item(rid,old_lease)
+        assert parts.jobs._finish_item(rid,old_lease,index,record,{"name":"Fixture one","part_number":"QA-9003"},False)
+        assert parts.jobs.release(rid,old_lease)
+        next_id,new_lease=parts.jobs.claim()
+        assert next_id==rid and new_lease!=old_lease
+        index,record=parts.jobs._next_item(rid,new_lease)
+        assert index==1 and record["part_number"]=="QA-9004"
+        assert not parts.jobs.release(rid,old_lease)
+        parts.jobs.stop("102",rid)
+        assert parts.jobs._next_item(rid,new_lease) is None
+        retry=parts.jobs.retry("102","Fixture",rid)
+        assert retry["total"]==1
+        tid,lease=parts.jobs.claim()
+        index,record=parts.jobs._next_item(tid,lease)
+        assert index==0 and record["part_number"]=="QA-9004"
+        assert parts.jobs._finish_item(tid,lease,index,record,{"name":"Fixture two","part_number":"QA-9004"},False)
+        assert parts.jobs._next_item(tid,lease) is None
+        assert sum(p["part_number"]=="QA-9003" for p in parts.catalog.list_parts())==1
         req("DELETE",url,uid="101")
         req("GET",url,status=404)
     finally:

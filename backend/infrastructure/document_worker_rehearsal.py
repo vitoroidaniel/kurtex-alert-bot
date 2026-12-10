@@ -56,6 +56,7 @@ def run():
                 outcomes = list(pool.map(lambda _: worker.run_once(), range(3)))
             assert sorted(outcomes) == ["done", "retry", "retry"]
             assert worker.run_once() == "idle"
+            assert queue.stats()=={"pending":0,"running":0,"done":1,"dead":2,"expired_leases":0}
             with pg.transaction(read_only=True) as conn:
                 assert conn.execute(sql.SQL("SELECT id FROM {}").format(effects)).fetchall() == [{"id": "ok"}]
                 rows = conn.execute(sql.SQL("SELECT id,state FROM {} ORDER BY id").format(queue.table)).fetchall()
