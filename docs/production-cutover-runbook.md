@@ -32,3 +32,5 @@ The synthetic benchmark tests only bounded case reads on an isolated PostgreSQL 
 ## Ongoing operation
 
 Monitor health, storage capacity, dependency vulnerabilities, certificate/credential expiry and backup freshness. Test recovery periodically, record incidents and patch security issues even during a feature freeze. No claim of unattended six-to-twelve-month operation is warranted without these operational controls.
+
+The sheets rehearsal maps Smart Lists and Fleet Sheets with explicit schema coverage, streaming attachment byte checks and Smart Lists row ordering. Live presence expires rather than importing active sessions. These shadow tables do not yet implement the production grid write repository, access enforcement, sequences, constraints or object-storage conversion. A final migration coordinator must run every required domain; the core loader now recognizes separately mapped sheet tables rather than rejecting them as unknown.

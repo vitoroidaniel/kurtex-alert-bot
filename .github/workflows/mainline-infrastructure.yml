@@ -53,3 +53,6 @@ jobs:
 
       - name: Transactional expense write rehearsal
         run: python -m backend.infrastructure.expense_write_rehearsal
+
+      - name: Verified Smart Lists and Fleet Sheets migration rehearsal
+        run: python -m backend.infrastructure.sheets_rehearsal
