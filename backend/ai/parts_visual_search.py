@@ -546,8 +546,9 @@ def image_signature(jpeg):
         return None
 
 
-def search(part_number, name, manufacturer, candidates, web_results=(), source_urls=(), *, force=False, cross_refs=(), review=None):
-    from backend.storage import parts_visual_store as registry
+def search(part_number, name, manufacturer, candidates, web_results=(), source_urls=(), *, force=False, cross_refs=(), review=None, registry=None):
+    if registry is None:
+        from backend.storage import parts_visual_store as registry
     from backend.ai import parts_ai_lookup as old
     if not part_number or not name:
         return []
