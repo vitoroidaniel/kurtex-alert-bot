@@ -1,0 +1,137 @@
+"""Web security state. Session bearer values and login codes are never persisted here."""
+import base64
+from contextlib import closing, contextmanager
+import hashlib
+import hmac
+import secrets
+import sqlite3
+import time
+from pathlib import Path
+
+TTL=30*86400
+GRACE=48*3600
+STEP_TTL=600
+
+@contextmanager
+def connect(data_dir, write=False):
+    path=Path(data_dir)/"web_security.sqlite3"
+    with closing(sqlite3.connect(path,timeout=5)) as conn:
+        conn.row_factory=sqlite3.Row
+        if write:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for sql in (
+                    "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, uid INTEGER NOT NULL, client TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)",
+                    "CREATE INDEX IF NOT EXISTS sessions_uid ON sessions(uid,expires)",
+                    "CREATE TABLE IF NOT EXISTS limits (key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL)",
+                    "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY,value INTEGER NOT NULL)",
+                    "CREATE TABLE IF NOT EXISTS totp (uid INTEGER PRIMARY KEY, nonce TEXT NOT NULL, enabled INTEGER NOT NULL, last_step INTEGER NOT NULL DEFAULT -1, created INTEGER NOT NULL)"
+                ): conn.execute(sql)
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+        else:
+            yield conn
+
+def initialize(data_dir):
+    with connect(data_dir,True) as conn:
+        conn.execute("INSERT OR IGNORE INTO settings VALUES('legacy_until',?)",(int(time.time())+GRACE,))
+
+def issue(data_dir,uid,client):
+    now=int(time.time())
+    token=secrets.token_urlsafe(32)
+    digest=hashlib.sha256(token.encode()).hexdigest()
+    with connect(data_dir,True) as conn:
+        conn.execute("DELETE FROM sessions WHERE expires<?",(now-7*86400,))
+        conn.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,0)",(digest,int(uid),str(client)[:24],now,now,now+TTL))
+    return token
+
+def digest(token):
+    return hashlib.sha256(str(token).encode()).hexdigest()
+
+def valid(data_dir,uid,token):
+    now=int(time.time())
+    if not token:
+        with connect(data_dir) as conn:
+            row=conn.execute("SELECT value FROM settings WHERE key='legacy_until'").fetchone()
+            return bool(row and now<row[0])
+    with connect(data_dir) as conn:
+        row=conn.execute("SELECT seen FROM sessions WHERE id=? AND uid=? AND revoked=0 AND expires>?",(digest(token),int(uid),now)).fetchone()
+    if not row:
+        return False
+    if now-row["seen"]>=300:
+        with connect(data_dir,True) as conn:
+            conn.execute("UPDATE sessions SET seen=? WHERE id=? AND revoked=0",(now,digest(token)))
+    return True
+
+def registered(data_dir,uid,token):
+    return bool(token and valid(data_dir,uid,token))
+
+def list_sessions(data_dir,uid,token):
+    with connect(data_dir) as conn:
+        rows=conn.execute("SELECT id,client,created,seen,expires FROM sessions WHERE uid=? AND revoked=0 AND expires>? ORDER BY seen DESC LIMIT 100",(int(uid),int(time.time()))).fetchall()
+        return [dict(row,current=row["id"]==digest(token)) for row in rows]
+
+def revoke(data_dir,uid,session_id):
+    if not isinstance(session_id,str) or len(session_id)!=64:
+        return False
+    with connect(data_dir,True) as conn:
+        return conn.execute("UPDATE sessions SET revoked=1 WHERE id=? AND uid=? AND revoked=0",(session_id,int(uid))).rowcount==1
+
+def attempt(data_dir,key,limit=15,seconds=300):
+    """Persistent fixed-window limiter shared by workers. Stores only hashed keys."""
+    now=int(time.time()); key=digest(key)
+    with connect(data_dir,True) as conn:
+        conn.execute("DELETE FROM limits WHERE window<?",(now-86400,))
+        row=conn.execute("SELECT window,count FROM limits WHERE key=?",(key,)).fetchone()
+        if not row or now-row["window"]>=seconds:
+            conn.execute("INSERT OR REPLACE INTO limits VALUES(?,?,1)",(key,now))
+            return True
+        if row["count"]>=limit:
+            return False
+        conn.execute("UPDATE limits SET count=count+1 WHERE key=?",(key,))
+        return True
+
+def secret(key,uid,nonce):
+    raw=hmac.new(str(key).encode(),("kurtex-totp-v1:"+str(uid)+":"+nonce).encode(),hashlib.sha256).digest()[:20]
+    return base64.b32encode(raw).decode()
+
+def code_at(seed,step):
+    raw=base64.b32decode(seed)
+    result=hmac.new(raw,int(step).to_bytes(8,"big"),hashlib.sha1).digest()
+    offset=result[-1]&15
+    return str((int.from_bytes(result[offset:offset+4],"big")&0x7fffffff)%1000000).zfill(6)
+
+def enrollment(data_dir,uid,key):
+    nonce=secrets.token_hex(24)
+    with connect(data_dir,True) as conn:
+        row=conn.execute("SELECT enabled FROM totp WHERE uid=?",(int(uid),)).fetchone()
+        if row and row[0]:
+            raise ValueError("Authenticator already enabled.")
+        conn.execute("INSERT OR REPLACE INTO totp VALUES(?,?,0,-1,?)",(int(uid),nonce,int(time.time())))
+    return secret(key,uid,nonce)
+
+def enabled(data_dir,uid):
+    with connect(data_dir) as conn:
+        row=conn.execute("SELECT enabled FROM totp WHERE uid=?",(int(uid),)).fetchone()
+        return bool(row and row[0])
+
+def verify(data_dir,uid,key,code,enroll=False):
+    if not isinstance(code,str) or len(code)!=6 or not code.isascii() or not code.isdigit():
+        return False
+    if not attempt(data_dir,"totp:"+str(uid),limit=6,seconds=300):
+        return False
+    now=int(time.time())
+    with connect(data_dir,True) as conn:
+        row=conn.execute("SELECT * FROM totp WHERE uid=?",(int(uid),)).fetchone()
+        if not row or (enroll and (row["enabled"] or now-row["created"]>600)) or (not enroll and not row["enabled"]):
+            return False
+        seed=secret(key,uid,row["nonce"])
+        for step in range(now//30-1,now//30+2):
+            if step>row["last_step"] and hmac.compare_digest(code,code_at(seed,step)):
+                conn.execute("UPDATE totp SET enabled=1,last_step=? WHERE uid=?",(step,int(uid)))
+                return True
+        return False
