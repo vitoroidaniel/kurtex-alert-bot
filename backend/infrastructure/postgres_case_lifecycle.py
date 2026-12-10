@@ -1,0 +1,149 @@
+"""Native PostgreSQL Telegram case lifecycle on isolated migrated schemas.
+
+No Telegram network calls, synthetic cases, file deletion or application fallback.
+Authorization and side-effect scheduling belong to the invoking service.
+"""
+import json
+import re
+from psycopg import sql
+from backend.core.app_time import utc_now, parse_timestamp, chicago_date_str
+from backend.core.test_case_rules import TEST_LANE_STAGE, should_auto_move_to_test_lane
+from backend.infrastructure.postgres_case_persistence import CasePersistence
+
+
+def now_iso():
+    return utc_now().isoformat()
+
+
+class PostgresCaseLifecycle:
+    def __init__(self,pg,schema,core_schema,*,is_maintenance_report):
+        if not re.fullmatch(r"kurtex_domain_[a-f0-9]{32}",schema):
+            raise ValueError("Only isolated rehearsal schemas are supported")
+        if core_schema!="kurtex_core_"+schema.removeprefix("kurtex_domain_"):
+            raise ValueError("Case and core schemas must belong to the same import")
+        self.pg=pg
+        self.persistence=CasePersistence(schema,core_schema)
+        self.cases=self.persistence.cases
+        self.alerts=sql.Identifier(core_schema,"active_alerts")
+        self.is_maintenance_report=is_maintenance_report
+
+    def _get(self,conn,case_id,lock=False):
+        if not isinstance(case_id,str) or not 1<=len(case_id)<=160:
+            raise ValueError("Invalid case ID")
+        row=conn.execute(sql.SQL("SELECT data_json FROM {} WHERE id=%s"+(" FOR UPDATE" if lock else ""))
+                         .format(self.cases),(case_id,)).fetchone()
+        case=json.loads(row["data_json"]) if row else None
+        if case is not None and str(case.get("id"))!=case_id:
+            raise ValueError("Case identity mismatch")
+        return case
+
+    def get_case(self,case_id):
+        with self.pg.transaction(read_only=True) as conn:
+            return self._get(conn,case_id)
+
+    def create_case(self,case_id,driver_name,driver_username,group_name,description):
+        if not isinstance(case_id,str) or not 1<=len(case_id)<=160:
+            raise ValueError("Invalid case ID")
+        case={"id":case_id,"driver_name":driver_name,"driver_username":driver_username,
+              "group_name":group_name,"description":description,"opened_at":now_iso(),
+              "assigned_at":None,"closed_at":None,"agent_id":None,"agent_name":None,
+              "agent_username":None,"board_stage":"","status":"open","notes":None,"report_msg_id":None}
+        if should_auto_move_to_test_lane(case):
+            case["board_stage"]=TEST_LANE_STAGE
+        with self.pg.transaction() as conn:
+            # Serialize retries by case ID, including the case's initial insertion.
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",("case:"+case_id,))
+            existing=self._get(conn,case_id,True)
+            if existing:
+                if any(existing.get(k)!=case[k] for k in ("driver_name","driver_username","group_name","description")):
+                    raise ValueError("Case ID already exists with different source fields")
+                return existing
+            self.persistence.save(conn,case,create=True,event="create")
+        return case
+
+    def assign_case(self,case_id,agent_id,agent_name,agent_username,allow_reassign=False):
+        with self.pg.transaction() as conn:
+            case=self._get(conn,case_id,True)
+            if not case or case.get("status")=="done" or case.get("closed_at"):
+                return None
+            previous=case.get("agent_id")
+            if previous is not None and not allow_reassign:
+                return None
+            stamp=now_iso()
+            opened,assigned=parse_timestamp(case.get("opened_at")),parse_timestamp(stamp)
+            case.update(assigned_at=stamp,agent_id=int(agent_id),agent_name=agent_name,
+                        agent_username=agent_username,status="assigned",
+                        response_secs=int((assigned-opened).total_seconds()) if opened and assigned else None,
+                        reassigned=previous is not None)
+            self.persistence.save(conn,case,event="reassign" if previous is not None else "assign",
+                                  actor_id=agent_id,actor_name=agent_name)
+            return case
+
+    def report_case(self,case_id,notes="case reported"):
+        with self.pg.transaction() as conn:
+            case=self._get(conn,case_id,True)
+            if not case or case.get("status")=="done" or case.get("closed_at"):
+                return case
+            stamp=now_iso()
+            case.update(status="reported",notes=notes,reported_at=stamp,updated_at=stamp)
+            self.persistence.save(conn,case,event="bot_report")
+            return case
+
+    def save_maintenance_report(self,case_id,data,report_text,media):
+        if not isinstance(data,dict) or not isinstance(media,list):
+            raise ValueError("Invalid report")
+        with self.pg.transaction() as conn:
+            case=self._get(conn,case_id,True)
+            if not case:
+                return None
+            for field in ("vehicle_type","unit_number","load_type","location","priority",
+                          "pickup","delivery","comments","setpoint","current_temp","temp_recorder"):
+                case[field]=data.get("load" if field=="load_type" else field,"")
+            stamp=now_iso()
+            case.update(report_driver=data.get("driver",""),issue_text=data.get("issue",""),
+                        report_text=report_text,report_data=dict(data),media=media,
+                        reported_at=stamp,updated_at=stamp)
+            if case.get("status")!="done" and not case.get("closed_at"):
+                case["status"]="reported"
+                if not case.get("notes"):
+                    case["notes"]="case reported"
+                if not case.get("board_stage") and not case.get("test_lane_overridden") and should_auto_move_to_test_lane(case):
+                    case["board_stage"]=TEST_LANE_STAGE
+            self.persistence.save(conn,case,event="bot_report")
+            return case
+
+    def close_case(self,case_id,notes=None,*,replaced_parts=None,parts_replaced=None,closed_by_id=None,closed_by_name=None):
+        with self.pg.transaction() as conn:
+            case=self._get(conn,case_id,True)
+            if not case or case.get("status")=="done" or case.get("telegram_closed_at"):
+                return case
+            active=(self.is_maintenance_report(case) and not case.get("board_hidden") and
+                    case.get("status")=="reported" and not case.get("closed_at") and
+                    (chicago_date_str(case.get("reported_at")) or "")>="2026-10-12")
+            if active and closed_by_id is not None and str(case.get("agent_id"))!=str(closed_by_id):
+                raise PermissionError("Only the assigned agent can close this report in Telegram.")
+            if parts_replaced is not None:
+                numbers=[str(p).strip() for p in replaced_parts or []]
+                if len(numbers)>20 or any(not n or len(n)>80 for n in numbers):
+                    raise ValueError("Invalid replacement part numbers")
+                case.update(parts_replaced=bool(parts_replaced),replaced_parts=numbers if parts_replaced else [],
+                            parts_recorded_at=now_iso())
+                case["replaced_part_numbers"]=", ".join(case["replaced_parts"])
+            aid=closed_by_id if closed_by_id is not None else case.get("agent_id")
+            name=str(closed_by_name or case.get("agent_name") or "Telegram Bot").strip()
+            stamp=now_iso()
+            if active:
+                case.update(telegram_closed_at=stamp,telegram_closed_by_id=aid,telegram_closed_by_name=name,updated_at=stamp)
+            else:
+                assigned,closed=parse_timestamp(case.get("assigned_at")),parse_timestamp(stamp)
+                case.update(closed_at=stamp,updated_at=stamp,status="done",
+                            resolution_secs=max(0,int((closed-assigned).total_seconds())) if assigned and closed else None)
+                if notes is not None:
+                    case["notes"]=notes
+                if not case.get("closed_by_id") and aid is not None:
+                    case["closed_by_id"]=aid
+                if not case.get("closed_by_name"):
+                    case["closed_by_name"]=name
+            self.persistence.save(conn,case,event="telegram_close" if active else "close",actor_id=aid,actor_name=name)
+            conn.execute(sql.SQL("DELETE FROM {} WHERE alert_id=%s").format(self.alerts),(case_id,))
+            return case
