@@ -4313,13 +4313,13 @@ def build_kurtex_intelligence(cases):
     return findings,case_tags
 
 KI_STATE_FILE=DATA_DIR/"kurtex_intelligence_state.json"
+from backend.storage.document_state import DocumentState
+
+def _ki_state_store():
+    return DocumentState(DATA_DIR,"intelligence-state",KI_STATE_FILE,dict)
+
 def _load_ki_state():
-    try:
-        data=json.loads(KI_STATE_FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data,dict) else {}
-    except Exception:return {}
-def _save_ki_state(data):
-    tmp=KI_STATE_FILE.with_suffix(".tmp");tmp.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8");tmp.replace(KI_STATE_FILE)
+    return _ki_state_store().read()
 
 @app.route("/api/kurtex_intelligence")
 def api_kurtex_intelligence():
@@ -4338,9 +4338,12 @@ api_fleet_expenses, api_unit, api_issue_search, api_fleet = _register_fleet_quer
 @app.route("/api/kurtex_intelligence/state",methods=["POST"])
 def api_kurtex_intelligence_state():
     if not session.get("user"): return jsonify({"error":"unauthorized"}),401
-    body=request.get_json(silent=True) or {}; fid=str(body.get("id") or "").strip(); value=str(body.get("state") or "").strip().lower()
+    body=request.get_json(silent=True)
+    if not isinstance(body,dict):return jsonify({"error":"Invalid intelligence state."}),400
+    fid=str(body.get("id") or "").strip(); value=str(body.get("state") or "").strip().lower()
     if not fid or value not in {"new","watching","acknowledged","investigating","resolved","dismissed"}: return jsonify({"error":"Invalid intelligence state."}),400
-    state=_load_ki_state(); state[fid]={"state":value,"updated_at":chicago_now().isoformat(),"updated_by":(session.get("user") or {}).get("first_name","")}; _save_ki_state(state)
+    with _ki_state_store().edit() as state:
+        state[fid]={"state":value,"updated_at":chicago_now().isoformat(),"updated_by":(session.get("user") or {}).get("first_name","")}
     return jsonify({"ok":True,"state":value})
 
 def _home_timestamp(value):
@@ -6305,39 +6308,46 @@ def api_part_cases():
         logger.error("part cases error: %s",e); return jsonify({"items":[]})
 
 KNOWLEDGE_FILE=DATA_DIR/"knowledge_notes.json"
+def _knowledge_notes_store():
+    return DocumentState(DATA_DIR,"knowledge-notes",KNOWLEDGE_FILE,list)
+
 def _read_knowledge():
-    try:
-        x=json.loads(KNOWLEDGE_FILE.read_text(encoding="utf-8")) if KNOWLEDGE_FILE.exists() else []
-        return x if isinstance(x,list) else []
-    except Exception: return []
-def _write_knowledge(items):
-    tmp=KNOWLEDGE_FILE.with_suffix('.tmp'); tmp.write_text(json.dumps(items,ensure_ascii=False,indent=2),encoding='utf-8'); tmp.replace(KNOWLEDGE_FILE)
+    return _knowledge_notes_store().read()
 
 @app.route("/api/knowledge_notes",methods=["GET","POST"])
 def api_knowledge_notes():
     if not session.get("user"): return jsonify({"error":"unauthorized"}),401
-    items=_read_knowledge()
     if request.method=="GET":
+        items=_read_knowledge()
         part=request.args.get("part","").strip().lower()
         if part: items=[x for x in items if (x.get("part") or "").lower()==part]
         return jsonify({"items":items[-50:][::-1]})
-    data=request.get_json(silent=True) or {}; note=str(data.get("note") or "").strip()[:1500]; part=str(data.get("part") or "").strip()[:120]
+    data=request.get_json(silent=True)
+    if not isinstance(data,dict):return jsonify({"error":"Invalid note."}),400
+    note=str(data.get("note") or "").strip()[:1500]; part=str(data.get("part") or "").strip()[:120]
     if not note: return jsonify({"error":"Note is required"}),400
     u=session.get("user") or {}; author=(u.get("first_name") or u.get("name") or u.get("username") or "Agent") if isinstance(u,dict) else str(u); item={"id":secrets.token_hex(6),"part":part,"note":note,"author":author,"created":chicago_now().strftime("%Y-%m-%d %H:%M")}
-    items.append(item); _write_knowledge(items[-1000:]); return jsonify(item),201
+    with _knowledge_notes_store().edit() as items:
+        items.append(item)
+    return jsonify(item),201
 
 @app.route("/api/knowledge_notes/<note_id>",methods=["PUT","DELETE"])
 def api_knowledge_note_item(note_id):
     if not session.get("user"): return jsonify({"error":"unauthorized"}),401
-    items=_read_knowledge(); idx=next((i for i,x in enumerate(items) if str(x.get("id"))==str(note_id)),None)
-    if idx is None: return jsonify({"error":"not found"}),404
-    if request.method=="DELETE":
-        deleted=items.pop(idx); _write_knowledge(items); return jsonify({"ok":True,"id":deleted.get("id")})
-    data=request.get_json(silent=True) or {}; note=str(data.get("note") or "").strip()[:1500]
-    if not note: return jsonify({"error":"Note is required"}),400
-    u=session.get("user") or {}; author=(u.get("first_name") or u.get("name") or u.get("username") or "Agent") if isinstance(u,dict) else str(u)
-    items[idx]["note"]=note; items[idx]["updated"]=chicago_now().strftime("%Y-%m-%d %H:%M"); items[idx]["updated_by"]=author
-    _write_knowledge(items); return jsonify(items[idx])
+    note=None
+    if request.method=="PUT":
+        data=request.get_json(silent=True)
+        if not isinstance(data,dict):return jsonify({"error":"Invalid note."}),400
+        note=str(data.get("note") or "").strip()[:1500]
+        if not note:return jsonify({"error":"Note is required"}),400
+    with _knowledge_notes_store().edit() as items:
+        idx=next((i for i,x in enumerate(items) if str(x.get("id"))==str(note_id)),None)
+        if idx is None:return jsonify({"error":"not found"}),404
+        if request.method=="DELETE":
+            deleted=items.pop(idx);return jsonify({"ok":True,"id":deleted.get("id")})
+        u=session.get("user") or {}; author=(u.get("first_name") or u.get("name") or u.get("username") or "Agent") if isinstance(u,dict) else str(u)
+        items[idx]["note"]=note;items[idx]["updated"]=chicago_now().strftime("%Y-%m-%d %H:%M");items[idx]["updated_by"]=author
+        return jsonify(items[idx])
 
 
 @app.route('/api/ai/chats/<chat_id>/files/<file_id>/transcript',methods=['GET','PATCH','POST'])
