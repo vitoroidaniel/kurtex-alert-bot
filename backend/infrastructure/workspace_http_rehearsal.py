@@ -164,7 +164,7 @@ def verify(pg, cases_schema, core_schema):
     assert after["workspace_notes"]==original["workspace_notes"] and after["workspace_attachments"]==original["workspace_attachments"]
     assert group not in require_status(client.get(order_url),200)["order"]["groups"]
     detail = require_status(client.get("/api/case",query_string={"id":seeded}),200)
-    require_status(client.patch(endpoint+"/"+seeded,json={"action":"stage","stage":lane_id,"revision":detail["revision"]},headers=headers),400)
+    require_status(client.patch(endpoint+"/"+seeded,json={"action":"stage","stage":lane_id,"revision":detail["revision"]},headers=headers),409)
     hidden = require_status(manager.delete(lane_url+"/monitoring",headers=manager_headers),200)
     assert "monitoring" in hidden["deleted_builtin_lanes"]
     restored = require_status(manager.post(lane_url+"/restore",json={"lane_id":"monitoring"},headers=manager_headers),200)
