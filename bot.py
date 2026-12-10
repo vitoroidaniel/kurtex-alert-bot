@@ -32,10 +32,10 @@ from telegram.request import HTTPXRequest
 from api.legacy_runtime import start_api_thread, stop_api_server
 from backend.core.app_time import CENTRAL_TIMEZONE_LABEL, chicago_timestamp
 from backend.core.config import config
-from backend.core.shift_manager import get_current_shift_name, get_on_shift_admins
-from backend.storage.case_store import async_get_untouched_unassigned_cases, ensure_indexes
-from backend.storage.shift_store import get_on_shift_state
-from backend.storage.user_store import (
+from bot_app.storage import get_current_shift_name, get_on_shift_admins
+from bot_app.storage import async_get_untouched_unassigned_cases, ensure_indexes
+from bot_app.storage import get_on_shift_state
+from bot_app.storage import (
     add_user,
     get_all_users,
     get_user,
@@ -315,7 +315,7 @@ def _web_code_data_dir():
     return Path(os.getenv("DATA_DIR", "/app/data"))
 
 async def cleanup_web_code_messages(ctx):
-    from backend.web_account_codes import due_messages, forget_message
+    from bot_app.storage import due_messages, forget_message
     path = _web_code_data_dir()
     for chat_id, message_id in await asyncio.to_thread(due_messages, path):
         try:
@@ -334,7 +334,7 @@ async def cmd_weblogin(update: Update, ctx):
     if not user or not await asyncio.to_thread(get_user, user.id):
         await update.message.reply_text("This account is not authorized for Kurtex.")
         return
-    from backend.web_account_codes import issue_code, track_message
+    from bot_app.storage import issue_code, track_message
     path = _web_code_data_dir()
     code = await asyncio.to_thread(issue_code, path, user.id)
     msg = await update.message.reply_text(
