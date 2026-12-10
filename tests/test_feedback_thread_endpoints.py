@@ -12,7 +12,7 @@ class IssueCenterAPITests(unittest.TestCase):
         support=(ROOT/'api/routes/support.py').read_text(encoding='utf-8')
         ast.parse(source)
         ast.parse(support)
-        source += '\n' + support
+        source += '\n' + support + '\n' + (ROOT/'api/routes/case_queries.py').read_text(encoding='utf-8')
         for token in (
             'def api_bot_feedback_list():',
             '@app.route("/api/bot/feedback", methods=["GET", "POST"])',
@@ -45,7 +45,7 @@ class IssueCenterAPITests(unittest.TestCase):
         self.assertIn('app.add_handler(get_alert_broadcast_conversation())',bot)
         self.assertIn('app.add_handler(get_report_conversation())',bot)
         self.assertIn('def get_alert_broadcast_conversation()',handler)
-        self.assertIn('get_user(user.id)',handler)
+        self.assertIn('await asyncio.to_thread(get_user, user.id)',handler)
 
 
 if __name__=='__main__':
