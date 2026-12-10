@@ -128,6 +128,7 @@ def attachment_batch(data_dir,store,bucket,key,lock_days,max_files=100,max_bytes
     try:state=json.loads(journal.read_text())
     except (OSError,ValueError):state={}
     copied=0;total=0;pending=0;skipped=0
+    key_id=hashlib.sha256(key).hexdigest()[:16]
     for folder in sorted(root.iterdir()) if root.is_dir() else ():
         if not folder.is_dir() or folder.is_symlink():continue
         for path in sorted(folder.iterdir()):
@@ -135,7 +136,7 @@ def attachment_batch(data_dir,store,bucket,key,lock_days,max_files=100,max_bytes
             if not ATTACHMENT_PATH.fullmatch(rel) or not path.is_file() or path.is_symlink():continue
             try:st=path.stat()
             except FileNotFoundError:continue
-            signature=[st.st_size,st.st_mtime_ns]
+            signature=[st.st_size,st.st_mtime_ns,key_id]
             if st.st_size>MAX_ATTACHMENT_BYTES:
                 skipped+=1;continue
             old=state.get(rel,{})
@@ -143,11 +144,11 @@ def attachment_batch(data_dir,store,bucket,key,lock_days,max_files=100,max_bytes
             pending+=1
             if copied>=max_files or total+st.st_size>max_bytes:continue
             sha=sha_file(path)
-            object_key="encrypted/attachments/"+rel+"/"+sha+".enc"
+            object_key="encrypted/attachments/"+rel+"/"+key_id+"-"+sha+".enc"
             result=put_encrypted(store,bucket,object_key,path,key,lock_days,sha,st.st_size)
             # Only record a file that was actually verified, not one altered during copying.
             after=path.stat()
-            if [after.st_size,after.st_mtime_ns]!=signature:continue
+            if [after.st_size,after.st_mtime_ns,key_id]!=signature:continue
             state[rel]={"signature":signature,"retention_days":lock_days,"object":result}
             temp=journal.with_name("."+journal.name+"."+uuid.uuid4().hex)
             temp.write_text(json.dumps(state))
@@ -155,6 +156,50 @@ def attachment_batch(data_dir,store,bucket,key,lock_days,max_files=100,max_bytes
             copied+=1;total+=st.st_size;pending-=1
     return {"copied":copied,"bytes":total,"pending":pending,"oversized":skipped,"tracked":len(state),
             "scope":"retained local workspace originals only"}
+
+def bucket_attachment_batch(data_dir,source,source_bucket,store,bucket,key,lock_days,max_files=100,max_bytes=512*1024*1024):
+    """Archive original objects even if their local copy is missing. No source mutations."""
+    journal=Path(data_dir)/"offsite_bucket_attachment_index.json"
+    try:state=json.loads(journal.read_text())
+    except (OSError,ValueError):state={}
+    copied=total=pending=oversized=0
+    base="workspace/v1/"
+    key_id=hashlib.sha256(key).hexdigest()[:16]
+    for page in source.get_paginator("list_objects_v2").paginate(Bucket=source_bucket,Prefix=base):
+        for obj in page.get("Contents",[]):
+            name=obj["Key"]
+            if not name.startswith(base):continue
+            rel=name[len(base):]
+            if not ATTACHMENT_PATH.fullmatch(rel):continue
+            size=int(obj["Size"])
+            if size>MAX_ATTACHMENT_BYTES:oversized+=1;continue
+            signature=[str(obj.get("ETag","")),size,str(obj.get("LastModified","")),key_id,lock_days]
+            if state.get(name,{}).get("signature")==signature:continue
+            pending+=1
+            if copied>=max_files or total+size>max_bytes:continue
+            args={"Bucket":source_bucket,"Key":name}
+            if obj.get("ETag"):args["IfMatch"]=obj["ETag"]
+            response=source.get_object(**args)
+            with tempfile.TemporaryDirectory(prefix="kurtex-offsite-attachment-") as tmp:
+                path=Path(tmp)/"original"
+                h=hashlib.sha256();count=0
+                with closing(response["Body"]) as body,path.open("wb") as output:
+                    for chunk in iter(lambda:body.read(CHUNK),b""):
+                        count+=len(chunk)
+                        if count>size:raise ValueError("Attachment size changed")
+                        h.update(chunk);output.write(chunk)
+                sha=h.hexdigest()
+                metadata_sha=response.get("Metadata",{}).get("sha256")
+                if count!=size or (metadata_sha and metadata_sha!=sha):raise ValueError("Attachment source verification failed")
+                object_key="encrypted/attachments/"+rel+"/"+key_id+"-"+sha+".enc"
+                result=put_encrypted(store,bucket,object_key,path,key,lock_days,sha,size)
+            state[name]={"signature":signature,"object":result}
+            temp=journal.with_name("."+journal.name+"."+uuid.uuid4().hex)
+            temp.write_text(json.dumps(state))
+            os.replace(temp,journal)
+            copied+=1;total+=size;pending-=1
+    return {"copied":copied,"bytes":total,"pending":pending,"oversized":oversized,"tracked":len(state),
+            "scope":"primary attachment bucket originals"}
 
 def run(data_dir,prefix):
     from backup_start import offsite_target
@@ -168,6 +213,9 @@ def run(data_dir,prefix):
     store,target=destination
     result=mirror_database(prefix,source,bucket,store,target,key,lock_days)
     result["attachments"]=attachment_batch(data_dir,store,target,key,lock_days)
+    from backend.storage import attachment_bucket
+    if attachment_bucket.enabled():
+        result["bucket_attachments"]=bucket_attachment_batch(data_dir,attachment_bucket.client(),attachment_bucket.bucket(),store,target,key,lock_days)
     return result
 
 def persist_status(data_dir,result):
