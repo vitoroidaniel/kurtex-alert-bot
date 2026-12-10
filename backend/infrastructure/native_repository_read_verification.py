@@ -86,4 +86,35 @@ def verify(pg, root, suffix):
                 raise ValueError("Smart Lists entry mismatch")
             count+=len(rows)
         result["smart_list_reader"]={"verified":True,"active_lists":len(expected),"entries":count}
+    # Construct the real route groups without starting a server or inventing
+    # an account/session. All repository connections are database-read-only.
+    from backend.core.role_policy import ROLE_PERMISSION_DEFAULTS, ROLE_PERMISSION_PAGES
+    from backend.infrastructure.native_services import NativeServices
+    from api.native_app import create_rehearsal_app
+
+    class ReadOnlyMedia:
+        def put_blob(self,raw):
+            raise PermissionError("Rehearsal media writes are disabled")
+
+        def read_blob(self,digest):
+            import hashlib,re
+            if not re.fullmatch(r"[a-f0-9]{64}",digest):
+                raise ValueError("Invalid media digest")
+            path=root/"ai-media"/digest
+            if not path.is_file() or path.is_symlink():
+                raise FileNotFoundError("Verified media object is unavailable")
+            raw=path.read_bytes()
+            if hashlib.sha256(raw).hexdigest()!=digest:
+                raise ValueError("Media checksum mismatch")
+            return raw
+
+    services=NativeServices.from_rehearsal(pg,suffix,media=ReadOnlyMedia(),
+        permission_defaults=ROLE_PERMISSION_DEFAULTS,pages=ROLE_PERMISSION_PAGES)
+    app=create_rehearsal_app(services)
+    result["native_route_composition"]={
+        "registered_routes":len(list(app.url_map.iter_rules())),
+        "read_only":True,
+        "authenticated_requests_exercised":False,
+        "application_ready":False,
+    }
     return result
