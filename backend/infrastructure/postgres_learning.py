@@ -42,7 +42,7 @@ class PostgresLearningStore:
             if old:
                 db.execute("UPDATE lessons SET title=%s,evidence=%s,fingerprint=%s,status='pending',content='',tags='[]',reviewer=NULL,updated_at=%s WHERE id=%s",(title[:160],evidence,digest,now,ident))
             else:
-                db.execute('INSERT INTO lessons (id,source_key,source_type,title,evidence,fingerprint,status,created_at,updated_at,content,tags) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'','[]')',(ident,source_key,source_type,title[:160],evidence,digest,'pending',now,now))
+                db.execute("INSERT INTO lessons (id,source_key,source_type,title,evidence,fingerprint,status,created_at,updated_at,content,tags) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'','[]')",(ident,source_key,source_type,title[:160],evidence,digest,'pending',now,now))
             return ident
     def capture_chat(self,owner,chat,latest_only=False):
         messages=chat.get('messages') or []
