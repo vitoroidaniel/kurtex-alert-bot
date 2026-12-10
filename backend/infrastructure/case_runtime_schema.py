@@ -32,6 +32,11 @@ def prepare(pg,schema,snapshot_directory):
             conn.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN id SET DEFAULT nextval({}::regclass)")
                          .format(t(table),sql.Literal(sequence.as_string(conn))))
             conn.execute(sql.SQL("ALTER SEQUENCE {} OWNED BY {}.id").format(sequence,t(table)))
+        # New deletion archives retain exact normalized child rows as well as
+        # the canonical legacy-compatible recycle record. Historical archives
+        # lacking this evidence cannot be restored by the native path.
+        conn.execute(sql.SQL("CREATE TABLE {} (archive_id bigint PRIMARY KEY, payload text NOT NULL, sha256 text NOT NULL)").format(t("case_recycle_children")))
+        conn.execute(sql.SQL("CREATE INDEX ON {} (case_id,id DESC)").format(t("case_recycle_bin")))
         conn.execute(sql.SQL('CREATE INDEX ON {} (lower(id COLLATE "C") text_pattern_ops)').format(t("cases")))
         for table,columns in (
             ("cases",("agent_id","status","opened_at")),

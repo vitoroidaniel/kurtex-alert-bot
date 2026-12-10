@@ -2,6 +2,7 @@
 import re
 from flask import jsonify,request
 from backend.infrastructure.postgres_board_management import BoardManagement
+from backend.infrastructure.postgres_recovery import Recovery
 from api.routes import workspace_history
 from backend.core.workspace_history import get_global_workspace_history
 from backend.infrastructure.postgres_workspace import is_maintenance_report
@@ -61,7 +62,7 @@ def register(app,services,actor_lookup,read_actor,active_agent):
             return jsonify(error="Confirm deletion and reload the case."),400
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",case_id):return jsonify(error="Invalid case ID."),400
         if data.get("mode")=="permanent":
-            return jsonify(error="Recoverable permanent removal is not enabled until recycle-bin verification."),503
+            return result(lambda:Recovery(services.workspace).archive(actor,case_id,data["revision"]),409)
         if data.get("mode")!="board":return jsonify(error="Invalid deletion option."),400
         return result(lambda:manager.remove(actor,case_id,data["revision"]),409)
 

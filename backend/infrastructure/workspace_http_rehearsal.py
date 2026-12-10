@@ -1021,6 +1021,45 @@ def verify_native_telegram(pg,cases_schema,core_schema,security_schema):
         with pg.transaction() as conn:conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(queue.schema))
 
 
+def verify_recovery(pg,cases_schema,core_schema):
+    from backend.infrastructure.postgres_recovery import Recovery
+    from backend.infrastructure.postgres_workspace import workspace_revision
+    from backend.ai.fleet_expenses import case_total_cents
+    reader=PostgresCaseReader(pg,cases_schema)
+    recovery=Recovery(PostgresWorkspace(pg,cases_schema,core_schema))
+    dev={"id":104,"role":"developer","name":"QA Developer"}
+    agent={"id":101,"role":"agent","name":"QA Agent"}
+    cid="synthetic-case-1"
+    case=reader.get(cid);children=reader.related(cid)
+    before=recovery.diagnostics(True)
+    assert before["cases"]>0
+    try:recovery.archive(agent,cid,workspace_revision(case))
+    except PermissionError:pass
+    else:raise AssertionError("Agent archived a case")
+    try:recovery.archive(dev,cid,"stale")
+    except ValueError:pass
+    else:raise AssertionError("Stale archive accepted")
+    result=recovery.archive(dev,cid,workspace_revision(case))
+    assert result["recoverable"] and reader.get(cid) is None
+    assert any(r["case_id"]==cid and r["recoverable"] for r in recovery.list_deleted())
+    preview=recovery.preview(dev,cid)
+    assert preview["financial_cents"]==case_total_cents(case)
+    try:recovery.restore(dev,cid,preview["archive_id"],"wrong",preview["child_checksum"])
+    except ValueError:pass
+    else:raise AssertionError("Bad checksum accepted")
+    assert reader.get(cid) is None
+    restored=recovery.restore(dev,cid,preview["archive_id"],preview["checksum"],preview["child_checksum"])
+    current=reader.get(cid);after=reader.related(cid)
+    assert restored["changed"] and case_total_cents(current)==case_total_cents(case)
+    assert current["workspace_notes"]==case["workspace_notes"] and current["workspace_attachments"]==case["workspace_attachments"]
+    assert after["notes"]==children["notes"] and after["attachments"]==children["attachments"]
+    assert not any(r["case_id"]==cid for r in recovery.list_deleted())
+    try:recovery.restore(dev,cid,preview["archive_id"],preview["checksum"],preview["child_checksum"])
+    except ValueError:pass
+    else:raise AssertionError("Restore overwrote active case")
+    assert recovery.diagnostics(True)["financial_cents"]==before["financial_cents"]
+
+
 def run():
     url, redis_url, private_only = settings()
     suffix = uuid.uuid4().hex
@@ -1044,6 +1083,7 @@ def run():
             verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema)
             verify_board_management(pg,cases_schema,core_schema)
             verify_native_telegram(pg,cases_schema,core_schema,security_schema)
+            verify_recovery(pg,cases_schema,core_schema)
         finally:
             with pg.transaction() as conn:
                 for schema in ("kurtex_sheets_"+suffix,"kurtex_ai_"+suffix,aux_schema, security_schema, cases_schema, core_schema):

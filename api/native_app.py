@@ -12,7 +12,7 @@ from api import native_chat
 from api.routes import native_generation
 from api.native_login import register_native_login
 from api.routes import native_queries,native_security,native_knowledge
-from api.routes import native_realtime,native_telegram
+from api.routes import native_realtime,native_telegram,native_developer
 from backend.core.app_time import chicago_now
 from backend.infrastructure.native_services import NativeServices, ReadOnlyTransactions
 from api.routes import preferences, notifications, smart_lists, fleet_sheets, knowledge_notes, parts_catalog, native_workspace, shifts
@@ -118,6 +118,7 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
     native_team.register(app,services)
     native_security.register(app,services)
     native_support.register(app,services)
+    native_developer.register(app,services)
     native_telegram.register(app,services,bot_token=login[0] if login else None,provider=telegram_provider,queue=telegram_queue)
 
     def attachment_actor(*,write=False):
