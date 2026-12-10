@@ -42,3 +42,9 @@ Railway deployment `3c852a3d-ea22-4b66-b52d-672094eba063` successfully completed
 Fresh Railway volume backups created 2026-12-10 at 18:16 UTC: legacy production `11e5a654-f372-4b2e-a40d-595ef4ee4880` (1716 MB), PostgreSQL `24974f40-2cec-43a0-ab00-b0269a31da1c` (1011 MB), both with no automatic expiration. These are pre-release safeguards; neither supersedes a coordinated final write-frozen snapshot.
 
 The deployment exposed a missing PostgreSQL driver and a Python syntax error in the native learning repository; both corrected. Native module imports are now preflighted before copying any backup records, and a blocking Python compile step was added to CI. The importer is pinned to its successful commit; do not redeploy or restart it to avoid producing unnecessary candidate copies.
+
+## Candidate-specific original media reconciliation — 2026-12-10
+
+Private verifier deployment `ec55a9cd-0fa8-4e43-8659-1234bb68c255` matched the exact retained candidate manifest digest `17a4d72b535afe1e0632ba27a2dcc908eeca9d8427745cdabfbe52af4596a58a`. All 566 referenced workspace originals and historical versions matched independently recorded SHA-256 receipts and lengths; 574 historical ledger entries were present. No objects were written or deleted. Telegram media, AI media, support files and other local volume files remain outside this verification scope. This evidence does not establish complete media coverage or authorize cutover.
+
+Native Live Board snapshot/delta queries and shift routes have been connected in the read-only factory; their authenticated behavior has not yet been verified on the retained candidate. The next importer now prepares core audit sequence watermarks and checks board read parity. Do not promote the online candidate or remove the SQLite writer until the final write-frozen reconciliation and full runtime compatibility gates pass.
