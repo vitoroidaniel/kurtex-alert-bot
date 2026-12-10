@@ -151,7 +151,8 @@ def verify_parts_http(pg):
         assert not parts.jobs._finish_item(jid,lease,index,record,draft,False)
         assert parts.jobs._next_item(jid,lease) is None
         assert req("GET",base+"/import-job")["job"]["status"]=="complete"
-        assert req("GET",base+"?q=QA-9002")["total"]==1
+        # Fuzzy search can return neighboring part numbers; verify exact identity.
+        assert sum(i["part_number"]=="QA-9002" for i in req("GET",base+"?q=QA-9002")["items"])==1
         req("DELETE",url,uid="101")
         req("GET",url,status=404)
     finally:

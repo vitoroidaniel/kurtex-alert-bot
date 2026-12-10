@@ -546,6 +546,67 @@ def verify_native_attachments(pg,cases_schema,core_schema):
     assert reader.get(cid)["amount"]==old["amount"] and reader.get(cid)["workspace_notes"]==old["workspace_notes"]
 
 
+def verify_support(pg,core_schema,security_schema):
+    from api.routes import native_support,notifications
+    services=SimpleNamespace(roster=PostgresRoster(pg,core_schema),
+        accounts=PostgresBoardPreferences(pg,core_schema),
+        security=PostgresWebSecurity(pg,security_schema),
+        permissions=PostgresPermissions(pg,core_schema,ROLE_PERMISSION_DEFAULTS,ROLE_PERMISSION_PAGES))
+    services.roster.add_user(106,"Support QA","support_qa","agent")
+    app=Flask(__name__)
+    app.config.update(TESTING=True,SECRET_KEY=secrets.token_urlsafe(32))
+    register_session_guard(app,services,test_writes=(
+        ("POST","api_native_support_list"),("PATCH","api_native_support_item"),
+        ("DELETE","api_native_support_item"),("POST","api_native_support_messages"),
+        ("POST","api_native_support_releases"),("POST","api_notification_seen"),("POST","api_notifications_seen_all")))
+    native_support.register(app,services)
+    notifications.register(app,None,lambda:str(g.native_actor["id"]),lambda:g.native_actor["role"]=="developer",repository=services.accounts)
+    def signed(uid):
+        client=app.test_client()
+        csrf=secrets.token_urlsafe(32)
+        with client.session_transaction() as state:
+            state.update(user={"id":uid},web_session_id=services.security.issue(uid,"fixture"),workspace_csrf=csrf)
+        return client,{"X-Workspace-CSRF":csrf}
+    agent,ah=signed(101)
+    manager,mh=signed(102)
+    developer,dh=signed(104)
+    other,oh=signed(106)
+    base="/api/bot/feedback"
+    require_status(agent.get(base),403)
+    data={"category":"bug","message":"Synthetic support ticket"}
+    require_status(agent.post(base,json=data),403)
+    item=require_status(agent.post(base,json=data,headers=ah),201)["item"]
+    fid=item["id"]
+    url=base+"/"+fid
+    assert any(x["id"]==fid for x in require_status(agent.get(base+"/mine"),200)["items"])
+    require_status(other.get(url+"/messages"),404)
+    require_status(other.post(url+"/messages",json={"message":"Intrusion"},headers=oh),404)
+    require_status(manager.post(url+"/messages",json={"message":"Checking the issue"},headers=mh),200)
+    require_status(agent.post(url+"/messages",json={"message":"More details"},headers=ah),200)
+    assert len(require_status(agent.get(url+"/messages"),200)["items"])==2
+    require_status(manager.patch(url,json={"status":"resolved"},headers=mh),400)
+    require_status(manager.patch(url,json={"status":"resolved","resolution_reason":"Fixed","internal_note":"Private QA"},headers=mh),200)
+    mine=next(x for x in require_status(agent.get(base+"/mine"),200)["items"] if x["id"]==fid)
+    assert "internal_note" not in mine and mine["status"]=="resolved"
+    require_status(agent.post(url+"/messages",json={"message":"Locked"},headers=ah),409)
+    require_status(manager.delete(url,headers=mh),409)
+    require_status(manager.patch(url,json={"status":"open"},headers=mh),200)
+    releases="/api/dashboard/releases"
+    release={"title":"Synthetic release","body":"QA release details","version":"QA"}
+    require_status(manager.post(releases,json=release,headers=mh),403)
+    require_status(developer.post(releases,json=release,headers=dh),201)
+    assert require_status(agent.get(releases),200)["items"][0]["title"]==release["title"]
+    alerts=require_status(agent.get("/api/notifications"),200)
+    notification=next(x for x in alerts["items"] if x.get("type")=="release_update")
+    assert not notification["seen"]
+    require_status(other.post("/api/notifications/"+notification["id"]+"/seen",headers=oh),200)
+    assert not next(x for x in require_status(agent.get("/api/notifications"),200)["items"] if x["id"]==notification["id"])["seen"]
+    require_status(agent.post("/api/notifications/seen-all",headers=ah),200)
+    assert require_status(agent.get("/api/notifications"),200)["unseen"]==0
+    require_status(manager.delete(url,headers=mh),200)
+    require_status(agent.get(url+"/messages"),404)
+
+
 def run():
     url, _, private_only = settings()
     suffix = uuid.uuid4().hex
@@ -563,6 +624,7 @@ def run():
             verify_native_sessions(pg, cases_schema, core_schema, security_schema)
             verify_native_login(pg, cases_schema, core_schema, security_schema, aux_schema)
             verify_native_attachments(pg,cases_schema,core_schema)
+            verify_support(pg,core_schema,security_schema)
         finally:
             with pg.transaction() as conn:
                 for schema in (aux_schema, security_schema, cases_schema, core_schema):

@@ -7,7 +7,7 @@ all existing endpoint contracts are connected.
 """
 from flask import Flask, g, jsonify
 from api.native_session import register_session_guard
-from api.routes import native_attachments, native_team, parts_import
+from api.routes import native_attachments, native_team, parts_import, native_support
 from api import native_chat
 from backend.core.app_time import chicago_now
 from backend.infrastructure.native_services import NativeServices
@@ -77,6 +77,7 @@ def create_rehearsal_app(services, *, session_secret=None, attachment_storage=No
                     chicago_now,repository=services.roster)
     native_workspace.register(app,services)
     native_team.register(app,services)
+    native_support.register(app,services)
 
     def attachment_actor(*,write=False):
         actor=g.native_actor
