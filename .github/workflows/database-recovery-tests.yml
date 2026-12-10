@@ -1,7 +1,7 @@
 name: Database recovery tests
 on:
   push:
-    branches: [master, database-recovery-console, database-safety-gate, data-protection-phase-2]
+    branches: [master, database-recovery-console, database-safety-gate, data-protection-phase-2, security-center-v1]
   pull_request:
     branches: [master]
 permissions:
@@ -20,3 +20,5 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_expense_compatibility.py' -v
 
       - run: python -m unittest discover -s tests -p 'test_migration_guard.py' -v
+
+      - run: python -m unittest discover -s tests -p 'test_web_security.py' -v
