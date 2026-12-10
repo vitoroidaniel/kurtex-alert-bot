@@ -12,7 +12,7 @@ from psycopg import sql
 from backend.core.app_time import chicago_now
 from backend.core.chat_presentation import chat_title, strip_live_board_context
 from backend.infrastructure.native_services import NativeServices
-from api.routes import preferences, notifications, smart_lists, fleet_sheets, knowledge_notes, parts_catalog, ai_chats, native_workspace
+from api.routes import preferences, notifications, smart_lists, fleet_sheets, knowledge_notes, parts_catalog, ai_chats, native_workspace, shifts
 
 
 def create_rehearsal_app(services, *, session_secret=None):
@@ -92,6 +92,21 @@ def create_rehearsal_app(services, *, session_secret=None):
         unavailable,lambda:services.chats,lambda:False,lambda:"",
         lambda:g.native_actor["role"]=="developer",unavailable)
 
+    from backend.core.shift_presentation import shifts_payload
+
+    def shift_actor(*,write=False):
+        actor=g.native_actor
+        if write or (actor["role"] not in ("developer","super_admin")
+                     and not g.native_pages.intersection(("shifts","agents","cases"))):
+            return None,(jsonify(error="Access denied."),403)
+        return actor,None
+
+    def shift_name(state):
+        return ", ".join(s["name"] for s in state["active_shifts"]) if state["active_shifts"] else (
+            "Off Hours" if state["has_configured_shifts"] else "No Shifts Configured")
+
+    shifts.register(app,shift_actor,lambda actor:shifts_payload(actor,services.roster,shift_name=shift_name),
+                    chicago_now,repository=services.roster)
     native_workspace.register(app,services)
 
     @app.get("/health/live")
