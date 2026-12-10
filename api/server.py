@@ -57,6 +57,23 @@ def _api_session_secret() -> str:
 app = Flask(__name__, template_folder=str(Path(__file__).resolve().parents[1] / "templates"),
             static_folder=str(Path(__file__).resolve().parents[1] / "static"))
 app.secret_key = _api_session_secret()
+from backend.storage import web_security
+web_security.initialize(DATA_DIR)
+
+@app.before_request
+def validate_registered_web_session():
+    user = session.get("user")
+    if not user:
+        return None
+    try:
+        active = web_security.valid(DATA_DIR,user["id"],session.get("web_session_id"))
+    except Exception:
+        return jsonify(error="Session verification unavailable."),503
+    if not active:
+        session.clear()
+        if request.path.startswith("/api/"):
+            return jsonify(error="Session expired or revoked. Sign in again."),401
+
 sock = Sock(app)
 app.config["MAX_CONTENT_LENGTH"] = 82 * 1024 * 1024
 web_login_complete = register_web_sso(app, DATA_DIR, lambda: _current_allowed_pages())
@@ -2597,6 +2614,7 @@ def _finish_web_login(user_id, stored, data, remember):
         "photo_url": data.get("photo_url", ""), "role": stored.get("role", "agent"),
     }
     session["workspace_csrf"] = secrets.token_urlsafe(32)
+    session["web_session_id"] = web_security.issue(DATA_DIR,user_id,"backend")
     response = web_login_complete(user_id)
     if response is None:
         response = redirect("/")
@@ -2636,6 +2654,10 @@ def _web_login_csrf_valid():
 
 @app.route("/auth/telegram", methods=["GET", "POST"])
 def telegram_auth():
+    if not web_security.attempt(DATA_DIR,"login-telegram:"+str(request.remote_addr),limit=40):
+        from backend.storage import security_events
+        security_events.record(DATA_DIR,"","login throttled","denied")
+        return "Too many sign-in attempts. Retry in five minutes.",429
     if request.method == "POST":
         if not _web_login_csrf_valid():
             return redirect("/login?account=new&error=invalid")
@@ -2663,6 +2685,10 @@ def telegram_auth():
 
 @app.post("/auth/account-code")
 def account_code_login():
+    if not web_security.attempt(DATA_DIR,"login-code:"+str(request.remote_addr),limit=20):
+        from backend.storage import security_events
+        security_events.record(DATA_DIR,"","login throttled","denied")
+        return "Too many sign-in attempts. Retry in five minutes.",429
     if not _web_login_csrf_valid():
         return redirect("/login?error=invalid&switch=1")
     from backend.web_account_codes import consume_code
@@ -2673,12 +2699,18 @@ def account_code_login():
     uid = consume_code(DATA_DIR, request.form.get("code", "").strip(), int(selected) if selected else None)
     stored = get_user(uid) if uid else None
     if not stored:
+        from backend.storage import security_events
+        security_events.record(DATA_DIR,"","login rejected","denied")
         return redirect("/login?" + urllib.parse.urlencode({"error": "code", "account": selected or "new", "method": "code"}))
     return _finish_web_login(uid, stored, {}, request.form.get("remember") == "1")
 
 
 @app.post("/auth/remembered")
 def remembered_account_login():
+    if not web_security.attempt(DATA_DIR,"login-remember:"+str(request.remote_addr),limit=40):
+        from backend.storage import security_events
+        security_events.record(DATA_DIR,"","login throttled","denied")
+        return "Too many sign-in attempts. Retry in five minutes.",429
     if not _web_login_csrf_valid():
         return redirect("/login?error=invalid&switch=1")
     selected = request.form.get("account", "")
@@ -2720,6 +2752,10 @@ def forget_account():
 
 @app.route("/logout")
 def logout():
+    user=session.get("user") or {}
+    token=session.get("web_session_id")
+    if user.get("id") and token:
+        web_security.revoke(DATA_DIR,user["id"],web_security.digest(token))
     session.clear()
     return redirect("/login")
 
@@ -2930,6 +2966,64 @@ def _developer_only():
     return user.get("role") == "developer" or _current_viewer_role(user) == "developer"
 
 
+@app.route("/api/developer/security", methods=["POST"])
+def api_developer_security():
+    from backend.storage import security_events
+    from backend.web_account_codes import consume_code
+    actor=session.get("user") or {}
+    uid=actor.get("id")
+    if not uid:
+        return jsonify(error="Sign in required."),401
+    with kurtex_db.read_conn(DATA_DIR) as conn:
+        row=conn.execute("SELECT role FROM users WHERE id=?",(uid,)).fetchone()
+    if not row or row["role"]!="developer":
+        return jsonify(error="Developer permission required."),403
+    csrf=_feedback_csrf_error()
+    if csrf:
+        return csrf
+    data=request.get_json(silent=True)
+    if not isinstance(data,dict):
+        return jsonify(error="Invalid request."),400
+    token=session.get("web_session_id")
+    registered=web_security.registered(DATA_DIR,uid,token)
+    configured=web_security.enabled(DATA_DIR,uid)
+    command=data.get("command")
+    if command=="status":
+        return jsonify(registered=registered,totp_enabled=configured,
+                       elevated=registered and session.get("security_verified_until",0)>time.time(),
+                       sessions=web_security.list_sessions(DATA_DIR,uid,token),
+                       events=security_events.recent(DATA_DIR))
+    if not registered:
+        return jsonify(error="Sign out and sign in again to register this browser."),403
+    if command=="enroll":
+        if configured:
+            return jsonify(error="Authenticator already enabled."),409
+        if not web_security.attempt(DATA_DIR,"enroll:"+str(uid),limit=5):
+            return jsonify(error="Too many attempts. Retry in five minutes."),429
+        if consume_code(DATA_DIR,data.get("telegram_code",""),int(uid))!=int(uid):
+            security_events.record(DATA_DIR,uid,"authenticator enrollment","denied")
+            return jsonify(error="Use a fresh Kurtex Telegram sign-in code."),403
+        seed=web_security.enrollment(DATA_DIR,uid,app.secret_key)
+        return jsonify(secret=seed,expires_in=600)
+    if command in ("confirm enrollment","verify"):
+        if not web_security.verify(DATA_DIR,uid,app.secret_key,data.get("code"),enroll=command=="confirm enrollment"):
+            security_events.record(DATA_DIR,uid,"authenticator verification","denied")
+            return jsonify(error="Invalid, expired or previously used code. Try a new code."),403
+        session["security_verified_until"]=int(time.time())+web_security.STEP_TTL
+        security_events.record(DATA_DIR,uid,"authenticator verification","success")
+        return jsonify(ok=True)
+    if command=="revoke":
+        if not configured or session.get("security_verified_until",0)<=time.time():
+            return jsonify(error="Enable and verify your authenticator first."),403
+        target=data.get("session_id")
+        if target==web_security.digest(token):
+            return jsonify(error="Use Sign out to end your current session."),400
+        if not web_security.revoke(DATA_DIR,uid,target):
+            return jsonify(error="Session not found."),404
+        security_events.record(DATA_DIR,uid,"session revoke","success")
+        return jsonify(ok=True)
+    return jsonify(error="Unsupported operation."),400
+
 @app.route("/api/developer/database", methods=["POST"])
 def api_developer_database():
     from backend.storage import backup_ops as ops, security_events
@@ -2994,6 +3088,8 @@ def api_developer_database():
             result["token"] = signer.dumps({"actor":str(actor["id"]), "prefix":prefix, "case_id":cid, "group":group,
                                            "revision":result.pop("revision"), "checksum":result.pop("checksum")})
         elif cmd == "restore apply":
+            if web_security.enabled(DATA_DIR,actor["id"]) and (not web_security.registered(DATA_DIR,actor["id"],session.get("web_session_id")) or session.get("security_verified_until",0)<=time.time()):
+                return jsonify(error="Verify your authenticator in Security Center before restoring."),403
             if data.get("confirm") is not True:
                 raise ValueError("Explicit restore confirmation is required.")
             try:

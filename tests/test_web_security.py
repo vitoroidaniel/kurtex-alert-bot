@@ -1,0 +1,58 @@
+import tempfile
+import unittest
+from unittest.mock import patch
+from backend.storage import web_security as w
+
+class WebSecurityTests(unittest.TestCase):
+    def test_sessions_and_revocation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w.initialize(tmp)
+            a=w.issue(tmp,42,"desktop")
+            b=w.issue(tmp,42,"mobile")
+            c=w.issue(tmp,43,"desktop")
+            self.assertTrue(w.valid(tmp,42,a))
+            self.assertFalse(w.valid(tmp,43,a))
+            self.assertFalse(w.revoke(tmp,42,w.digest(c)))
+            self.assertEqual(len(w.list_sessions(tmp,42,a)),2)
+            self.assertTrue(w.revoke(tmp,42,w.digest(b)))
+            self.assertFalse(w.valid(tmp,42,b))
+            self.assertTrue(w.valid(tmp,42,a))
+            self.assertTrue(w.valid(tmp,43,c))
+
+    def test_legacy_grace_is_not_extended_on_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(w.time,"time",return_value=1000000):
+                w.initialize(tmp)
+                self.assertTrue(w.valid(tmp,42,None))
+            with patch.object(w.time,"time",return_value=1000000+w.GRACE+1):
+                w.initialize(tmp)
+                self.assertFalse(w.valid(tmp,42,None))
+
+    def test_login_throttle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(w.time,"time",return_value=1000000):
+                self.assertTrue(w.attempt(tmp,"test",limit=2))
+                self.assertTrue(w.attempt(tmp,"test",limit=2))
+                self.assertFalse(w.attempt(tmp,"test",limit=2))
+                self.assertTrue(w.attempt(tmp,"other",limit=2))
+            with patch.object(w.time,"time",return_value=1000301):
+                self.assertTrue(w.attempt(tmp,"test",limit=2))
+
+    def test_totp_enrollment_and_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w.initialize(tmp)
+            with patch.object(w.time,"time",return_value=1000000):
+                seed=w.enrollment(tmp,42,"key")
+                self.assertFalse(w.enabled(tmp,42))
+                code=w.code_at(seed,1000000//30)
+                self.assertTrue(w.verify(tmp,42,"key",code,enroll=True))
+                self.assertTrue(w.enabled(tmp,42))
+                self.assertFalse(w.verify(tmp,42,"key",code))
+                with self.assertRaises(ValueError):
+                    w.enrollment(tmp,42,"key")
+            with patch.object(w.time,"time",return_value=1000030):
+                self.assertTrue(w.verify(tmp,42,"key",w.code_at(seed,1000030//30)))
+
+    def test_rfc_totp_vector(self):
+        # RFC 6238 SHA-1 vector, six-digit truncation.
+        self.assertEqual(w.code_at("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",1),"287082")
