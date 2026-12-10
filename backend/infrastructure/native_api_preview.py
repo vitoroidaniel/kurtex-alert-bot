@@ -71,16 +71,6 @@ def main():
                     return jsonify(role="native-api-preview",application_ready=False),503
             app.add_url_rule("/health/infrastructure","preview_infrastructure",infrastructure,methods=["GET"])
             app.add_url_rule("/health/ready","preview_not_ready",lambda:(jsonify(application_ready=False),503),methods=["GET"])
-            # The original before_request rejects every route except health
-            # without a signing key. Exempt only these non-sensitive probes.
-            checks=app.before_request_funcs[None]
-            original=checks[0]
-            from flask import request
-            def validate():
-                if request.endpoint in ("preview_infrastructure","preview_not_ready"):
-                    return None
-                return original()
-            checks[0]=validate
             print("[NATIVE API PREVIEW] "+json.dumps({"database":database,"import_id":import_id,
                 "cases_in_backup":report["cases"],"active_board_cases":board["total"],"users":len(roster),
                 "registered_routes":len(list(app.url_map.iter_rules())),
