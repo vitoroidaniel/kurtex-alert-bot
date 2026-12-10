@@ -17,6 +17,7 @@ from backend.infrastructure.postgres_case_lifecycle import PostgresCaseLifecycle
 from backend.infrastructure.postgres_case_attachments import PostgresCaseAttachments
 from backend.infrastructure.postgres_case_expenses import PostgresCaseExpenses
 from backend.infrastructure.postgres_board_preferences import PostgresBoardPreferences
+from backend.infrastructure.postgres_board_configuration import PostgresBoardConfiguration
 from backend.infrastructure.postgres_roster import PostgresRoster
 from backend.infrastructure.postgres_active_alerts import PostgresActiveAlerts
 from backend.infrastructure.postgres_permissions import PostgresPermissions, PostgresSecurityAudit
@@ -53,6 +54,7 @@ class NativeServices:
     attachments: PostgresCaseAttachments
     expenses: PostgresCaseExpenses
     accounts: PostgresBoardPreferences
+    board_configuration: PostgresBoardConfiguration
     roster: PostgresRoster
     alerts: PostgresActiveAlerts
     permissions: PostgresPermissions
@@ -95,6 +97,7 @@ class NativeServices:
             attachments=PostgresCaseAttachments(pg,domain,core,is_maintenance_report=is_maintenance_report),
             expenses=PostgresCaseExpenses(pg,domain,can_edit=workspace_can_edit,revision=workspace_revision),
             accounts=PostgresBoardPreferences(pg,core),
+            board_configuration=PostgresBoardConfiguration(pg,domain,core),
             roster=PostgresRoster(pg,core),
             alerts=PostgresActiveAlerts(pg,import_id),
             permissions=PostgresPermissions(pg,core,permission_defaults,pages),

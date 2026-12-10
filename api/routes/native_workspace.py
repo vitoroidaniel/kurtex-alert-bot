@@ -11,6 +11,7 @@ from backend.core.case_presentation import case_local_date, fmt_dt, fmt_secs, se
 from backend.core.case_snapshot import DataUnavailable, normalize
 from backend.core.issue_categories import DEFAULT_ISSUE_CATEGORIES, _sanitize_issue_categories, infer_issue_category
 from backend.infrastructure.postgres_workspace import workspace_can_edit, workspace_revision
+from backend.infrastructure.postgres_board_configuration import OrderConflict
 
 def can_manage(case,actor):
     role=actor["role"]
@@ -58,6 +59,65 @@ def register(app,services):
         if not isinstance(token,str) or not token or not hmac.compare_digest(token,request.headers.get("X-Workspace-CSRF","")):
             return None,(jsonify(error="Reload the page before updating reports."),403)
         return actor,None
+
+    # Both the read-only preview and writable isolated fixture use this
+    # repository. The preview's transaction provider still forbids all writes.
+    configuration = services.board_configuration
+
+    def read_actor():
+        actor = getattr(g, "native_actor", None)
+        if not actor:
+            return None, (jsonify(error="Please sign in again."), 401)
+        if "cases" not in g.native_pages:
+            return None, (jsonify(error="Access denied."), 403)
+        return actor, None
+
+    @app.route("/api/workspace/order", methods=["GET", "PUT"])
+    def api_native_workspace_order():
+        actor, error = read_actor() if request.method == "GET" else actor_lookup()
+        if error:
+            return error
+        if request.method == "GET":
+            return jsonify(configuration.snapshot())
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(error="Provide a card order."), 400
+        try:
+            result = configuration.save_order(data.get("group"), data.get("ids"), data.get("version"), actor=actor)
+            return jsonify(order=result)
+        except OrderConflict as exc:
+            return jsonify(error=str(exc), order=configuration.snapshot()["order"]), 409
+        except PermissionError as exc:
+            return jsonify(error=str(exc)), 403
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+
+    @app.post("/api/workspace/order/reset")
+    def api_native_workspace_order_reset():
+        actor, error = actor_lookup()
+        if error:
+            return error
+        try:
+            return jsonify(ok=True, order=configuration.reset_order(actor=actor))
+        except PermissionError as exc:
+            return jsonify(error=str(exc)), 403
+
+    @app.get("/api/workspace/lanes")
+    def api_native_workspace_lanes():
+        actor, error = read_actor()
+        if error:
+            return error
+        data = configuration.snapshot()
+        return jsonify(ok=True, lanes=data["custom_lanes"], deleted_builtin_lanes=data["deleted_builtin_lanes"],
+                       lane_labels=data["lane_labels"], lane_colors=data["lane_colors"])
+
+    @app.get("/api/workspace/categories")
+    def api_native_workspace_categories():
+        actor, error = read_actor()
+        if error:
+            return error
+        return jsonify(ok=True, categories=configuration.snapshot()["issue_categories"],
+                       can_manage=actor["role"] in ("developer", "super_admin"))
 
     def allowed_stage(value):
         return str(value or "").strip() in {"",*BUILTIN_STAGES,*(x["id"] for x in services.documents.custom_lanes())}

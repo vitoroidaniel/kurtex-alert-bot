@@ -16,6 +16,7 @@ from backend.infrastructure.case_domain_rehearsal import fixture
 from backend.infrastructure.case_runtime_schema import prepare
 from backend.infrastructure.postgres import Postgres
 from backend.infrastructure.postgres_case_reader import PostgresCaseReader
+from backend.infrastructure.postgres_board_configuration import PostgresBoardConfiguration
 from backend.infrastructure.postgres_case_lifecycle import PostgresCaseLifecycle
 from backend.infrastructure.postgres_documents import PostgresDocuments
 from backend.infrastructure.postgres_roster import PostgresRoster
@@ -29,6 +30,7 @@ def fixture_app(pg, cases_schema, core_schema):
         documents=PostgresDocuments(pg, core_schema),
         roster=PostgresRoster(pg, core_schema),
         workspace=PostgresWorkspace(pg, cases_schema, core_schema),
+        board_configuration=PostgresBoardConfiguration(pg, cases_schema, core_schema),
     )
     services.roster.add_user(101, "Synthetic Agent", "test_agent", "agent")
     app = Flask(__name__)
@@ -74,6 +76,21 @@ def verify(pg, cases_schema, core_schema):
     require_status(app.test_client().post(endpoint, json=payload), 401)
     require_status(client.post(endpoint, json=payload), 403)
     require_status(forbidden.post(endpoint, json=payload, headers=forbidden_headers), 403)
+
+    order_url = "/api/workspace/order"
+    require_status(forbidden.get(order_url), 403)
+    initial = require_status(client.get(order_url), 200)
+    require_status(client.get("/api/workspace/lanes"), 200)
+    require_status(client.get("/api/workspace/categories"), 200)
+    payload_order = {"group": "agent_workflow:agent:101", "ids": ["synthetic-case-1"],
+                     "version": initial["order"]["version"]}
+    require_status(client.put(order_url, json=payload_order), 403)
+    require_status(client.put(order_url, json={**payload_order, "ids":["synthetic-case-2"]}, headers=headers), 400)
+    changed = require_status(client.put(order_url, json=payload_order, headers=headers), 200)
+    assert changed["order"]["groups"][payload_order["group"]] == payload_order["ids"]
+    require_status(client.put(order_url, json=payload_order, headers=headers), 409)
+    require_status(client.post(order_url + "/reset", headers=headers), 403)
+    assert require_status(client.get(order_url), 200)["order"] == changed["order"]
 
     report = require_status(
         client.get("/api/report", query_string={"period": "custom", "from": "2026-12-10", "to": "2026-12-10"}),

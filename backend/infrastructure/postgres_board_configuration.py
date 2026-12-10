@@ -1,0 +1,123 @@
+"""PostgreSQL-backed Live Board ordering and configuration reads.
+
+Uses the migrated core kv_state and case tables. All order changes are
+versioned, validate lane membership, and commit with the board watermark.
+No SQLite fallback.
+"""
+import json
+import re
+from psycopg import sql
+from backend.core.board_lane_rules import BUILTIN_STAGES, _sanitize_custom_lanes
+from backend.core.issue_categories import DEFAULT_ISSUE_CATEGORIES, _sanitize_issue_categories
+
+ORDER = "workspace_manual_order_v1"
+CUSTOM = "workspace_custom_lanes_v1"
+DELETED = "workspace_deleted_builtin_lanes_v1"
+LABELS = "workspace_lane_labels_v1"
+COLORS = "workspace_lane_colors_v1"
+CATEGORIES = "workspace_issue_categories_v1"
+KEYS = (ORDER, CUSTOM, DELETED, LABELS, COLORS, CATEGORIES)
+AGENT = re.compile(r"agent_workflow:agent:[0-9]{1,20}")
+LABEL = re.compile(r"(?:agent:[0-9]{1,20}|legacy:.{1,48}|[a-z0-9_]{1,40})")
+
+
+class OrderConflict(RuntimeError):
+    pass
+
+
+class PostgresBoardConfiguration:
+    def __init__(self, pg, domain, core):
+        if not re.fullmatch(r"kurtex_domain_[a-f0-9]{32}", domain) or core != "kurtex_core_" + domain.removeprefix("kurtex_domain_"):
+            raise ValueError("Matching native case and core schemas required")
+        self.pg = pg
+        self.cases = sql.Identifier(domain, "cases")
+        self.state = sql.Identifier(core, "kv_state")
+        self.meta = sql.Identifier(core, "meta")
+        self.lock_key = core + ":board-order"
+
+    def _records(self, conn):
+        rows = conn.execute(sql.SQL("SELECT key,version,data_json FROM {} WHERE key=ANY(%s)").format(self.state),
+                            (list(KEYS),)).fetchall()
+        return {row["key"]: (int(row["version"]), json.loads(row["data_json"])) for row in rows}
+
+    @staticmethod
+    def _order(records):
+        version, groups = records.get(ORDER, (0, {}))
+        if not isinstance(groups, dict):
+            raise ValueError("Stored board order is invalid")
+        return {"version": version, "groups": groups}
+
+    def snapshot(self):
+        with self.pg.transaction(read_only=True) as conn:
+            records = self._records(conn)
+        def value(key, default):
+            return records.get(key, (0, default))[1]
+        labels, colors = value(LABELS, {}), value(COLORS, {})
+        deleted = value(DELETED, [])
+        if not isinstance(labels, dict) or not isinstance(colors, dict) or not isinstance(deleted, list):
+            raise ValueError("Stored board configuration is invalid")
+        return {
+            "order": self._order(records),
+            "custom_lanes": _sanitize_custom_lanes(value(CUSTOM, [])),
+            "deleted_builtin_lanes": list(dict.fromkeys(x for x in deleted if isinstance(x, str) and x in BUILTIN_STAGES)),
+            "lane_labels": {k: " ".join(str(v or "").split())[:40] for k,v in labels.items()
+                            if LABEL.fullmatch(k) and " ".join(str(v or "").split())},
+            "lane_colors": {k: str(v).strip() for k,v in colors.items()
+                            if LABEL.fullmatch(k) and re.fullmatch(r"#[0-9a-fA-F]{6}", str(v or "").strip())},
+            "issue_categories": _sanitize_issue_categories(value(CATEGORIES, list(DEFAULT_ISSUE_CATEGORIES))),
+        }
+
+    def _persist(self, conn, version, groups):
+        conn.execute(sql.SQL("INSERT INTO {} (key,version,data_json) VALUES(%s,%s,%s) "
+                             "ON CONFLICT(key) DO UPDATE SET version=excluded.version,data_json=excluded.data_json").format(self.state),
+                     (ORDER, version, json.dumps(groups, separators=(",", ":"))))
+        conn.execute(sql.SQL("INSERT INTO {} AS current_meta (key,value) VALUES('cases_version','1') "
+                             "ON CONFLICT(key) DO UPDATE SET value=(current_meta.value::bigint+1)::text").format(self.meta))
+        return {"version": version, "groups": groups}
+
+    def save_order(self, group, ids, expected_version, *, actor):
+        if actor.get("role") not in ("agent", "super_admin", "developer"):
+            raise PermissionError("Access denied.")
+        if not isinstance(group, str) or len(group)>100:
+            raise ValueError("Invalid board column.")
+        if not isinstance(ids, list) or len(ids)>500 or any(not isinstance(i,str) or not 1<=len(i)<=100 for i in ids):
+            raise ValueError("Choose up to 500 valid case IDs.")
+        if len(set(ids)) != len(ids):
+            raise ValueError("The card order has repeated case IDs.")
+        if type(expected_version) is not int or expected_version<0:
+            raise ValueError("Invalid order version.")
+        with self.pg.transaction() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (self.lock_key,))
+            records = self._records(conn)
+            stages = set(BUILTIN_STAGES) | {x["id"] for x in _sanitize_custom_lanes(records.get(CUSTOM,(0,[]))[1])}
+            stage = group.removeprefix("agent_workflow:stage:") if group.startswith("agent_workflow:stage:") else None
+            agent = group.removeprefix("agent_workflow:agent:") if AGENT.fullmatch(group) else None
+            if agent is None and stage not in stages:
+                raise ValueError("Invalid board column.")
+            order = self._order(records)
+            if order["version"] != expected_version:
+                raise OrderConflict("Another agent changed the board order. Refresh and retry.")
+            if ids:
+                rows = conn.execute(sql.SQL("SELECT id,status,agent_id,closed_at,data_json FROM {} "
+                                             "WHERE id=ANY(%s) ORDER BY id FOR UPDATE").format(self.cases),(ids,)).fetchall()
+                if len(rows)!=len(ids):
+                    raise ValueError("A case was removed or is no longer available. Refresh the board.")
+                for row in rows:
+                    case = json.loads(row["data_json"])
+                    if row["status"]!="reported" or row["closed_at"] or case.get("closed_at") or case.get("board_hidden"):
+                        raise ValueError("The board contains a closed or inactive case. Refresh and retry.")
+                    if (case.get("is_test") or case.get("is_testing")) and actor["role"]!="developer":
+                        raise PermissionError("Access denied.")
+                    actual_stage = str(case.get("board_stage") or "")
+                    if (stage is not None and actual_stage!=stage) or (agent is not None and (actual_stage or str(row["agent_id"])!=agent)):
+                        raise ValueError("A case moved to another column. Refresh and retry.")
+            order["groups"][group] = ids
+            return self._persist(conn, expected_version+1, order["groups"])
+
+    def reset_order(self, *, actor):
+        if actor.get("role") not in ("super_admin", "developer"):
+            raise PermissionError("Only managers and developers can reset board card ordering.")
+        with self.pg.transaction() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (self.lock_key,))
+            version = self._order(self._records(conn))["version"]
+            return self._persist(conn, version+1, {})
