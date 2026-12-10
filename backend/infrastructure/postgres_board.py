@@ -9,6 +9,7 @@ import re
 from datetime import datetime, timezone
 
 from psycopg import sql
+from backend.infrastructure.case_event_cursor import next_case_event
 from backend.core.board_transitions import (
     _board_undo_snapshot, apply_board_move, apply_undo, update_undo,
 )
@@ -60,11 +61,7 @@ class PostgresBoard:
                      .format(self.cases), (encoded(case), case["status"], agent_id,
                         case.get("assigned_at"), case.get("closed_at"), case["updated_at"],
                         stage, rank, str(case["id"])))
-        conn.execute(sql.SQL("INSERT INTO {} AS current_meta (key,value) VALUES('cases_version','1') "
-                             "ON CONFLICT(key) DO UPDATE SET value=(current_meta.value::bigint+1)::text")
-                     .format(self.meta))
-        event_id = conn.execute("SELECT nextval(%s::regclass) AS id",
-                                (self.event_seq.as_string(conn),)).fetchone()["id"]
+        event_id=next_case_event(conn,self.meta,self.event_seq)
         summary = {"status": case["status"], "agent_id": raw_agent_id,
                    "board_stage": stage, "board_rank": rank,
                    "priority": str(case.get("priority") or "normal"),
