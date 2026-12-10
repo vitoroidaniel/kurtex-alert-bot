@@ -114,7 +114,7 @@ def _get_presence_seq() -> int:
         return _presence_seq
 
 
-def register_workspace_routes(server, *, write_case=None, undo_case=None):
+def register_workspace_routes(server, *, write_case=None, undo_case=None, preferences=None):
     """Register all `/api/workspace/*` and `/ws/workspace` endpoints on `server.app`."""
     # Use explicit repository methods only after the coordinated storage switch.
     # Defaults preserve the existing runtime and request-time lookup.
@@ -122,6 +122,11 @@ def register_workspace_routes(server, *, write_case=None, undo_case=None):
         write_case=lambda *args,**kwargs:workspace_write(*args,**kwargs)
     if undo_case is None:
         undo_case=lambda *args,**kwargs:case_store.undo_workspace_move(*args,**kwargs)
+    # Native preferences are supplied as one complete repository. No mixed backend within a request.
+    def pref(name,*args,**kwargs):
+        if preferences is None:
+            return globals()[name](*args,**kwargs)
+        return getattr(preferences,name)(*args,**kwargs)
     app = server.app
     sock = server.sock
     logger = server.logger
@@ -285,9 +290,9 @@ def register_workspace_routes(server, *, write_case=None, undo_case=None):
             key=lambda a: a["name"].casefold(),
         )
         try:
-            case_reads = get_case_reads(actor["id"], data_dir=_data_dir())
-            quick_replies = get_quick_replies(actor["id"], data_dir=_data_dir())
-            workspace_prefs = get_workspace_board_prefs(actor["id"], data_dir=_data_dir())
+            case_reads = pref("get_case_reads",actor["id"], data_dir=_data_dir())
+            quick_replies = pref("get_quick_replies",actor["id"], data_dir=_data_dir())
+            workspace_prefs = pref("get_workspace_board_prefs",actor["id"], data_dir=_data_dir())
         except Exception:
             case_reads = {}
             quick_replies = None
@@ -1901,7 +1906,7 @@ def register_workspace_routes(server, *, write_case=None, undo_case=None):
                 return error
             return jsonify({
                 "ok": True,
-                "quick_replies": get_quick_replies(actor["id"], data_dir=_data_dir()),
+                "quick_replies": pref("get_quick_replies",actor["id"], data_dir=_data_dir()),
             })
         actor, error = _workspace_actor()
         if error:
@@ -1910,13 +1915,13 @@ def register_workspace_routes(server, *, write_case=None, undo_case=None):
         if not isinstance(data, dict):
             return jsonify({"error": "Invalid quick replies payload."}), 400
         if data.get("reset") is True:
-            save_quick_replies(actor["id"], None, data_dir=_data_dir())
+            pref("save_quick_replies",actor["id"], None, data_dir=_data_dir())
             return jsonify({"ok": True, "quick_replies": None})
         try:
             cleaned = _normalize_quick_replies(data.get("quick_replies"))
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
-        saved = save_quick_replies(actor["id"], cleaned, data_dir=_data_dir())
+        saved = pref("save_quick_replies",actor["id"], cleaned, data_dir=_data_dir())
         return jsonify({"ok": True, "quick_replies": saved})
 
     @app.route("/api/workspace/read-state", methods=["POST"])
@@ -1943,7 +1948,7 @@ def register_workspace_routes(server, *, write_case=None, undo_case=None):
                 updates[key] = val
         if not updates:
             return jsonify({"error": "Choose at least one case to mark as read."}), 400
-        merged = save_case_reads(actor["id"], updates, data_dir=_data_dir())
+        merged = pref("save_case_reads",actor["id"], updates, data_dir=_data_dir())
         return jsonify({"ok": True, "case_reads": merged})
 
     @app.route("/api/workspace/cases/bulk", methods=["POST"])
@@ -2085,7 +2090,7 @@ def register_workspace_routes(server, *, write_case=None, undo_case=None):
                 return error
             return jsonify({
                 "ok": True,
-                "preferences": get_workspace_board_prefs(actor["id"], data_dir=_data_dir()),
+                "preferences": pref("get_workspace_board_prefs",actor["id"], data_dir=_data_dir()),
             })
         actor, error = _workspace_actor()
         if error:
@@ -2093,7 +2098,7 @@ def register_workspace_routes(server, *, write_case=None, undo_case=None):
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
             return jsonify({"error": "Invalid workspace preferences payload."}), 400
-        saved = save_workspace_board_prefs(
+        saved = pref("save_workspace_board_prefs",
             actor["id"],
             data,
             data_dir=_data_dir(),
@@ -2112,7 +2117,7 @@ def register_workspace_routes(server, *, write_case=None, undo_case=None):
             return error
         is_mgr = _can_view_live_activity(actor)
         if request.method == "DELETE":
-            status, shared_views = manage_shared_workspace_view(
+            status, shared_views = pref("manage_shared_workspace_view",
                 view_id,
                 actor_id=str(actor["id"]),
                 is_manager=is_mgr,
@@ -2123,7 +2128,7 @@ def register_workspace_routes(server, *, write_case=None, undo_case=None):
             data = request.get_json(silent=True)
             if not isinstance(data, dict):
                 return jsonify({"error": "Invalid shared view payload."}), 400
-            status, shared_views = manage_shared_workspace_view(
+            status, shared_views = pref("manage_shared_workspace_view",
                 view_id,
                 actor_id=str(actor["id"]),
                 is_manager=is_mgr,
@@ -2140,7 +2145,7 @@ def register_workspace_routes(server, *, write_case=None, undo_case=None):
         return jsonify({
             "ok": True,
             "shared_views": shared_views,
-            "preferences": get_workspace_board_prefs(actor["id"], data_dir=_data_dir()),
+            "preferences": pref("get_workspace_board_prefs",actor["id"], data_dir=_data_dir()),
         })
 
     @app.route("/api/workspace/shops", methods=["GET"])
