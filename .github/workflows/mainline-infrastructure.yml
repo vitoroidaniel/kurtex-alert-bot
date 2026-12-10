@@ -50,3 +50,6 @@ jobs:
 
       - name: Synthetic 50k-case reader benchmark
         run: python -m backend.infrastructure.synthetic_read_benchmark
+
+      - name: Transactional expense write rehearsal
+        run: python -m backend.infrastructure.expense_write_rehearsal
