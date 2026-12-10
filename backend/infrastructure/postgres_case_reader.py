@@ -5,6 +5,8 @@ SQLite; writes and authorization remain in the current application until parity.
 """
 import json
 import re
+from backend.core.app_time import chicago_date_str
+from backend.core.case_snapshot import normalize
 from psycopg import sql
 
 class PostgresCaseReader:
@@ -15,6 +17,8 @@ class PostgresCaseReader:
         self.cases=sql.Identifier(schema,"cases")
         self.notes=sql.Identifier(schema,"case_notes")
         self.attachments=sql.Identifier(schema,"case_attachments")
+        self.events=sql.Identifier(schema,"case_events")
+        self.meta=sql.Identifier("kurtex_core_"+schema.removeprefix("kurtex_domain_"),"meta")
 
     def get(self,case_id):
         if not isinstance(case_id,str) or not 1<=len(case_id)<=160:raise ValueError("Invalid case id")
@@ -50,3 +54,43 @@ class PostgresCaseReader:
                 result[key]=rows[:limit]
                 result[key+"_truncated"]=len(rows)>limit
             return result
+
+    @staticmethod
+    def active_board_case(raw):
+        case=normalize(raw)
+        return case if (case.get("status")=="reported" and not case.get("board_hidden")
+                        and not case.get("closed_at")
+                        and chicago_date_str(case.get("reported_at")) >= "2026-10-12") else None
+
+    def board_snapshot(self,actor_id,role,*,since="",cursor=None):
+        """One snapshot for case version, event cursor and case contents.
+
+        Filter by indexed status before decoding JSON. Use the exact Chicago
+        date and visibility rules for historical compatibility. Never advance
+        the cursor beyond the data read in this transaction.
+        """
+        import hashlib
+        with self.pg.transaction(read_only=True) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            row=conn.execute(sql.SQL("SELECT value FROM {} WHERE key='cases_version'").format(self.meta)).fetchone()
+            version=hashlib.blake2s(f"{row['value'] if row else '0'}:{actor_id}:{role}".encode(),digest_size=12).hexdigest()
+            latest=conn.execute(sql.SQL("SELECT coalesce(max(id),0) AS n FROM {}").format(self.events)).fetchone()["n"]
+            if since==version and (cursor is None or cursor==latest):
+                return {"unchanged":True,"version":version,"cursor":latest}
+            if isinstance(cursor,int) and 0<cursor<latest:
+                events=conn.execute(sql.SQL("SELECT id,case_id FROM {} WHERE id>%s ORDER BY id LIMIT 81")
+                                    .format(self.events),(cursor,)).fetchall()
+                if 0<len(events)<=80:
+                    ids=list(dict.fromkeys(str(e["case_id"]) for e in events))
+                    rows=conn.execute(sql.SQL("SELECT id,data_json FROM {} WHERE id=ANY(%s)").format(self.cases),(ids,)).fetchall()
+                    upserted={}
+                    for row in rows:
+                        case=self.active_board_case(json.loads(row["data_json"]))
+                        if case is not None:
+                            upserted[row["id"]]=case
+                    return {"unchanged":False,"delta":True,"version":version,"cursor":events[-1]["id"],
+                            "upserted":list(upserted.values()),"removed_ids":[cid for cid in ids if cid not in upserted]}
+            rows=conn.execute(sql.SQL("SELECT data_json FROM {} WHERE status='reported'").format(self.cases)).fetchall()
+            cases=[case for row in rows if (case:=self.active_board_case(json.loads(row["data_json"]))) is not None]
+            cases.sort(key=lambda c:c.get("reported_at") or c.get("opened_at") or "",reverse=True)
+            return {"unchanged":False,"version":version,"cursor":latest,"cases":cases,"total":len(cases),"has_more":False}
