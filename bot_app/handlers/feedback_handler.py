@@ -15,7 +15,7 @@ from telegram.ext import (
     filters,
 )
 
-from backend.storage.user_store import get_all_user_dicts, get_user, has_role
+from bot_app.storage import get_all_user_dicts, get_user, has_role
 from bot_app.network import background_telegram
 from bot_app.telegram_utils import (
     concurrent_ack,
