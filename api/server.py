@@ -2285,12 +2285,7 @@ telegram_auth, account_code_login, remembered_account_login, forget_accounts, fo
 from api.routes.preferences import register as _register_preferences
 api_overview_preferences, api_interface_preferences, api_home_grid_preferences, api_home_notes = _register_preferences(app)
 
-ROLE_PERMISSION_DEFAULTS = {
-    "agent": ["overview","cases","missed","kurtex_intelligence","fleet","fleet_intel","parts_manual","ai_assistant","report_issue","my_profile"],
-    "super_admin": ["overview","cases","missed","leaderboard","kurtex_intelligence","trends","comparison","fleet","fleet_intel","parts_manual","ai_assistant","agents","shifts","users","bot_issues","report_issue","my_profile"],
-    "developer": ["overview","cases","missed","leaderboard","kurtex_intelligence","trends","comparison","fleet","fleet_intel","parts_manual","ai_assistant","ai_knowledge","agents","shifts","bot_issues","report_issue","users","developer","my_profile"],
-}
-ROLE_PERMISSION_PAGES = ["overview","cases","missed","leaderboard","kurtex_intelligence","trends","comparison","fleet","fleet_intel","parts_manual","ai_assistant","ai_knowledge","agents","shifts","users","bot_issues","report_issue"]
+from backend.core.role_policy import ROLE_PERMISSION_DEFAULTS, ROLE_PERMISSION_PAGES
 
 def _load_role_permissions():
     data = {k: list(v) for k, v in ROLE_PERMISSION_DEFAULTS.items()}
