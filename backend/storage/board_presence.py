@@ -3,6 +3,12 @@ from __future__ import annotations
 import re
 import time
 from backend.storage import db
+from backend.infrastructure.redis_presence import configured_presence
+
+
+def _redis_error(exc):
+    from redis.exceptions import RedisError
+    return isinstance(exc, RedisError)
 
 _TABLE = '''CREATE TABLE IF NOT EXISTS workspace_presence (
  session_id TEXT PRIMARY KEY,
@@ -61,6 +67,16 @@ def heartbeat(session_id, user_id, user_name, action="idle", case_id="", field="
         raise ValueError("Invalid collaboration context.")
     clean_draft = str(draft or "").strip()[:240]
     now = time.time()
+    redis = configured_presence()
+    if redis is not None:
+        try:
+            redis.heartbeat(session_id, {"user_id": int(user_id), "user_name": str(user_name)[:70],
+                                        "action": action, "case_id": str(case_id), "field": str(field),
+                                        "draft": clean_draft, "workspace": scope})
+        except Exception as exc:
+            if not _redis_error(exc):
+                raise
+        return
     with db.write_tx(data_dir) as conn:
         _ensure_table(conn, data_dir)
         conn.execute("DELETE FROM workspace_presence WHERE expires_at < ?", (now,))
@@ -79,6 +95,14 @@ def remove_session(session_id, data_dir=None, *, user_id=None):
     """Remove an ephemeral session immediately when a realtime socket closes."""
     if not isinstance(session_id, str) or not _UUID.fullmatch(session_id):
         return
+    redis = configured_presence()
+    if redis is not None:
+        try:
+            redis.remove(session_id, user_id)
+        except Exception as exc:
+            if not _redis_error(exc):
+                raise
+        return
     with db.write_tx(data_dir) as conn:
         _ensure_table(conn, data_dir)
         if user_id is None:
@@ -90,15 +114,24 @@ def remove_session(session_id, data_dir=None, *, user_id=None):
 def snapshot(current_user, data_dir=None, *, include_activity: bool = True, workspace="live_board"):
     scope = workspace_scope(workspace)
     now = time.time()
-    with db.read_conn(data_dir) as conn:
+    redis = configured_presence()
+    if redis is not None:
         try:
-            rows = conn.execute(
-                "SELECT user_id,user_name,action,case_id,field,draft,updated_at FROM workspace_presence "
-                "WHERE expires_at >= ? AND (field LIKE ?) = ? ORDER BY updated_at DESC",
-                (now, "dashboard:%", int(scope == "dashboard"))
-            ).fetchall()
-        except Exception:
-            return {"workspace": scope, "online": 0, "editing": 0, "peers": [], "members": []}
+            rows = redis.rows(scope)
+        except Exception as exc:
+            if not _redis_error(exc):
+                raise
+            return {"workspace": scope, "online": 0, "editing": 0, "peers": [], "members": [], "degraded": True}
+    else:
+        with db.read_conn(data_dir) as conn:
+            try:
+                rows = conn.execute(
+                    "SELECT user_id,user_name,action,case_id,field,draft,updated_at FROM workspace_presence "
+                    "WHERE expires_at >= ? AND (field LIKE ?) = ? ORDER BY updated_at DESC",
+                    (now, "dashboard:%", int(scope == "dashboard"))
+                ).fetchall()
+            except Exception:
+                return {"workspace": scope, "online": 0, "editing": 0, "peers": [], "members": []}
     unique = {}
     for row in rows:
         uid = int(row["user_id"])
