@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime, timezone
 
 from psycopg import sql
+from backend.infrastructure.case_event_cursor import next_case_event
 
 from backend.infrastructure.postgres_case_expenses import CaseConflict, encoded
 
@@ -169,14 +170,11 @@ class PostgresCaseNotes:
                 raise ValueError("Note identity collision")
             conn.execute(sql.SQL("UPDATE {} SET data_json=%s,updated_at=%s,notes_count=%s WHERE id=%s")
                          .format(self.cases), (encoded(case), stamp, count, case_id))
-            event_id = conn.execute("SELECT nextval(%s::regclass) AS id", (self.event_seq.as_string(conn),)).fetchone()["id"]
+            event_id=next_case_event(conn,self.meta,self.event_seq)
             summary = {"status": case.get("status"), "agent_id": case.get("agent_id"),
                        "board_stage": case.get("board_stage") or "", "board_rank": case.get("board_rank") or 0,
                        "priority": case.get("priority") or "normal", "unit_number": case.get("unit_number") or ""}
             conn.execute(sql.SQL("INSERT INTO {} (id,case_id,event_type,actor_id,actor_name,summary_json,created_at)"
                                  " VALUES(%s,%s,%s,%s,%s,%s,%s)").format(self.events),
                          (event_id, case_id, action, actor_id, actor_name, encoded(summary), stamp))
-            conn.execute(sql.SQL("INSERT INTO {} AS current_meta (key,value) VALUES(\'cases_version\',\'1\') "
-                                 "ON CONFLICT(key) DO UPDATE SET value=(current_meta.value::bigint+1)::text")
-                         .format(self.meta))
             return {"case": case, "revision": self.revision(case), "note_id": note_id}
