@@ -26,10 +26,18 @@ def run():
         original = checksum(target / "kurtex.sqlite3")
         with patch.dict(os.environ, {"DATA_DIR": str(root / "source")}):
             from backend.storage.case_store import workspace_can_edit, workspace_revision
-        schema = "kurtex_domain_" + uuid.uuid4().hex
+        suffix = uuid.uuid4().hex
+        schema = "kurtex_domain_" + suffix
+        core_schema = "kurtex_core_" + suffix
+        meta = sql.Identifier(core_schema,"meta")
         with Postgres(url, private_only=private) as pg:
             copy_and_verify(pg, source_rows(target, manifest), schema)
             try:
+                # Existing isolated fixture must provision the same shared
+                # version row used by native case writers. No business rows added.
+                with pg.transaction() as conn:
+                    conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(core_schema)))
+                    conn.execute(sql.SQL("CREATE TABLE {} (key text PRIMARY KEY,value text NOT NULL)").format(meta))
                 reader = PostgresCaseReader(pg, schema)
                 writer = PostgresCaseExpenses(pg, schema, can_edit=workspace_can_edit, revision=workspace_revision)
                 writer.prepare_rehearsal()
@@ -91,6 +99,7 @@ def run():
             finally:
                 with pg.transaction() as conn:
                     conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+                    conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(core_schema)))
 
 
 if __name__ == "__main__":
