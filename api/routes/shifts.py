@@ -2,7 +2,9 @@
 from flask import jsonify, request
 
 
-def register(app, _shifts_actor, _shifts_payload, chicago_now):
+def register(app, _shifts_actor, _shifts_payload, chicago_now, repository=None):
+    if repository is None:
+        from backend.storage import shift_store as repository
     @app.route("/api/shifts", methods=["GET", "POST"])
     def api_shifts():
         is_write = request.method == "POST"
@@ -12,12 +14,11 @@ def register(app, _shifts_actor, _shifts_payload, chicago_now):
         if not is_write:
             return jsonify(_shifts_payload(actor))
 
-        from backend.storage import shift_store
         data = request.get_json(silent=True)
         if not isinstance(data,dict):
             return jsonify({"error":"Invalid shift payload."}),400
         try:
-            created = shift_store.create_shift(
+            created = repository.create_shift(
                 name=data.get("name", ""),
                 start_time=data.get("start_time", ""),
                 end_time=data.get("end_time", ""),
@@ -36,16 +37,15 @@ def register(app, _shifts_actor, _shifts_payload, chicago_now):
         actor, error = _shifts_actor(write=True)
         if error:
             return error
-        from backend.storage import shift_store
         if request.method == "DELETE":
-            if not shift_store.delete_shift(shift_id):
+            if not repository.delete_shift(shift_id):
                 return jsonify({"error": "Shift not found."}), 404
             return jsonify({"ok": True, **_shifts_payload(actor)})
         data = request.get_json(silent=True)
         if not isinstance(data,dict):
             return jsonify({"error":"Invalid shift payload."}),400
         try:
-            updated = shift_store.update_shift(
+            updated = repository.update_shift(
                 shift_id,
                 name=data["name"] if "name" in data else None,
                 start_time=data["start_time"] if "start_time" in data else None,
@@ -67,7 +67,6 @@ def register(app, _shifts_actor, _shifts_payload, chicago_now):
         actor, error = _shifts_actor(write=True)
         if error:
             return error
-        from backend.storage import shift_store
         data = request.get_json(silent=True)
         if not isinstance(data,dict):
             return jsonify({"error":"Invalid shift payload."}),400
@@ -75,7 +74,7 @@ def register(app, _shifts_actor, _shifts_payload, chicago_now):
         if not isinstance(shift_ids, list):
             return jsonify({"error": "shift_ids must be a list."}), 400
         try:
-            assigned = shift_store.set_user_shifts(user_id, shift_ids)
+            assigned = repository.set_user_shifts(user_id, shift_ids)
             return jsonify({"ok": True, "user_id": user_id, "shift_ids": assigned, **_shifts_payload(actor)})
         except LookupError as exc:
             return jsonify({"error": str(exc)}), 404
@@ -88,11 +87,9 @@ def register(app, _shifts_actor, _shifts_payload, chicago_now):
         actor, error = _shifts_actor(write=False)
         if error:
             return error
-        from backend.storage import shift_store
-        from backend.core import shift_manager
-        state = shift_store.get_on_shift_state()
+        state = repository.get_on_shift_state()
         return jsonify({
-            "current_shift_name": shift_manager.get_current_shift_name(),
+            "current_shift_name": (", ".join(s["name"] for s in state["active_shifts"]) if state["active_shifts"] else "Off Hours" if state["has_configured_shifts"] else "No Shifts Configured"),
             "active_shifts": state["active_shifts"],
             "on_duty_users": state["on_duty_users"],
             "using_fallback": state["using_fallback"],
