@@ -155,6 +155,8 @@ def db_path_for(data_dir: Path | str | None = None) -> Path:
 
 
 def _open_connection(db_path: Path) -> sqlite3.Connection:
+    from backend.storage.runtime_engine import require_supported_storage
+    require_supported_storage()
     conn = sqlite3.connect(
         str(db_path),
         timeout=20.0,
