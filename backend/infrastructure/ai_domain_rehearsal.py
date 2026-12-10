@@ -156,7 +156,7 @@ def verify_knowledge_http(pg,schema):
         req("POST",fleet,status=403,uid="101")
         req("POST",fleet)
         assert any(c["case_id"]=="source-case" for c in services.fleet_knowledge.matches("brake inspection"))
-        req("POST",fleet+"/import-csv",data={"file":(io.BytesIO(b"id,issue_text,status\\nsource-case,Wrong,done\\nexternal-case,Air suspension,done\\n"),"qa.csv")})
+        req("POST",fleet+"/import-csv",data={"file":(io.BytesIO(b"id,issue_text,status\nsource-case,Wrong,done\nexternal-case,Air suspension,done\n"),"qa.csv")})
         assert any(c["case_id"]=="source-case" for c in services.fleet_knowledge.matches("brake inspection"))
         assert any(c["case_id"]=="external-case" for c in services.fleet_knowledge.matches("air suspension"))
         # The real PostgreSQL chat repository is used with a synthetic model.
