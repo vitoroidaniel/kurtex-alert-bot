@@ -1,5 +1,10 @@
 """Native Live Board read API using a consistent PostgreSQL event snapshot."""
 import os
+import hmac
+from flask import session
+from backend.core.board_lane_rules import BUILTIN_STAGES
+from backend.core.note_presentation import normalize_case_notes
+from api.routes import workspace_mutations
 from flask import g, jsonify, request
 from backend.core.board_presentation import _agent_key, summarize_board_case
 from backend.core.case_presentation import serialize_case
@@ -27,6 +32,49 @@ def delete_permissions(case,actor):
     return role in ("developer","super_admin","agent"),role in ("developer","super_admin")
 
 def register(app,services):
+    def categories():
+        record=services.documents.issue_categories()
+        return _sanitize_issue_categories(record["value"]) if record else list(DEFAULT_ISSUE_CATEGORIES)
+
+    def case_serializer(actor):
+        configured=categories()
+        def resolve(case):
+            raw=str(case.get("issue_category") or "").strip()
+            source=str(case.get("issue_category_source") or "").strip().lower()
+            if raw:
+                return raw,source if source in ("ai","manual") else "manual"
+            inferred=infer_issue_category(case,configured)
+            return inferred,"ai" if inferred else ""
+        return lambda case:serialize_case(case,resolve_category=resolve,can_reassign=lambda c:can_move(c,actor),logger=app.logger)
+
+    def actor_lookup():
+        actor=getattr(g,"native_actor",None)
+        if not actor:
+            return None,(jsonify(error="Please sign in again."),401)
+        if "cases" not in g.native_pages:
+            return None,(jsonify(error="You do not have access to cases."),403)
+        token=session.get("workspace_csrf","")
+        if not isinstance(token,str) or not token or not hmac.compare_digest(token,request.headers.get("X-Workspace-CSRF","")):
+            return None,(jsonify(error="Reload the page before updating reports."),403)
+        return actor,None
+
+    def allowed_stage(value):
+        return str(value or "").strip() in {"",*BUILTIN_STAGES,*(x["id"] for x in services.documents.custom_lanes())}
+
+    def active_agent(uid):
+        user=services.roster.get_user(uid)
+        return user if user and user.get("role") in ("agent","super_admin","developer","manager","admin") else None
+
+    def role(value):
+        return "super_admin" if value in ("manager","admin") else value
+
+    workspace_mutations.register(app,app.logger,actor_lookup=actor_lookup,
+        issue_categories=categories,allowed_stage=allowed_stage,
+        users=services.roster.get_all_user_dicts,resolve_active_agent=active_agent,
+        serialize_case=lambda case:case_serializer(g.native_actor)(case),
+        normalize_notes=lambda notes:normalize_case_notes(notes,services.roster.get_all_user_dicts(),role),
+        workspace_revision=workspace_revision,write_case=services.workspace.write,undo_case=services.workspace.undo)
+
     @app.get("/api/workspace/board")
     def api_native_workspace_board():
         if "cases" not in g.native_pages:
@@ -39,17 +87,7 @@ def register(app,services):
         if data["unchanged"]:
             return jsonify(data)
         roster={_agent_key(u["id"]):u for u in services.roster.get_all_user_dicts()}
-        record=services.documents.issue_categories()
-        categories=_sanitize_issue_categories(record["value"]) if record else list(DEFAULT_ISSUE_CATEGORIES)
-        def resolve(case):
-            raw=str(case.get("issue_category") or "").strip()
-            source=str(case.get("issue_category_source") or "").strip().lower()
-            if raw:
-                return raw,source if source in ("ai","manual") else "manual"
-            inferred=infer_issue_category(case,categories)
-            return inferred,"ai" if inferred else ""
-        def serialize(case):
-            return serialize_case(case,resolve_category=resolve,can_reassign=lambda c:can_move(c,actor),logger=app.logger)
+        serialize=case_serializer(actor)
         key="upserted" if data.get("delta") else "cases"
         data[key]=[summarize_board_case(c,roster,actor=actor,serialize_case=serialize,
                    can_manage=can_manage,can_move=can_move,can_edit=workspace_can_edit,
