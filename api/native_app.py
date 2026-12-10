@@ -5,7 +5,7 @@ No legacy server import, Telegram polling, implicit local database initializatio
 or fake authentication. Production serving and writes remain prohibited until
 all existing endpoint contracts are connected.
 """
-from flask import Flask, g, jsonify
+from flask import Flask, g, jsonify, redirect
 from api.native_session import register_session_guard
 from api.routes import native_attachments, native_team, parts_import, native_support
 from api import native_chat
@@ -113,7 +113,12 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
     shifts.register(app,shift_actor,lambda actor:shifts_payload(actor,services.roster,shift_name=shift_name),
                     chicago_now,repository=services.roster)
     native_workspace.register(app,services)
-    native_queries.register(app,services,unavailable)
+    native_queries.register(app,services,ai_provider._cf_ai if configured() else unavailable)
+
+    @app.get("/")
+    def native_index():
+        # The independent API is private. Do not redirect from untrusted input.
+        return jsonify(service="kurtex-bot-api",status="running",application_ready=False)
     native_realtime.register(app,services,presence)
     native_team.register(app,services)
     native_security.register(app,services)

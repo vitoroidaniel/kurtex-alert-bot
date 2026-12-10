@@ -1,6 +1,6 @@
 """Read query parity using shared business rules and explicit native dependencies."""
 from flask import g,jsonify,request
-from api.routes import fleet_analytics, agent_analytics, parts_related, operational_intelligence
+from api.routes import fleet_analytics, agent_analytics, parts_related, operational_intelligence, workspace_insights
 from backend.core.operational_analytics import matches_agent,duplicate_user_names,norm_uname
 from backend.core.case_presentation import fmt_secs
 from backend.core.test_case_rules import is_test_group_name
@@ -46,6 +46,16 @@ def register(app,services,ai):
     parts_related.register(app,load,history_test,is_test_group_name,serialize,part_lookup=services.parts.catalog.get_part)
 
     operational_intelligence.register(app,app.logger,lambda:[c for c in load() if not history_test(c) and not testing(c)],fmt_dt,serialize,fail_closed=True)
+    def insight_actor():
+        if "cases" not in g.native_pages:return None,(jsonify(error="Page access denied."),403)
+        return g.native_actor,None
+    def insight_lookup(cid):
+        case,ambiguous=services.cases.get_case_or_prefix(cid)
+        from backend.core.case_snapshot import normalize
+        return (normalize(case) if case else None),ambiguous
+    workspace_insights.register(app,app.logger,insight_actor,lambda:[c for c in load() if not testing(c) and not history_test(c)],
+        insight_lookup,is_maintenance_report,testing,history_test,fmt_dt,ai,
+        can_read_target=lambda c,actor:actor["role"]=="developer" or not (testing(c) or history_test(c)))
 
     @app.get("/api/agents/<int:agent_id>/cases")
     def api_native_agent_cases(agent_id):

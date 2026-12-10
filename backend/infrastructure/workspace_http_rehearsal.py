@@ -956,6 +956,12 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     require_status(developer.get("/api/parts-manual/similar-cases?part_number=NOT-A-REAL-PART"),200)
     team=require_status(developer.get("/api/developer/users/101/cases"),200)
     assert team["ok"] and isinstance(team["active_cases"],list)
+    assert require_status(client.get("/"),200)["application_ready"] is False
+    shops=require_status(client.get("/api/workspace/shops"),200)
+    assert shops["ok"] and isinstance(shops["shops"],list)
+    require_status(client.get("/api/workspace/cases/missing-fixture/ai-insights"),404)
+    insights=require_status(developer.get("/api/workspace/cases/synthetic-case-1/ai-insights"),200)
+    assert insights["ok"] and isinstance(insights["triage"],dict)
     report=inventory(app)
     assert report["native_http_routes"]>50 and report["missing"]
     print("[NATIVE API ROUTE INVENTORY] "+json.dumps(report,sort_keys=True))
