@@ -282,6 +282,8 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
         if not user:
             return jsonify(ok=False,error="unauthorized"),401
 
+        if native and _current_viewer_role(user) not in ("developer","super_admin"):
+            return jsonify(ok=False,error="Manager access required for cross-sheet imports"),403
         actor_id=str(user.get("id") or "")
         actor_name=str(user.get("name") or user.get("first_name") or user.get("username") or "Agent")[:80]
         if request.method=="GET":
@@ -380,6 +382,8 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
         if not user:
             return jsonify({"ok": False, "error": "unauthorized"}), 401
 
+        if native and _current_viewer_role(user) not in ("developer","super_admin"):
+            return jsonify(ok=False,error="Manager access required for cross-sheet imports"),403
         active_import = pm_store.get_import_lock()
         if active_import:
             return jsonify({"ok": True, "sources": [], "total_sources": 0, "active_import": active_import})

@@ -301,7 +301,9 @@ class PostgresPartsManual:
             updates={}
             if changes.get("photos"):
                 from backend.ai.parts_ai_lookup import filter_product_photos
-                updates["photos_json"]=json.dumps(filter_product_photos(_clean_photos(changes["photos"]),row["part_number"],row["name"],row["manufacturer"]))
+                verified=filter_product_photos(_clean_photos(changes["photos"]),row["part_number"],row["name"],row["manufacturer"])
+                if verified:
+                    updates["photos_json"]=json.dumps(verified)
             if changes.get("price_quotes"):
                 quotes=_clean_price_quotes(changes["price_quotes"])
                 if quotes:
@@ -317,7 +319,8 @@ class PostgresPartsManual:
 
         with self.write_tx() as db:
             lock=db.execute("SELECT updated_at FROM parts_manual_import_lock WHERE id=1").fetchone()
-            if lock and time.time()-float(lock["updated_at"] or 0)<=IMPORT_LOCK_TTL_SECS:
+            pending=db.execute("SELECT 1 FROM parts_import_jobs WHERE status IN ('queued','running') LIMIT 1").fetchone()
+            if pending or (lock and time.time()-float(lock["updated_at"] or 0)<=IMPORT_LOCK_TTL_SECS):
                 raise ValueError("A bulk import is active. Stop it before deleting.")
             count=db.execute("SELECT COUNT(*) FROM parts_manual_items").fetchone()[0]
             if count!=expected_count:

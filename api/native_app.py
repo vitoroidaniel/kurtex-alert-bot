@@ -7,11 +7,11 @@ all existing endpoint contracts are connected.
 """
 from flask import Flask, g, jsonify
 from api.native_session import register_session_guard
-from api.routes import native_attachments, native_team
+from api.routes import native_attachments, native_team, parts_import
+from api import native_chat
 from backend.core.app_time import chicago_now
-from backend.core.chat_presentation import chat_title, strip_live_board_context
 from backend.infrastructure.native_services import NativeServices
-from api.routes import preferences, notifications, smart_lists, fleet_sheets, knowledge_notes, parts_catalog, ai_chats, native_workspace, shifts
+from api.routes import preferences, notifications, smart_lists, fleet_sheets, knowledge_notes, parts_catalog, native_workspace, shifts
 
 
 def create_rehearsal_app(services, *, session_secret=None, attachment_storage=None):
@@ -50,12 +50,15 @@ def create_rehearsal_app(services, *, session_secret=None, attachment_storage=No
     parts_catalog.register(app,app.logger,lambda _user:g.native_actor["role"],unavailable,lambda:False,
                            **services.parts.catalog_dependencies())
 
-    ai_chats.register(app,app.logger,lambda fn:fn,
-        lambda:services.chats.read(str(g.native_actor["id"])),unavailable,chat_title,
-        lambda:chicago_now().isoformat(timespec="seconds"),strip_live_board_context,
-        lambda:services.document("ai-maintenance-knowledge",list).read(),
-        unavailable,lambda:services.chats,lambda:False,lambda:"",
-        lambda:g.native_actor["role"]=="developer",unavailable)
+    native_chat.register(app,services.chats,lambda:services.document("ai-maintenance-knowledge",list).read())
+    # Native import requests only enqueue durable jobs. External enrichment is
+    # performed by a separately configured worker, never by the API process.
+    from backend.core.case_snapshot import normalize
+    def history_test(case):
+        return bool(case.get("is_test") or case.get("is_testing") or normalize(case).get("is_test"))
+    parts_import.register(app,app.logger,lambda _user:g.native_actor["role"],unavailable,lambda:False,
+        services.cases.report_candidates,history_test,lambda name:str(name).strip().casefold() in ("test","testing"),
+        **services.parts.import_dependencies(services.smart_lists,services.fleet_sheets))
 
     from backend.core.shift_presentation import shifts_payload
 

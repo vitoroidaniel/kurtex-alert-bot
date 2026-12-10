@@ -40,7 +40,9 @@ class PostgresChatStore:
         for chat in chats:
             for item in chat.get("attachments",[]):
                 for media in [item]+item.get("frames",[]):
-                    value=media.pop("data",None) or media.pop("raw_b64",None)
+                    inline_data=media.pop("data",None)
+                    inline_raw=media.pop("raw_b64",None)
+                    value=inline_data or inline_raw
                     if value:
                         media["blob"]=self.put_blob(base64.b64decode(value.split(",",1)[-1],validate=True))
         return chats
@@ -69,7 +71,7 @@ class PostgresChatStore:
             raise ValueError("Invalid chat owner or history")
         if expected_revision is None:
             raise ChatConflict("A current chat revision is required.")
-        content=json.dumps(self.externalize(chats[-100:]),ensure_ascii=False,separators=(",",":"),allow_nan=False)
+        content=json.dumps(self.externalize(chats),ensure_ascii=False,separators=(",",":"),allow_nan=False)
         with self.pg.transaction() as conn:
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",("chat:"+key,))
             row=conn.execute(sql.SQL("SELECT chats FROM {} WHERE id=%s FOR UPDATE").format(self.table),(key,)).fetchone()
