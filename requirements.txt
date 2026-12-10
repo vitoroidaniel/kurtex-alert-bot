@@ -18,3 +18,5 @@ gunicorn>=22,<24
 pypdfium2>=4.30,<6
 
 boto3>=1.36,<2
+
+cryptography>=46.0.5
