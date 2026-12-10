@@ -2655,6 +2655,8 @@ def _web_login_csrf_valid():
 @app.route("/auth/telegram", methods=["GET", "POST"])
 def telegram_auth():
     if not web_security.attempt(DATA_DIR,"login-telegram:"+str(request.remote_addr),limit=40):
+        from backend.storage import security_events
+        security_events.record(DATA_DIR,"","login throttled","denied")
         return "Too many sign-in attempts. Retry in five minutes.",429
     if request.method == "POST":
         if not _web_login_csrf_valid():
@@ -2684,6 +2686,8 @@ def telegram_auth():
 @app.post("/auth/account-code")
 def account_code_login():
     if not web_security.attempt(DATA_DIR,"login-code:"+str(request.remote_addr),limit=20):
+        from backend.storage import security_events
+        security_events.record(DATA_DIR,"","login throttled","denied")
         return "Too many sign-in attempts. Retry in five minutes.",429
     if not _web_login_csrf_valid():
         return redirect("/login?error=invalid&switch=1")
@@ -2695,6 +2699,8 @@ def account_code_login():
     uid = consume_code(DATA_DIR, request.form.get("code", "").strip(), int(selected) if selected else None)
     stored = get_user(uid) if uid else None
     if not stored:
+        from backend.storage import security_events
+        security_events.record(DATA_DIR,"","login rejected","denied")
         return redirect("/login?" + urllib.parse.urlencode({"error": "code", "account": selected or "new", "method": "code"}))
     return _finish_web_login(uid, stored, {}, request.form.get("remember") == "1")
 
@@ -2702,6 +2708,8 @@ def account_code_login():
 @app.post("/auth/remembered")
 def remembered_account_login():
     if not web_security.attempt(DATA_DIR,"login-remember:"+str(request.remote_addr),limit=40):
+        from backend.storage import security_events
+        security_events.record(DATA_DIR,"","login throttled","denied")
         return "Too many sign-in attempts. Retry in five minutes.",429
     if not _web_login_csrf_valid():
         return redirect("/login?error=invalid&switch=1")
