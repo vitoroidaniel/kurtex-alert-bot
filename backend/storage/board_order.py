@@ -11,7 +11,7 @@ LANE_LABELS_KEY = "workspace_lane_labels_v1"
 LANE_COLORS_KEY = "workspace_lane_colors_v1"
 DELETED_BUILTIN_LANES_KEY = "workspace_deleted_builtin_lanes_v1"
 ISSUE_CATEGORIES_KEY = "workspace_issue_categories_v1"
-BUILTIN_STAGES = ("jbs_plant", "meijer", "dealer_shop", "monitoring", "to_yard", "at_yard", "test")
+from backend.core.board_lane_rules import BUILTIN_STAGES, _sanitize_custom_lanes
 BUILTIN_STAGE_NAMES = {
     "jbs_plant": "JBS Plant",
     "meijer": "Meijer",
@@ -32,32 +32,7 @@ class OrderConflict(Exception):
     """The client has a stale board-order version."""
 
 
-def _sanitize_custom_lanes(raw) -> list[dict]:
-    if not isinstance(raw, list):
-        return []
-    out = []
-    seen = set(BUILTIN_STAGES)
-    for item in raw:
-        if not isinstance(item, dict):
-            continue
-        lid = re.sub(r"[^a-z0-9_]", "_", str(item.get("id") or "").strip().lower()).strip("_")[:40]
-        name = " ".join(str(item.get("name") or "").split()).strip()[:40]
-        if not lid or not name or lid in seen:
-            continue
-        seen.add(lid)
-        color = str(item.get("color") or "#7c3aed").strip()
-        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
-            color = "#7c3aed"
-        out.append({
-            "id": lid,
-            "name": name,
-            "color": color,
-            "created_by": str(item.get("created_by") or "")[:64],
-            "created_at": str(item.get("created_at") or "")[:40],
-        })
-        if len(out) >= 25:
-            break
-    return out
+
 
 
 def read_custom_lanes(data_dir=None) -> list[dict]:
