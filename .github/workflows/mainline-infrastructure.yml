@@ -45,3 +45,5 @@ jobs:
       - run: python -m backend.infrastructure.job_rehearsal
 
       - run: python -m backend.infrastructure.core_domain_rehearsal
+
+      - run: python -m backend.infrastructure.document_worker_rehearsal
