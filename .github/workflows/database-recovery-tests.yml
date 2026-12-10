@@ -9,10 +9,10 @@ permissions:
 jobs:
   recovery:
     runs-on: ubuntu-latest
-    env:
-      DATA_DIR: ${{ runner.temp }}/kurtex-ci-data
     steps:
       - uses: actions/checkout@v4
+      - name: Isolate CI storage
+        run: echo "DATA_DIR=$RUNNER_TEMP/kurtex-ci-data" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
