@@ -391,3 +391,5 @@ def register(app,logger,*,actor_lookup,issue_categories,allowed_stage,users,
         except Exception:
             logger.exception("Workspace report write failed")
             return jsonify({"error": "The report could not be saved. Retry with your entered values."}), 503
+
+    return api_workspace_write
