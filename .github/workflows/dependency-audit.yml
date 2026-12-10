@@ -21,6 +21,20 @@ jobs:
       - name: Audit requirements and resolved dependencies
         run: |
           pip-audit -r requirements.txt --format json --output dependency-audit.json
+      - name: Summarize affected packages
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path('dependency-audit.json')
+          if p.exists():
+              for dep in json.loads(p.read_text()).get('dependencies',[]):
+                  vulns=dep.get('vulns',[])
+                  if vulns:
+                      fixes=sorted(set(v for item in vulns for v in item.get('fix_versions',[])))
+                      print(dep['name'],dep['version'],'findings:',len(vulns),'fix versions:',', '.join(fixes))
+          PY
       - name: Preserve audit report
         if: always()
         uses: actions/upload-artifact@v4
