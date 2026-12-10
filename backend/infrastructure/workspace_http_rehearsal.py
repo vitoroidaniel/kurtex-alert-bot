@@ -558,7 +558,8 @@ def verify_support(pg,core_schema,security_schema):
     register_session_guard(app,services,test_writes=(
         ("POST","api_native_support_list"),("PATCH","api_native_support_item"),
         ("DELETE","api_native_support_item"),("POST","api_native_support_messages"),
-        ("POST","api_native_support_releases"),("POST","api_notification_seen"),("POST","api_notifications_seen_all")))
+        ("POST","api_native_support_releases"),("POST","api_notification_seen"),("POST","api_notifications_seen_all"),
+        ("POST","api_native_support_private_notes"),("PATCH","api_native_support_private_note_item")))
     native_support.register(app,services)
     notifications.register(app,None,lambda:str(g.native_actor["id"]),lambda:g.native_actor["role"]=="developer",repository=services.accounts)
     def signed(uid):
@@ -584,6 +585,15 @@ def verify_support(pg,core_schema,security_schema):
     require_status(manager.post(url+"/messages",json={"message":"Checking the issue"},headers=mh),200)
     require_status(agent.post(url+"/messages",json={"message":"More details"},headers=ah),200)
     assert len(require_status(agent.get(url+"/messages"),200)["items"])==2
+    notes="/api/dashboard/support/"+fid+"/private-notes"
+    require_status(agent.get(notes),403)
+    nid=require_status(developer.post(notes,json={"body":"Private diagnostic note"},headers=dh),201)["id"]
+    require_status(manager.patch(notes+"/"+str(nid),json={"body":"Not the author"},headers=mh),403)
+    updated=require_status(manager.patch(notes+"/"+str(nid),json={"pinned":True,"vote":1},headers=mh),200)["items"][0]
+    assert updated["pinned"]==1 and updated["likes"]==1 and updated["my_vote"]==1
+    assert require_status(developer.patch(notes+"/"+str(nid),json={"body":"Updated diagnostic note"},headers=dh),200)["items"][0]["body"]=="Updated diagnostic note"
+    require_status(agent.get(notes),403)
+    assert all("Private diagnostic" not in x["message"] for x in require_status(agent.get(url+"/messages"),200)["items"])
     require_status(manager.patch(url,json={"status":"resolved"},headers=mh),400)
     require_status(manager.patch(url,json={"status":"resolved","resolution_reason":"Fixed","internal_note":"Private QA"},headers=mh),200)
     mine=next(x for x in require_status(agent.get(base+"/mine"),200)["items"] if x["id"]==fid)

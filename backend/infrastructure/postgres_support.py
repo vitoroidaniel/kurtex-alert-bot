@@ -135,6 +135,50 @@ class PostgresSupport:
                         "New issue conversation message",actor.get("name","Agent")+" replied to a report.","issue_reply",ident)
             return dict(ok=True,item=saved)
 
+    def private_notes(self,actor,ident,data=None,note_id=None):
+        # Callers must have triage permissions; this repository additionally
+        # checks the actor role before accessing any private note.
+        if actor["role"] not in ("developer","super_admin"):
+            raise PermissionError("Manager access required.")
+        with self.tx(data is not None) as conn:
+            self.ticket(conn,ident,actor,True,data is not None)
+            created=None
+            if data is not None and note_id is None:
+                body=str(data.get("body") or "").strip()
+                if not 1<=len(body)<=3000:raise ValueError("Write a private note up to 3000 characters.")
+                row=conn.execute("""INSERT INTO feedback_private_notes(feedback_id,author_id,author_name,body,file_key,file_name,mime_type,pinned,created_at,edited_at)
+                  VALUES(%s,%s,%s,%s,'','','',0,%s,'') RETURNING id""",
+                  (ident,str(actor["id"]),actor.get("name",""),body,utc_now().isoformat())).fetchone()
+                created=row["id"]
+                self.bump(conn)
+            elif data is not None:
+                row=conn.execute("SELECT author_id FROM feedback_private_notes WHERE feedback_id=%s AND id=%s FOR UPDATE",(ident,note_id)).fetchone()
+                if not row:raise LookupError("Note not found.")
+                if not set(data).intersection(("body","pinned","vote")):raise ValueError("Choose a note action.")
+                if "body" in data:
+                    if str(row["author_id"])!=str(actor["id"]):raise PermissionError("Only the note author can edit this note.")
+                    body=data["body"]
+                    if not isinstance(body,str) or not 1<=len(body.strip())<=3000:raise ValueError("Invalid note text.")
+                    conn.execute("UPDATE feedback_private_notes SET body=%s,edited_at=%s WHERE id=%s",(body.strip(),utc_now().isoformat(),note_id))
+                if "pinned" in data:
+                    if type(data["pinned"]) is not bool:raise ValueError("Invalid pinned value.")
+                    conn.execute("UPDATE feedback_private_notes SET pinned=%s WHERE id=%s",(int(data["pinned"]),note_id))
+                if "vote" in data:
+                    vote=data["vote"]
+                    if type(vote) is not int or vote not in (-1,0,1):raise ValueError("Unsupported reaction.")
+                    if vote==0:conn.execute("DELETE FROM feedback_note_reactions WHERE note_id=%s AND user_id=%s",(note_id,str(actor["id"])))
+                    else:conn.execute("INSERT INTO feedback_note_reactions(note_id,user_id,vote) VALUES(%s,%s,%s) ON CONFLICT(note_id,user_id) DO UPDATE SET vote=excluded.vote",(note_id,str(actor["id"]),vote))
+                self.bump(conn)
+            rows=conn.execute("""SELECT n.id,n.feedback_id,n.author_id,n.author_name,n.body,n.file_name,n.mime_type,n.pinned,n.created_at,n.edited_at,
+                (SELECT count(*) FROM feedback_note_reactions r WHERE r.note_id=n.id AND r.vote=1) AS likes,
+                (SELECT count(*) FROM feedback_note_reactions r WHERE r.note_id=n.id AND r.vote=-1) AS dislikes,
+                (SELECT vote FROM feedback_note_reactions r WHERE r.note_id=n.id AND r.user_id=%s) AS my_vote
+                FROM feedback_private_notes n WHERE n.feedback_id=%s ORDER BY n.pinned DESC,n.id DESC LIMIT 100""",(str(actor["id"]),ident)).fetchall()
+            result={"items":rows}
+            if data is not None:result["ok"]=True
+            if created is not None:result["id"]=created
+            return result
+
     def releases(self,actor,data=None):
         with self.tx(data is not None) as conn:
             if data is None:

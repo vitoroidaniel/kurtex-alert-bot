@@ -50,6 +50,18 @@ def register(app,services):
             return jsonify(error="Support media migration is not yet enabled."),503
         return run(lambda:store.messages(g.native_actor,ident,manager(),str(payload().get("message") or "").strip()))
 
+    @app.route("/api/dashboard/support/<ident>/private-notes",methods=["GET","POST"])
+    def api_native_support_private_notes(ident):
+        if not manager():return jsonify(error="Access denied."),403
+        if request.method=="GET":return run(lambda:store.private_notes(g.native_actor,ident))
+        if request.mimetype=="multipart/form-data":return jsonify(error="Support media migration is not yet enabled."),503
+        return run(lambda:store.private_notes(g.native_actor,ident,payload()),201)
+
+    @app.patch("/api/dashboard/support/<ident>/private-notes/<int:note_id>")
+    def api_native_support_private_note_item(ident,note_id):
+        if not manager():return jsonify(error="Access denied."),403
+        return run(lambda:store.private_notes(g.native_actor,ident,payload(),note_id))
+
     @app.route("/api/dashboard/releases",methods=["GET","POST"])
     def api_native_support_releases():
         return run(lambda:store.releases(g.native_actor,payload() if request.method=="POST" else None),201 if request.method=="POST" else 200)
