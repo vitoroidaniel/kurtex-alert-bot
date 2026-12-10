@@ -356,3 +356,5 @@ def register(server, _data_dir, _workspace_actor, _workspace_actor_read):
                 skipped.append({"id": aid, "error": str(exc)})
         return jsonify({"ok": True, "processed": processed, "skipped": skipped})
 
+
+    return api_workspace_direct_start, api_workspace_direct_finish, api_workspace_attachment_upload, api_workspace_attachment_file, api_workspace_attachment_new_version, api_workspace_attachment_version_file, api_workspace_attachments_bulk
