@@ -15,7 +15,7 @@ from telegram.ext import (
 )
 
 from backend.core.config import config
-from backend.storage.case_store import (
+from bot_app.storage import (
     async_get_case,
     async_save_maintenance_report,
 )
