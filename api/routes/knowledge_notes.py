@@ -3,8 +3,10 @@ import secrets
 from flask import jsonify, request, session
 from backend.storage.document_state import DocumentState
 
-def register(app, get_data_dir, get_knowledge_file, chicago_now):
+def register(app, get_data_dir, get_knowledge_file, chicago_now, *, document_factory=None):
     def _knowledge_notes_store():
+        if document_factory is not None:
+            return document_factory("knowledge-notes",list)
         return DocumentState(get_data_dir(),"knowledge-notes",get_knowledge_file(),list)
 
     def _read_knowledge():
