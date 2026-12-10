@@ -1,7 +1,7 @@
 name: Database recovery tests
 on:
   push:
-    branches: [master, database-recovery-console, database-safety-gate, data-protection-phase-2, security-center-v1, operations-monitoring-v1, encrypted-offsite-backup, developer-ui-modularization]
+    branches: [master, database-recovery-console, database-safety-gate, data-protection-phase-2, security-center-v1, operations-monitoring-v1, encrypted-offsite-backup, developer-ui-modularization, mainline-modularization-phase2]
   pull_request:
     branches: [master]
 permissions:
@@ -14,7 +14,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m py_compile backup_start.py backend/storage/backup_ops.py backend/storage/migration_guard.py api/server.py api/routes/developer_operations.py backend/storage/authenticator_qr.py
+      - run: python -m py_compile backup_start.py backend/storage/backup_ops.py backend/storage/migration_guard.py api/server.py api/routes/developer_operations.py backend/storage/authenticator_qr.py api/routes/notifications.py api/routes/preferences.py api/routes/smart_lists.py api/routes/shifts.py api/routes/auth.py
       - run: python -m unittest discover -s tests -p 'test_backup*.py' -v
 
       - run: python -m unittest discover -s tests -p 'test_expense_compatibility.py' -v
