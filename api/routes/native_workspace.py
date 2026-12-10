@@ -6,7 +6,7 @@ from backend.core.board_lane_rules import BUILTIN_STAGES
 from backend.core.note_presentation import normalize_case_notes
 from api.routes import case_detail, reports, workspace_mutations
 from backend.core.board_presentation import _agent_key, summarize_board_case
-from backend.core.app_time import chicago_now, month_start_str, today_str, valid_date, week_start_str
+from backend.core.app_time import chicago_now, month_start_str, today_str, valid_date, week_start_str, utc_now
 from backend.core.case_presentation import case_local_date, fmt_dt, fmt_secs, serialize_case, telegram_media_metadata
 from backend.core.case_snapshot import DataUnavailable, normalize
 from backend.core.issue_categories import DEFAULT_ISSUE_CATEGORIES, _sanitize_issue_categories, infer_issue_category
@@ -118,6 +118,63 @@ def register(app,services):
             return error
         return jsonify(ok=True, categories=configuration.snapshot()["issue_categories"],
                        can_manage=actor["role"] in ("developer", "super_admin"))
+
+    @app.route("/api/workspace/preferences", methods=["GET", "PUT"])
+    def api_native_workspace_preferences():
+        actor, error = read_actor() if request.method == "GET" else actor_lookup()
+        if error:
+            return error
+        if request.method == "GET":
+            return jsonify(ok=True, preferences=services.accounts.get_workspace_board_prefs(actor["id"]))
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(error="Invalid workspace preferences payload."), 400
+        try:
+            saved = services.accounts.save_workspace_board_prefs(actor["id"], data, owner_name=str(actor.get("name") or ""))
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        return jsonify(ok=True, preferences=saved)
+
+    @app.route("/api/workspace/shared-views/<view_id>", methods=["PUT", "DELETE"])
+    def api_native_workspace_shared_view(view_id):
+        actor, error = actor_lookup()
+        if error:
+            return error
+        deleting = request.method == "DELETE"
+        data = None if deleting else request.get_json(silent=True)
+        if not deleting and not isinstance(data, dict):
+            return jsonify(error="Invalid shared view payload."), 400
+        status, views = services.accounts.manage_shared_workspace_view(
+            view_id, actor_id=str(actor["id"]), is_manager=actor["role"] in ("developer", "super_admin"),
+            delete=deleting, updates=data)
+        if status == "not_found":
+            return jsonify(error="Shared filter not found."), 404
+        if status == "forbidden":
+            return jsonify(error="Only the filter creator or a manager/developer can modify this shared filter."), 403
+        if status == "invalid":
+            return jsonify(error="Invalid shared filter details."), 400
+        return jsonify(ok=True, shared_views=views, preferences=services.accounts.get_workspace_board_prefs(actor["id"]))
+
+    @app.post("/api/workspace/read-state")
+    def api_native_workspace_read_state():
+        actor, error = actor_lookup()
+        if error:
+            return error
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(error="Invalid read state payload."), 400
+        raw = data.get("reads")
+        if not isinstance(raw, dict):
+            raw = {str(data["case_id"]): data.get("seen_at")} if data.get("case_id") else {}
+        now = utc_now().isoformat()
+        updates = {}
+        for cid, ts in list(raw.items())[:300]:
+            key = str(cid or "").strip()[:120]
+            if key:
+                updates[key] = str(ts or "").strip()[:64] or now
+        if not updates:
+            return jsonify(error="Choose at least one case to mark as read."), 400
+        return jsonify(ok=True, case_reads=services.accounts.save_case_reads(actor["id"], updates))
 
     def allowed_stage(value):
         return str(value or "").strip() in {"",*BUILTIN_STAGES,*(x["id"] for x in services.documents.custom_lanes())}

@@ -17,6 +17,7 @@ from backend.infrastructure.case_runtime_schema import prepare
 from backend.infrastructure.postgres import Postgres
 from backend.infrastructure.postgres_case_reader import PostgresCaseReader
 from backend.infrastructure.postgres_board_configuration import PostgresBoardConfiguration
+from backend.infrastructure.postgres_board_preferences import PostgresBoardPreferences
 from backend.infrastructure.postgres_case_lifecycle import PostgresCaseLifecycle
 from backend.infrastructure.postgres_documents import PostgresDocuments
 from backend.infrastructure.postgres_roster import PostgresRoster
@@ -31,6 +32,7 @@ def fixture_app(pg, cases_schema, core_schema):
         roster=PostgresRoster(pg, core_schema),
         workspace=PostgresWorkspace(pg, cases_schema, core_schema),
         board_configuration=PostgresBoardConfiguration(pg, cases_schema, core_schema),
+        accounts=PostgresBoardPreferences(pg, core_schema),
     )
     services.roster.add_user(101, "Synthetic Agent", "test_agent", "agent")
     app = Flask(__name__)
@@ -91,6 +93,20 @@ def verify(pg, cases_schema, core_schema):
     require_status(client.put(order_url, json=payload_order, headers=headers), 409)
     require_status(client.post(order_url + "/reset", headers=headers), 403)
     assert require_status(client.get(order_url), 200)["order"] == changed["order"]
+
+    pref_url = "/api/workspace/preferences"
+    require_status(forbidden.get(pref_url), 403)
+    require_status(client.put(pref_url, json={"board_view":"table"}), 403)
+    prefs = require_status(client.put(pref_url, json={"board_view":"table"}, headers=headers), 200)
+    assert prefs["preferences"]["board_view"] == "table"
+    assert require_status(client.get(pref_url), 200)["preferences"]["board_view"] == "table"
+    require_status(client.delete("/api/workspace/shared-views/missing", headers=headers), 404)
+    read_url = "/api/workspace/read-state"
+    require_status(client.post(read_url, json={}, headers=headers), 400)
+    newest = "2026-12-10T18:30:00+00:00"
+    require_status(client.post(read_url, json={"reads":{"synthetic-case-1":newest}}, headers=headers), 200)
+    reads = require_status(client.post(read_url, json={"reads":{"synthetic-case-1":"2026-12-10T18:00:00+00:00"}}, headers=headers), 200)
+    assert reads["case_reads"]["synthetic-case-1"] == newest
 
     report = require_status(
         client.get("/api/report", query_string={"period": "custom", "from": "2026-12-10", "to": "2026-12-10"}),
