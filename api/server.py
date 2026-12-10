@@ -1603,38 +1603,8 @@ def _notify_user(kind,title,message,severity="info"):
             )
     except Exception as e: logger.warning("Notification write failed: %s",e)
 
-@app.route("/api/notifications")
-def api_notifications():
-    if not session.get("user"):return jsonify({"error":"unauthorized"}),401
-    key=_ai_user_key()
-    with kurtex_db.read_conn(DATA_DIR) as conn:
-        rows=conn.execute("SELECT data_json FROM notifications WHERE user_key=? ORDER BY created_at DESC LIMIT 200",(key,)).fetchall()
-    items=[json.loads(r["data_json"]) for r in rows]
-    if not _ai_is_trainer():
-        items=[n for n in items if n.get("kind") not in ("ai","system","developer")]
-    return jsonify({"items":items[:100],"unseen":sum(1 for n in items if not n.get("seen"))})
-
-@app.route("/api/notifications/<nid>/seen",methods=["POST"])
-def api_notification_seen(nid):
-    if not session.get("user"):return jsonify({"error":"unauthorized"}),401
-    key=_ai_user_key()
-    with kurtex_db.write_tx(DATA_DIR) as conn:
-        row=conn.execute("SELECT data_json FROM notifications WHERE id=? AND user_key=?",(nid,key)).fetchone()
-        if row:
-            n=json.loads(row["data_json"]); n["seen"]=True
-            conn.execute("UPDATE notifications SET seen=1, data_json=? WHERE id=?",(json.dumps(n,ensure_ascii=False,separators=(",",":")),nid))
-    return jsonify({"ok":True})
-
-@app.route("/api/notifications/seen-all",methods=["POST"])
-def api_notifications_seen_all():
-    if not session.get("user"):return jsonify({"error":"unauthorized"}),401
-    key=_ai_user_key()
-    with kurtex_db.write_tx(DATA_DIR) as conn:
-        rows=conn.execute("SELECT id,data_json FROM notifications WHERE user_key=? AND seen=0",(key,)).fetchall()
-        for r in rows:
-            n=json.loads(r["data_json"]); n["seen"]=True
-            conn.execute("UPDATE notifications SET seen=1, data_json=? WHERE id=?",(json.dumps(n,ensure_ascii=False,separators=(",",":")),r["id"]))
-    return jsonify({"ok":True})
+from api.routes.notifications import register as _register_notifications
+api_notifications, api_notification_seen, api_notifications_seen_all = _register_notifications(app, DATA_DIR, lambda: _ai_user_key(), lambda: _ai_is_trainer())
 
 AI_KNOWLEDGE_FILE = DATA_DIR / "ai_maintenance_knowledge.json"
 from backend.ai.knowledge_index import KnowledgeIndex, fingerprint, possible_conflicts
@@ -2762,108 +2732,9 @@ def logout():
 
 # в”Ђв”Ђ Persistent UI preferences в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
-@app.route("/api/preferences/overview", methods=["GET", "PUT"])
-def api_overview_preferences():
-    if not session.get("user"):
-        return jsonify({"error": "unauthorized"}), 401
-    from backend.storage.preference_store import get_overview, save_overview
-    user_id = session["user"].get("id")
-    if request.method == "GET":
-        return jsonify({"overview": get_overview(user_id)})
-    payload = request.get_json(silent=True) or {}
-    overview = payload.get("overview")
-    if not isinstance(overview, dict):
-        return jsonify({"error": "Invalid overview preferences."}), 400
-    allowed_widgets = {"metrics", "agents", "units", "ai_summary", "attention", "activity", "cases"}
-    clean = {}
-    for device in ("desktop", "mobile"):
-        src = overview.get(device, {})
-        if not isinstance(src, dict):
-            src = {}
-        order = [x for x in src.get("order", []) if x in allowed_widgets]
-        order += [x for x in ("metrics", "ai_summary", "attention", "activity", "agents", "units", "cases") if x not in order]
-        hidden = [x for x in src.get("hidden", []) if x in allowed_widgets]
-        metrics = [x for x in src.get("metrics", []) if isinstance(x, int) and 0 <= x <= 20]
-        clean[device] = {"order": order, "hidden": hidden, "metrics": metrics}
-    save_overview(user_id, clean)
-    return jsonify({"ok": True, "overview": clean})
+from api.routes.preferences import register as _register_preferences
+api_overview_preferences, api_interface_preferences, api_home_grid_preferences, api_home_notes = _register_preferences(app)
 
-
-# All appearance and notification settings belong to the account, not to a tab.
-# Only known fields are accepted; no session credentials or arbitrary JSON are stored.
-_INTERFACE_BOOL_FIELDS = (
-    "reduceMotion", "fixedSidebar", "compactSidebar", "rememberPage", "winter2026",
-    "notifyNew", "notifyReported", "notifyAssigned", "notifyReassigned",
-    "notifyMissed", "notifyResolved", "notifyPriority", "notifyIntelligence", "notifySound",
-)
-_INTERFACE_PAGES = {"overview", "cases", "case_workspace", "missed", "leaderboard",
-                    "trends", "comparison", "fleet", "fleet_intel", "kurtex_intelligence",
-                    "parts_manual", "ai_assistant", "ai_knowledge", "my_profile", "agents",
-                    "users", "developer"}
-
-
-@app.route("/api/preferences/interface", methods=["GET", "PUT"])
-def api_interface_preferences():
-    if not session.get("user"):
-        return jsonify({"error": "unauthorized"}), 401
-    from backend.storage.preference_store import get_interface, save_interface
-    user_id = session["user"].get("id")
-    if request.method == "GET":
-        return jsonify({"interface": get_interface(user_id)})
-    if request.content_length is not None and request.content_length > 8192:
-        return jsonify({"error": "Settings payload too large."}), 413
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or not isinstance(payload.get("interface"), dict):
-        return jsonify({"error": "Invalid interface settings."}), 400
-    values = payload["interface"]
-    if len(json.dumps(values)) > 4096:
-        return jsonify({"error": "Settings payload too large."}), 413
-    clean = {}
-    for field in _INTERFACE_BOOL_FIELDS:
-        if field in values:
-            if not isinstance(values[field], bool):
-                return jsonify({"error": "Invalid setting: " + field}), 400
-            clean[field] = values[field]
-    for field, allowed in (("theme", {"light", "dark"}),
-                           ("density", {"comfortable", "compact"}),
-                           ("landingPage", {"overview", "cases", "parts_manual", "ai_assistant"}),
-                           ("lastPage", _INTERFACE_PAGES)):
-        if field in values:
-            if not isinstance(values[field], str) or values[field] not in allowed:
-                return jsonify({"error": "Invalid setting: " + field}), 400
-            clean[field] = values[field]
-    # The store merges under one cross-process lock, avoiding lost writes.
-    merged = save_interface(user_id, clean)
-    return jsonify({"ok": True, "interface": merged})
-
-
-@app.route("/api/preferences/home-grid", methods=["GET", "PUT"])
-def api_home_grid_preferences():
-    if not session.get("user"):
-        return jsonify({"error": "unauthorized"}), 401
-    from backend.storage.preference_store import get_home_grid, save_home_grid
-    user_id = session["user"].get("id")
-    if request.method == "GET":
-        return jsonify({"layout": get_home_grid(user_id)})
-    payload = request.get_json(silent=True) or {}
-    layout = payload.get("layout", {})
-    if not isinstance(layout, dict):
-        return jsonify({"error": "Invalid layout"}), 400
-    allowed = {"metrics", "trend", "status", "top_agents", "recent", "activity", "attention", "briefing", "units", "my_cases", "recommendations", "reminders", "assistant", "quick_access", "banner", "metric_0", "metric_1", "metric_2", "metric_3", "metric_4", "metric_5"}
-    clean = {}
-    for device in ("desktop", "mobile"):
-        item = layout.get(device, {})
-        if not isinstance(item, dict): item = {}
-        order = list(dict.fromkeys(x for x in item.get("order", []) if isinstance(x, str) and x in allowed))[:32]
-        hidden = list(dict.fromkeys(x for x in item.get("hidden", []) if isinstance(x, str) and x in allowed))[:32]
-        sizes = {k: int(v) for k, v in item.get("sizes", {}).items() if k in allowed and isinstance(v, int) and 1 <= v <= 6} if isinstance(item.get("sizes"), dict) else {}
-        hidden_metrics = [int(x) for x in item.get("hiddenMetrics", []) if isinstance(x, int) and 0 <= x < 12][:12]
-        clean[device] = {"order": order, "hidden": hidden, "sizes": sizes, "hiddenMetrics": hidden_metrics, "density": "compact" if item.get("density") == "compact" else "comfortable"}
-    save_home_grid(user_id, clean)
-    return jsonify({"ok": True, "layout": clean})
-
-
-# в”Ђв”Ђ Website role permissions в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 ROLE_PERMISSION_DEFAULTS = {
     "agent": ["overview","cases","missed","kurtex_intelligence","fleet","fleet_intel","parts_manual","ai_assistant","report_issue","my_profile"],
     "super_admin": ["overview","cases","missed","leaderboard","kurtex_intelligence","trends","comparison","fleet","fleet_intel","parts_manual","ai_assistant","agents","shifts","users","bot_issues","report_issue","my_profile"],
@@ -4793,25 +4664,6 @@ def api_home_agent_dashboard():
                     "total_active":len(active_cases),
                     "recent_cases":[serialize_case(c) for c in sorted(all_cases,key=lambda c:str(c.get("opened_at") or ""),reverse=True)[:12]],
                     "generated_at":now.isoformat()})
-
-@app.route("/api/preferences/home-notes", methods=["GET","PUT"])
-def api_home_notes():
-    """Account-specific reminders; saved using the existing persistent preference store."""
-    if not session.get("user"): return jsonify({"error":"unauthorized"}),401
-    from backend.storage.preference_store import get_home_notes, save_home_notes
-    uid = session["user"].get("id")
-    if request.method == "GET": return jsonify({"notes":get_home_notes(uid)})
-    body = request.get_json(silent=True) or {}
-    notes = body.get("notes")
-    if not isinstance(notes,list) or len(notes)>100: return jsonify({"error":"Invalid notes"}),400
-    clean=[]
-    for note in notes:
-        if not isinstance(note,dict): return jsonify({"error":"Invalid note"}),400
-        txt = str(note.get("text") or "").strip()
-        if not txt or len(txt)>1500: return jsonify({"error":"Note text must be 1-1500 characters"}),400
-        clean.append({"id":str(note.get("id") or "")[:80],"text":txt,"done":bool(note.get("done"))})
-    save_home_notes(uid,clean)
-    return jsonify({"ok":True,"notes":clean})
 
 @app.route("/api/home/ai-summary")
 def api_home_ai_summary():
@@ -7994,104 +7846,8 @@ def _smart_lists_actor(*, write: bool = False, manager: bool = False):
     return {"id": str(actor["id"]), "manager": is_manager, "name": str(stored.get("name") or actor.get("name") or stored.get("username") or actor.get("username") or actor["id"])}, None
 
 
-@app.route("/api/smart-lists", methods=["GET", "POST"])
-def api_smart_lists():
-    from backend.storage import smart_lists_store
-    user, error = _smart_lists_actor(write=request.method != "GET", manager=request.method != "GET")
-    if error:
-        return error
-    if request.method == "GET":
-        return jsonify(lists=smart_lists_store.list_all(), can_manage=user["manager"])
-    body = request.get_json(silent=True) or {}
-    try:
-        ident = smart_lists_store.create_list(
-            str(body.get("name", "")).strip(),
-            body.get("fields"),
-            user["id"],
-        )
-        return jsonify(id=ident), 201
-    except ValueError as exc:
-        return jsonify(error=str(exc)), 400
-
-
-@app.route("/api/smart-lists/<list_id>", methods=["GET", "DELETE", "PUT", "PATCH"])
-def api_smart_list(list_id):
-    from backend.storage import smart_lists_store
-    user, error = _smart_lists_actor(write=request.method != "GET", manager=request.method != "GET")
-    if error:
-        return error
-    if request.method == "DELETE":
-        res = smart_lists_store.archive_list(list_id, user["id"])
-        if res == "builtin":
-            return jsonify(error="Built-in lists cannot be deleted"), 403
-        if res == "not_found":
-            return jsonify(error="List not found"), 404
-        return jsonify(ok=True)
-    if request.method in ("PUT", "PATCH"):
-        try:
-            item = smart_lists_store.update_list(list_id, request.get_json(silent=True) or {}, user["id"])
-        except ValueError as exc:
-            return jsonify(error=str(exc)), 400
-        return (jsonify(ok=True,list=item) if item else (jsonify(error="List not found"),404))
-    item, entries = smart_lists_store.get_list_with_entries(list_id)
-    if not item:
-        return jsonify(error="List not found"), 404
-    return jsonify(list=item, entries=entries, count=item["count"], total=item["count"], can_manage=user["manager"])
-
-
-@app.route("/api/smart-lists/<list_id>/entries", methods=["POST"])
-@app.route("/api/smart-lists/<list_id>/entries/<entry_id>", methods=["PUT", "DELETE"])
-def api_smart_list_entries(list_id, entry_id=None):
-    from backend.storage import smart_lists_store
-    user, error = _smart_lists_actor(write=True)
-    if error:
-        return error
-    if request.method == "DELETE":
-        res = smart_lists_store.delete_entry(list_id, entry_id, user["id"])
-        if res == "list_not_found":
-            return jsonify(error="List not found"), 404
-        if res == "entry_not_found":
-            return jsonify(error="Entry not found"), 404
-        return jsonify(ok=True, id=entry_id)
-    body = request.get_json(silent=True) or {}
-    try:
-        res, saved_id = smart_lists_store.upsert_entry(list_id, body.get("values"), user["id"], entry_id=entry_id)
-    except ValueError as exc:
-        return jsonify(error=str(exc)), 400
-    if res == "list_not_found":
-        return jsonify(error="List not found"), 404
-    if res == "entry_not_found":
-        return jsonify(error="Entry not found"), 404
-    return jsonify(ok=True, id=saved_id)
-
-
-@app.route("/api/smart-lists/history", methods=["GET"])
-def api_smart_lists_history():
-    from backend.storage import smart_lists_store, user_store
-    user,error = _smart_lists_actor(manager=True)
-    if error: return error
-    limit = max(1,min(100,request.args.get("limit",50,type=int) or 50))
-    before = max(0,request.args.get("before",0,type=int) or 0)
-    rows = smart_lists_store.audit_history(limit,before)
-    names = {}
-    for row in rows[:limit]:
-        actor = row["actor"]
-        if actor not in names:
-            stored = user_store.get_user(int(actor)) if str(actor).isdigit() else None
-            names[actor] = (stored or {}).get("name") or actor
-        row["actor_name"] = names[actor]
-    return jsonify(events=rows[:limit],next_before=rows[limit-1]["id"] if len(rows)>limit else None)
-
-@app.route("/api/smart-lists/<list_id>/entries/bulk", methods=["POST"])
-def api_smart_lists_bulk(list_id):
-    from backend.storage import smart_lists_store
-    user,error = _smart_lists_actor(write=True)
-    if error: return error
-    try:
-        ids = smart_lists_store.bulk_entries(list_id,(request.get_json(silent=True) or {}).get("entries"),user["id"])
-    except ValueError as exc:
-        return jsonify(error=str(exc)),400
-    return (jsonify(ok=True,count=len(ids),ids=ids),201) if ids is not None else (jsonify(error="List not found"),404)
+from api.routes.smart_lists import register as _register_smart_lists
+api_smart_lists, api_smart_list, api_smart_list_entries, api_smart_lists_history, api_smart_lists_bulk = _register_smart_lists(app, _smart_lists_actor)
 
 from api.routes.fleet_sheets import register as register_fleet_sheets
 register_fleet_sheets(app, _smart_lists_actor)
