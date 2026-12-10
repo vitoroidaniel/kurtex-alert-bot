@@ -9,6 +9,7 @@ import re
 from datetime import datetime, timezone
 
 from psycopg import sql
+from backend.infrastructure.case_event_cursor import next_case_event
 from backend.core.attachment_transitions import apply_attachment
 from backend.infrastructure.postgres_case_expenses import encoded
 
@@ -64,9 +65,7 @@ class PostgresCaseAttachments:
                     raise ValueError("Attachment identity collision")
             conn.execute(sql.SQL("DELETE FROM {} WHERE case_id=%s AND NOT(id=ANY(%s::text[]))")
                          .format(self.attachments),(case_id,ids))
-            conn.execute(sql.SQL("INSERT INTO {} AS current_meta (key,value) VALUES('cases_version','1') "
-                                 "ON CONFLICT(key) DO UPDATE SET value=(current_meta.value::bigint+1)::text").format(self.meta))
-            event_id=conn.execute("SELECT nextval(%s::regclass) AS id",(self.event_seq.as_string(conn),)).fetchone()["id"]
+            event_id=next_case_event(conn,self.meta,self.event_seq)
             summary={"status":str(case.get("status") or ""),"agent_id":case.get("agent_id"),"board_stage":str(case.get("board_stage") or ""),
                      "board_rank":float(case.get("board_rank") or 0),"priority":str(case.get("priority") or "normal"),"unit_number":str(case.get("unit_number") or "")}
             conn.execute(sql.SQL("INSERT INTO {} (id,case_id,event_type,actor_id,actor_name,summary_json,created_at) "
