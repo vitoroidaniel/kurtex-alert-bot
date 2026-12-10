@@ -16,7 +16,7 @@ from telegram.ext import (
 )
 
 from backend.core.app_time import chicago_date_str, chicago_timestamp, today_str, week_start_str
-from backend.storage.case_store import (
+from bot_app.storage import (
     async_close_case as close_case,
     async_get_active_case_for_agent as get_active_case_for_agent,
     async_get_active_cases_for_agent,
@@ -25,7 +25,7 @@ from backend.storage.case_store import (
     async_get_case as get_case,
     async_get_cases_for_agent_today as get_cases_for_agent_today,
 )
-from backend.storage.user_store import has_role
+from bot_app.storage import has_role
 from bot_app.telegram_utils import (
     concurrent_ack,
     delete_messages_batch,
