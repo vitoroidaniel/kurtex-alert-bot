@@ -69,9 +69,19 @@ def main():
     lock=threading.Lock()
     with Postgres(os.environ["KURTEX_DATABASE_URL"],private_only=True,min_size=1,max_size=4) as pg:
         queue=None
+        parts=None
+        parts_thread=None
         if role=="worker":
             queue=JobQueue(pg,QUEUE_SCHEMA,runtime=True)
             queue.initialize()
+            if os.environ.get('KURTEX_PARTS_WORKER_ENABLED')=='1':
+                if os.environ.get('KURTEX_STORAGE_ENGINE')!='postgres':
+                    raise RuntimeError('Parts worker requires explicit native application storage')
+                from backend.infrastructure.parts_repositories import PartsRepositories
+                from backend.ai.workers_ai_client import WorkersAI
+                parts=PartsRepositories.from_import(pg,os.environ['KURTEX_NATIVE_IMPORT_ID'])
+                ai=WorkersAI.from_environment()
+                parts_thread=threading.Thread(target=parts.jobs.run,args=(shutdown,ai._cf_ai if ai.configured() else None),name='parts-import',daemon=True)
         def probe():
             while not shutdown.is_set():
                 pg_ok=redis_ok=queue_ok=False
@@ -99,17 +109,19 @@ def main():
                 with lock:
                     current=dict(state)
                 infrastructure=(current["database"] and current["redis"] and time.monotonic()-current["checked_at"]<30)
-                ready=bool(infrastructure and role=="worker" and current["queue"] and worker.is_alive() and time.monotonic()-current["worker_last_ok"]<90)
+                ready=bool(infrastructure and role=="worker" and current["queue"] and worker.is_alive() and (parts_thread is None or parts_thread.is_alive()) and time.monotonic()-current["worker_last_ok"]<90)
                 ok=self.path=="/health/live" or (self.path=="/health/infrastructure" and infrastructure) or (self.path=="/health/ready" and ready)
                 self.send_response(200 if ok else 503)
                 self.send_header("Content-Type","application/json")
                 self.end_headers()
-                self.wfile.write(json.dumps({"role":role,"postgres":current["database"],"redis":current["redis"],"queue":current["queue"],"application_ready":ready}).encode())
+                self.wfile.write(json.dumps({"role":role,"postgres":current["database"],"redis":current["redis"],"queue":current["queue"],"application_ready":ready,"parts_worker":bool(parts_thread and parts_thread.is_alive())}).encode())
             def log_message(self,*_):
                 pass
         worker=threading.Thread(target=run_worker,args=(queue,cache,shutdown,state,lock),daemon=True) if queue else None
         if worker:
             worker.start()
+        if parts_thread:
+            parts_thread.start()
         threading.Thread(target=probe,daemon=True).start()
         server=ThreadingHTTPServer(("0.0.0.0",int(os.environ.get("PORT","8080"))),Handler)
         server.timeout=1
@@ -122,6 +134,8 @@ def main():
             server.server_close()
             if worker:
                 worker.join(timeout=10)
+            if parts_thread:
+                parts_thread.join(timeout=10)
     cache.close()
 
 
