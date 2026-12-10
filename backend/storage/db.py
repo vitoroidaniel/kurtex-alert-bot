@@ -907,25 +907,33 @@ def _ensure_ready(data_dir: Path | str | None = None, *, force_migrations: bool 
 
 @contextmanager
 def read_conn(data_dir: Path | str | None = None) -> Iterator[sqlite3.Connection]:
+    from backend.core import ops_metrics
+    started=time.monotonic()
     conn, _ = _ensure_ready(data_dir)
     try:
         yield conn
     finally:
         conn.close()
+        ops_metrics.db_sample("read",time.monotonic()-started)
 
 
 @contextmanager
 def write_tx(data_dir: Path | str | None = None) -> Iterator[sqlite3.Connection]:
+    from backend.core import ops_metrics
+    started=time.monotonic()
     conn, _ = _ensure_ready(data_dir)
     try:
         for attempt in range(8):
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                ops_metrics.db_sample("wait",time.monotonic()-started)
                 break
             except sqlite3.OperationalError as exc:
-                if "locked" in str(exc).lower() and attempt < 7:
-                    time.sleep(0.02 * (attempt + 1))
-                    continue
+                if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+                    ops_metrics.db_sample("lock",time.monotonic()-started,locked=True)
+                    if attempt < 7:
+                        time.sleep(0.02 * (attempt + 1))
+                        continue
                 raise
         try:
             yield conn
@@ -938,6 +946,7 @@ def write_tx(data_dir: Path | str | None = None) -> Iterator[sqlite3.Connection]
             raise
     finally:
         conn.close()
+        ops_metrics.db_sample("write",time.monotonic()-started)
 
 
 def bump_version(conn: sqlite3.Connection, key: str) -> int:

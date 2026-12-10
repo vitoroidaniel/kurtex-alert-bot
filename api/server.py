@@ -3128,6 +3128,52 @@ def api_developer_database():
 _DEV_SERVER_STARTED_AT = time.time()
 
 
+@app.before_request
+def _ops_request_started():
+    g.ops_started=time.perf_counter()
+
+@app.after_request
+def _ops_request_finished(response):
+    from backend.core import ops_metrics
+    started=getattr(g,"ops_started",None)
+    if started is not None and request.path.startswith("/api/"):
+        ops_metrics.request_sample(request.endpoint,response.status_code,time.perf_counter()-started)
+    return response
+
+@app.get("/health/ready")
+def ops_readiness():
+    # Public health endpoint deliberately exposes no case counts, credentials or topology.
+    try:
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect((DATA_DIR/"kurtex.sqlite3").resolve().as_uri()+"?mode=ro",uri=True,timeout=2)) as conn:
+            conn.execute("SELECT id FROM cases LIMIT 1").fetchone()
+        return jsonify(status="ready")
+    except Exception:
+        return jsonify(status="unavailable"),503
+
+@app.get("/api/developer/operations")
+def api_developer_operations():
+    actor=session.get("user") or {}
+    if not actor.get("id"):
+        return jsonify(error="Sign in required."),401
+    with kurtex_db.read_conn(DATA_DIR) as conn:
+        row=conn.execute("SELECT role FROM users WHERE id=?",(actor["id"],)).fetchone()
+    if not row or row["role"]!="developer":
+        return jsonify(error="Developer permission required."),403
+    from backend.core import ops_metrics
+    from backend.storage import backup_ops
+    result=ops_metrics.collect(DATA_DIR)
+    result["release"]=ops_metrics.release_status(DATA_DIR)
+    backup=backup_ops.status()
+    result["backup"]={k:backup.get(k) for k in ("state","last_success","reason","restore_drill","offsite_enabled")}
+    try:
+        heartbeat=json.loads((DATA_DIR/"bot_runtime.json").read_text())
+        result["bot"]={"heartbeat_at":heartbeat.get("heartbeat_at"),"polling_running":bool(heartbeat.get("polling_running"))}
+    except (OSError,ValueError):
+        result["bot"]={"heartbeat_at":None,"polling_running":None}
+    return jsonify(result)
+
 @app.route("/api/developer/status")
 def api_developer_status():
     if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
