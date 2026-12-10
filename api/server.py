@@ -1165,10 +1165,7 @@ _BOARD_SUMMARY_QUERY_RE = re.compile(
 )
 
 
-def _strip_live_board_context(value):
-    raw = str(value or "")
-    cleaned = re.sub(r'\n*\[Live Board Summary\][\s\S]*$', '', raw, flags=re.I).strip()
-    return cleaned or raw.strip()
+from backend.core.chat_presentation import strip_live_board_context as _strip_live_board_context
 
 
 def _try_fast_board_summary_answer(raw_msg, all_cases):
@@ -1634,14 +1631,7 @@ def _save_user_chats(chats):
 def _chat_conflict(exc):
     return jsonify(error=str(exc)),409
 
-def _chat_title(text):
-    clean=re.sub(r"\s+"," ",str(text or "")).strip()
-    if not clean:
-        return "New maintenance chat"
-    # Keep mobile/desktop conversation labels concise and scannable.
-    words=clean.split()[:5]
-    title=" ".join(words).strip(" -:,.!?;")
-    return title or "New maintenance chat"
+from backend.core.chat_presentation import chat_title as _chat_title
 
 def _now_iso():
     return chicago_now().isoformat(timespec="seconds")
