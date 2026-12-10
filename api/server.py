@@ -1670,78 +1670,11 @@ from api.routes.ai_knowledge import register as _register_ai_knowledge
 (api_ai_knowledge_analytics, api_ai_knowledge_reindex, api_ai_knowledge, api_ai_knowledge_upload, api_ai_knowledge_delete) = _register_ai_knowledge(app, logger, knowledge_index, lambda: _ai_is_trainer(), lambda: _read_ai_knowledge(), lambda: _edit_ai_knowledge(), lambda: load_cases(), lambda case: is_testing(case), lambda: _now_iso(), lambda: _ai_user_key(), lambda *args, **kwargs: _cf_ai(*args, **kwargs))
 
 
+from backend.ai.chat_media import extract_chat_file
+
 def _extract_ai_chat_file(f):
-    name=Path(f.filename or "attachment").name
-    ext=Path(name).suffix.lower()
-    if ext in (".mp4",".mov",".webm"):
-        raw=f.read(MAX_VIDEO_BYTES+1)
-        parsed=process_video(raw,ext)
-        parsed['blob']=chat_store.put_blob(raw)
-        audio=parsed.pop('_audio_bytes',None)
-        if audio:parsed['audio_blob']=chat_store.put_blob(audio)
-        return name,parsed
-    if ext in (".wav",".mp3",".m4a",".ogg",".aac"):
-        raw=f.read(25_000_001)
-        if len(raw)>25_000_000: raise ValueError("Audio must be under 25 MB")
-        if not raw: raise ValueError("Audio is empty")
-        result=transcribe_audio_with_metadata(raw)
-        transcript=result['text']
-        return name,{"kind":"audio","mime":f.mimetype or "audio/mpeg","transcript":transcript,"audio_status":"transcribed" if transcript else "no_speech","audio_language":result.get('language') or "","blob":chat_store.put_blob(raw)}
-    raw=f.read(5_000_001)
-    if len(raw)>5_000_000: raise ValueError("File is too large (5 MB max)")
-    if ext in (".jpg",".jpeg",".png",".webp"):
-        if not raw: raise ValueError("Image is empty")
-        from PIL import Image, ImageOps
-        try:
-            with Image.open(io.BytesIO(raw)) as image:
-                if image.width*image.height > 25_000_000:raise ValueError("Image exceeds 25 megapixels")
-                image=ImageOps.exif_transpose(image).convert("RGB")
-                image.thumbnail((1800,1800))
-                buffer=io.BytesIO();image.save(buffer,format="JPEG",quality=90)
-                raw=buffer.getvalue()
-        except Exception as exc:raise ValueError("Unable to read image. Use a valid JPG, PNG or WEBP under 25 megapixels.") from exc
-        ext=".jpg"
-        mime={".jpg":"image/jpeg",".jpeg":"image/jpeg",".png":"image/png",".webp":"image/webp"}[ext]
-        return name, {"kind":"image","mime":mime,"data":"data:"+mime+";base64,"+base64.b64encode(raw).decode("ascii")}
-    if ext in (".txt",".md",".csv",".json"):
-        try: text=raw.decode("utf-8")
-        except UnicodeDecodeError: text=raw.decode("latin-1")
-    elif ext==".pdf":
-        from pypdf import PdfReader
-        reader=PdfReader(io.BytesIO(raw)); text="\n".join((p.extract_text() or "") for p in reader.pages[:80])
-    elif ext==".docx":
-        from docx import Document
-        doc=Document(io.BytesIO(raw)); text="\n".join(p.text for p in doc.paragraphs)
-    elif ext==".xlsx":
-        from openpyxl import load_workbook
-        wb=load_workbook(io.BytesIO(raw),read_only=True,data_only=True)
-        rows=[]
-        for ws in wb.worksheets[:20]:
-            rows.append("SHEET: "+ws.title)
-            for row in ws.iter_rows(values_only=True):
-                vals=[str(v) for v in row if v is not None]
-                if vals: rows.append(" | ".join(vals))
-                if sum(len(x) for x in rows)>120000: break
-        text="\n".join(rows)
-    elif ext==".zip":
-        import zipfile
-        z=zipfile.ZipFile(io.BytesIO(raw))
-        names=[x.filename for x in z.infolist() if not x.is_dir()][:500]
-        snippets=[]
-        for info in z.infolist()[:100]:
-            if info.is_dir() or info.file_size>500000: continue
-            if Path(info.filename).suffix.lower() in (".txt",".md",".csv",".json",".py",".js",".css",".html"):
-                try:
-                    snippets.append("\nFILE: "+info.filename+"\n"+z.read(info).decode("utf-8","replace")[:12000])
-                except Exception: pass
-        text="ZIP CONTENTS:\n"+"\n".join(names)+"\n"+"".join(snippets)
-    else: raise ValueError("Supported files: MP4, MOV, WEBM, WAV, MP3, M4A, OGG, AAC, JPG, PNG, WEBP, PDF, DOCX, XLSX, ZIP, TXT, MD, CSV and JSON")
-    text=text.strip()
-    if not text: raise ValueError("No readable text was found in this file")
-    mime={".pdf":"application/pdf",".docx":"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-          ".xlsx":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",".zip":"application/zip",
-          ".csv":"text/csv",".json":"application/json",".md":"text/markdown",".txt":"text/plain"}.get(ext,"application/octet-stream")
-    return name, {"kind":"document","mime":mime,"content":text[:120000],"raw_b64":base64.b64encode(raw).decode("ascii")}
+    return extract_chat_file(f, chat_store, process_video, transcribe_audio_with_metadata, MAX_VIDEO_BYTES)
+
 
 AI_CHAT_FILE = DATA_DIR / "ai_chats.json"
 
@@ -1769,115 +1702,8 @@ def _chat_title(text):
 def _now_iso():
     return chicago_now().isoformat(timespec="seconds")
 
-@app.route("/api/ai/chats",methods=["GET","POST"])
-@ai_serialized
-def api_ai_chats():
-    if not session.get("user"):return jsonify({"error":"unauthorized"}),401
-    chats=_user_chats()
-    if request.method=="GET":
-        def _chat_summary(c):
-            msgs=c.get("messages") or []
-            raw_title=str(c.get("title") or "").strip()
-            if (not raw_title or raw_title=="New maintenance chat") and msgs:
-                first_user=next((_strip_live_board_context(m.get("content") or m.get("text") or "") for m in msgs if m.get("role")=="user" and (m.get("content") or m.get("text"))), "")
-                raw_title=_chat_title(first_user) if first_user else "Maintenance chat"
-            last_entry=next((m for m in reversed(msgs) if (m.get("content") or m.get("text"))), None)
-            last_msg=(_strip_live_board_context(last_entry.get("content") or last_entry.get("text") or "") if last_entry and last_entry.get("role")=="user" else str((last_entry or {}).get("content") or (last_entry or {}).get("text") or "").strip())
-            preview=re.sub(r"[#*_`>\[\]]+"," ",last_msg)
-            preview=re.sub(r"\s+"," ",preview).strip()[:90]
-            return {"id":c.get("id"),"title":raw_title or "Maintenance chat","preview":preview,"created_at":c.get("created_at"),
-                    "updated_at":c.get("updated_at"),"message_count":len(msgs)}
-        summaries=[_chat_summary(c) for c in chats]
-        summaries.sort(key=lambda x:x.get("updated_at") or "",reverse=True)
-        return jsonify({"items":summaries})
-    data=request.get_json(silent=True) or {}; title=str(data.get("title") or "New maintenance chat")[:80]
-    cid=uuid.uuid4().hex
-    chat={"id":cid,"title":title,"created_at":_now_iso(),"updated_at":_now_iso(),"messages":[]}
-    chats.append(chat)
-    try:
-        _save_user_chats(chats)
-    except Exception as e:
-        logger.exception("AI chat create/save failed")
-        return jsonify({"error":"Unable to create chat. Chat storage is not writable.","detail":str(e)[:240]}),500
-    return jsonify(chat),201
-
-@app.route("/api/ai/chats/<chat_id>",methods=["GET","DELETE","PATCH"])
-@ai_serialized
-def api_ai_chat_item(chat_id):
-    if not session.get("user"):return jsonify({"error":"unauthorized"}),401
-    chats=_user_chats(); chat=next((c for c in chats if str(c.get("id"))==chat_id),None)
-    if not chat:return jsonify({"error":"Chat not found"}),404
-    if request.method=="GET":
-        safe=dict(chat)
-        safe["messages"]=[({**m,"content":_strip_live_board_context(m.get("content") or m.get("text") or "")} if m.get("role")=="user" else m) for m in (chat.get("messages") or [])]
-        safe["attachments"]=[{k:a.get(k) for k in ("id","name","kind","mime","created_at","duration","audio_status","audio_language","visual_status","frames_sampled","frame_timestamps","warning") if a.get(k) is not None} for a in (chat.get("attachments") or [])]
-        return jsonify(safe)
-    if request.method=="DELETE":
-        _save_user_chats([c for c in chats if str(c.get("id"))!=chat_id]); return jsonify({"ok":True})
-    data=request.get_json(silent=True) or {}; title=str(data.get("title") or "").strip()
-    if title:chat["title"]=title[:80];chat["updated_at"]=_now_iso();_save_user_chats(chats)
-    return jsonify(chat)
-
-@app.route("/api/ai/knowledge/options")
-def api_ai_knowledge_options():
-    if not session.get("user"):return jsonify({"error":"unauthorized"}),401
-    items=_read_ai_knowledge()
-    return jsonify({"items":[{"id":x.get("id"),"title":x.get("title"),"tags":x.get("tags") or [],"tag_colors":x.get("tag_colors") or {},"source":x.get("source")} for x in items]})
-
-@app.route("/api/ai/chats/<chat_id>/files",methods=["POST"])
-@ai_serialized
-def api_ai_chat_file(chat_id):
-    if not session.get("user"):return jsonify({"error":"unauthorized"}),401
-    chats=_user_chats(); chat=next((c for c in chats if str(c.get("id"))==chat_id),None)
-    if not chat:return jsonify({"error":"Chat not found"}),404
-    if len(chat.get("attachments",[]))>=48:return jsonify({"error":"This chat has 48 files. Start a new chat or remove older files."}),400
-    f=request.files.get("file")
-    if not f or not f.filename:return jsonify({"error":"File is required"}),400
-    try:name,parsed=_extract_ai_chat_file(f)
-    except Exception as e:return jsonify({"error":str(e)}),400
-    item={"id":uuid.uuid4().hex,"name":name,"created_at":_now_iso(),**parsed}
-    chat.setdefault("attachments",[]).append(item);chat["updated_at"]=_now_iso();_save_user_chats(chats)
-    return jsonify({"id":item["id"],"name":name,"kind":item.get("kind"),"mime":item.get("mime"),"audio_status":item.get("audio_status"),"audio_language":item.get("audio_language"),"visual_status":item.get("visual_status"),"frames_sampled":item.get("frames_sampled"),"frame_timestamps":item.get("frame_timestamps"),"duration":item.get("duration"),"warning":item.get("warning"),"processing_status":"ready"}),201
-
-@app.route("/api/ai/chats/<chat_id>/files/<file_id>",methods=["GET","DELETE"])
-@ai_serialized
-def api_ai_chat_file_delete(chat_id,file_id):
-    if not session.get("user"):return jsonify({"error":"unauthorized"}),401
-    chats=_user_chats(); chat=next((c for c in chats if str(c.get("id"))==chat_id),None)
-    if not chat:return jsonify({"error":"Chat not found"}),404
-    item=next((x for x in (chat.get("attachments") or []) if str(x.get("id"))==file_id),None)
-    if not item:return jsonify({"error":"File not found"}),404
-    if request.method=="GET":
-        if item.get("kind") in ("video","audio") and item.get("blob"):
-            return send_file(chat_store.blob_path(item["blob"]),mimetype=item.get("mime"),download_name=item.get("name"),conditional=True)
-        item=chat_store.hydrate(item)
-        if item.get("kind")=="image" and item.get("data"):
-            try:
-                raw=base64.b64decode(item["data"].split(",",1)[-1]); mime=item.get("mime") or "image/jpeg"
-                return Response(raw,mimetype=mime,headers={"Content-Disposition":'inline; filename="'+Path(item.get("name") or "image").name.replace('"','')+'"'})
-            except Exception:return jsonify({"error":"Image unavailable"}),404
-        if item.get("raw_b64"):
-            raw=base64.b64decode(item["raw_b64"]); mime=item.get("mime") or "application/octet-stream"
-            return Response(raw,mimetype=mime,headers={"Content-Disposition":'attachment; filename="'+Path(item.get("name") or "attachment").name.replace('"','')+'"'})
-        return jsonify({"error":"Original file is unavailable for this older attachment"}),404
-    chat["attachments"]=[x for x in (chat.get("attachments") or []) if str(x.get("id"))!=file_id];chat["updated_at"]=_now_iso();_save_user_chats(chats);return jsonify({"ok":True})
-
-@app.route("/api/ai/chats/<chat_id>/context",methods=["PATCH"])
-@ai_serialized
-def api_ai_chat_context(chat_id):
-    if not session.get("user"):return jsonify({"error":"unauthorized"}),401
-    chats=_user_chats(); chat=next((c for c in chats if str(c.get("id"))==chat_id),None)
-    if not chat:return jsonify({"error":"Chat not found"}),404
-    data=request.get_json(silent=True) or {}; valid={str(x.get("id")) for x in _read_ai_knowledge()};ids=[]
-    for x in data.get("knowledge_ids") or []:
-        x=str(x)
-        if x in valid and x not in ids:ids.append(x)
-    chat["knowledge_ids"]=ids[:20];chat["updated_at"]=_now_iso();_save_user_chats(chats);return jsonify({"ok":True,"knowledge_ids":chat["knowledge_ids"]})
-
-@app.route("/api/ai/status")
-def api_ai_status():
-    if not session.get("user"): return jsonify({"error":"unauthorized"}),401
-    return jsonify({"configured":bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN),"model":KURTEX_AI_MODEL,"can_train":_ai_is_trainer(),"knowledge_count":len(_read_ai_knowledge()),"languages":["en","ro","ru","es"],"video_frame_sampling":True,"speech_configured":bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN)})
+from api.routes.ai_chats import register as _register_ai_chats
+(api_ai_chats, api_ai_chat_item, api_ai_knowledge_options, api_ai_chat_file, api_ai_chat_file_delete, api_ai_chat_context, api_ai_status, api_video_transcript) = _register_ai_chats(app, logger, ai_serialized, lambda: _user_chats(), lambda chats: _save_user_chats(chats), lambda text: _chat_title(text), lambda: _now_iso(), lambda value: _strip_live_board_context(value), lambda: _read_ai_knowledge(), lambda file: _extract_ai_chat_file(file), lambda: chat_store, lambda: bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN), lambda: KURTEX_AI_MODEL, lambda: _ai_is_trainer(), lambda raw: transcribe_audio_with_metadata(raw))
 
 
 def _ai_web_search(query, limit=5):
@@ -4164,27 +3990,6 @@ KNOWLEDGE_FILE=DATA_DIR/"knowledge_notes.json"
 from api.routes.knowledge_notes import register as _register_knowledge_notes
 (_knowledge_notes_store, _read_knowledge, api_knowledge_notes, api_knowledge_note_item) = _register_knowledge_notes(app, lambda: DATA_DIR, lambda: KNOWLEDGE_FILE, lambda: chicago_now())
 
-
-@app.route('/api/ai/chats/<chat_id>/files/<file_id>/transcript',methods=['GET','PATCH','POST'])
-@ai_serialized
-def api_video_transcript(chat_id,file_id):
-    chats=_user_chats();chat=next((c for c in chats if c.get('id')==chat_id),None)
-    if not chat:return jsonify(error='Chat not found'),404
-    item=next((a for a in chat.get('attachments',[]) if a.get('id')==file_id and a.get('kind') in ('video','audio')),None)
-    if not item:return jsonify(error='Media not found'),404
-    if request.method=='PATCH':
-        data=request.get_json(silent=True) or {}
-        item['transcript']=str(data.get('transcript','')).strip()[:16000]
-        item['audio_status']='agent_corrected';item['warning']='';_save_user_chats(chats)
-    elif request.method=='POST':
-        audio_ref=item.get('audio_blob') or (item.get('blob') if item.get('kind')=='audio' else None)
-        if not audio_ref:return jsonify(error='No audio is available. Type the driver explanation instead.'),400
-        try:
-            result=transcribe_audio_with_metadata(chat_store.blob_path(audio_ref).read_bytes())
-            item['transcript']=result['text'];item['audio_language']=result.get('language') or ''
-        except Exception:return jsonify(error='Speech transcription failed. Please try again or enter the explanation.'),503
-        item['audio_status']='transcribed' if item['transcript'] else 'no_speech';item['warning']='';_save_user_chats(chats)
-    return jsonify(transcript=item.get('transcript',''),audio_status=item.get('audio_status'),audio_language=item.get('audio_language',''),warning=item.get('warning',''))
 
 register_learning_routes(app,learning_store,chat_store,_ai_user_key,_ai_is_trainer,load_cases,is_testing,ai_serialized)
 
