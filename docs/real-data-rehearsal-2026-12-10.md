@@ -27,3 +27,7 @@ Native rehearsal deployment `170ff3f7-185c-4f77-b497-7bec01b85ea9` completed suc
 
 The read-only attachment verifier subsequently streamed all 565 referenced workspace originals (including version references where present) from the object bucket. All 565 matched their recorded historical SHA-256 and expected size; the backup ledger contained 573 receipts. No object was written or deleted. Telegram media, support files and other external media are outside this check. This does not verify a future cutover snapshot or restoration of all non-database files.
 
+## Repository read-path verification
+
+The subsequent isolated native run verified the new PostgreSQL case and Fleet Sheets runtime schema preparation (including indexes, constraints, defaults and historical case event sequences), and read contracts against the same real backup: 6,976 cases paginated with exact canonical records, 3 active Fleet Sheets with 152 rows in original order and matching revisions/audit cursors, and 4 active Smart Lists with 51 entries in original order. All six domain migrations passed again. No mutation methods were invoked and no generated business records were created. The temporary database was removed. Read parity is not evidence of write parity or production authorization compatibility.
+
