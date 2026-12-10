@@ -131,7 +131,8 @@ class PostgresFleetSheets(FleetSheetCatalog,FleetSheetGrid,FleetSheetContent):
         end
         redis.call('ZREMRANGEBYSCORE',KEYS[1],'-inf',ARGV[2])
         redis.call('ZADD',KEYS[1],ARGV[3],ARGV[4])
-        redis.call('ZREMRANGEBYRANK',KEYS[1],0,-501)
+        local total=redis.call('ZCARD',KEYS[1])
+        if total>500 then redis.call('ZREMRANGEBYRANK',KEYS[1],0,total-501) end
         redis.call('EXPIRE',KEYS[1],65)
         return redis.call('ZREVRANGE',KEYS[1],0,99)
         """
