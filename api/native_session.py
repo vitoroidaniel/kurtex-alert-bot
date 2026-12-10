@@ -60,7 +60,7 @@ def register_session_guard(app, services, *, test_writes=(), test_auth=False):
         g.native_pages = set(services.permissions.load().get(role, ()))
         required = (
             "parts_manual" if endpoint.startswith("api_parts_") else
-            "cases" if endpoint in ("api_case_detail", "api_report", "api_workspace_write") or endpoint.startswith(("api_native_workspace_", "api_smart_", "fleet_sheets.")) else
+            "cases" if endpoint in ("api_case_detail", "api_report", "api_workspace_write") or endpoint.startswith(("api_native_workspace_", "api_native_attachment_", "api_smart_", "fleet_sheets.")) else
             "kurtex_intelligence" if endpoint.startswith("api_knowledge_") else
             "ai_assistant" if endpoint.startswith("api_ai_") or endpoint == "api_video_transcript" else None
         )

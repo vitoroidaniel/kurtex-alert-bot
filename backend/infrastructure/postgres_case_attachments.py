@@ -55,7 +55,8 @@ class PostgresCaseAttachments:
                     "version_num,versions_json,uploaded_by,uploaded_by_id,created_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
                     "ON CONFLICT(id) DO UPDATE SET name=excluded.name,size=excluded.size,extension=excluded.extension,"
                     "category=excluded.category,proof_type=excluded.proof_type,description=excluded.description,"
-                    "version_num=excluded.version_num,versions_json=excluded.versions_json "
+                    "version_num=excluded.version_num,versions_json=excluded.versions_json,uploaded_by=excluded.uploaded_by,"
+                    "uploaded_by_id=excluded.uploaded_by_id,created_at=excluded.created_at "
                     "WHERE current_attachment.case_id=excluded.case_id"
                 ).format(self.attachments),(str(item["id"]),case_id,str(item.get("name") or ""),int(item.get("size") or 0),
                     str(item.get("extension") or ""),str(item.get("category") or "attachment"),str(item.get("proof_type") or ""),

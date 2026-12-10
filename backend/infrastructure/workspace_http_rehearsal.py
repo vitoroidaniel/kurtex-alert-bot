@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import uuid
 
-from flask import Flask, g, jsonify, session
+from flask import Flask, g, jsonify, request, session
 from psycopg import sql
 
 from api.routes import native_workspace
@@ -387,6 +387,81 @@ def verify_native_login(pg, core_schema, security_schema, aux_schema):
         require_status(sso.post("/api/web/exchange",json=exchange),401)
 
 
+def verify_native_attachments(pg,cases_schema,core_schema):
+    import io
+    import hashlib
+    from api.routes import native_attachments
+    from backend.infrastructure.postgres_case_attachments import PostgresCaseAttachments
+    reader=PostgresCaseReader(pg,cases_schema)
+    repo=PostgresCaseAttachments(pg,cases_schema,core_schema,is_maintenance_report=is_maintenance_report)
+    class MemoryBucket:
+        def __init__(self):
+            self.objects={}
+            self.staged={}
+            self.fail=False
+        def direct_enabled(self):return True
+        def signed_upload(self,ident,size):return "https://bucket.example.test/staging/"+ident
+        def staged_bytes(self,ident,size,checksum):return self.staged[ident]
+        def put_verified(self,case,filename,raw):
+            if self.fail:raise IOError("fixture failure")
+            self.objects[case,filename]=raw
+        def signed_read(self,case,filename,mime,name,**kwargs):
+            if kwargs.get("thumbnail") or kwargs.get("preview"):return None
+            return "https://bucket.example.test/"+filename if (case,filename) in self.objects else None
+    storage=MemoryBucket()
+    app=Flask(__name__)
+    app.config.update(TESTING=True,SECRET_KEY=secrets.token_urlsafe(32))
+    @app.before_request
+    def actor_session():
+        uid=session.get("user_id")
+        if not uid:return jsonify(error="Sign in required"),401
+        g.native_actor={"id":uid,"name":str(uid),"role":"super_admin" if uid==102 else "agent"}
+    def actor(write=False):
+        if "cases" not in session.get("fixture_pages",[]):return None,(jsonify(error="Access denied"),403)
+        if write and request.headers.get("X-Workspace-CSRF")!=session.get("workspace_csrf"):return None,(jsonify(error="CSRF"),403)
+        return g.native_actor,None
+    native_attachments.register(app,cases=reader,attachments=repo,storage=storage,actor_read=actor,actor_write=lambda:actor(True))
+    browser,headers=client_for(app)
+    forbidden,forbidden_headers=client_for(app,cases_access=False)
+    manager,manager_headers=client_for(app,uid=102)
+    cid="synthetic-case-1"
+    url="/api/workspace/cases/"+cid+"/attachments"
+    old=reader.get(cid)
+    def upload(client,csrf,raw=b"original invoice"):
+        return client.post(url,data={"file":(io.BytesIO(raw),"invoice.pdf"),"category":"proof","proof_type":"invoice"},headers=csrf)
+    require_status(upload(forbidden,forbidden_headers),403)
+    require_status(upload(browser,{}),403)
+    storage.fail=True
+    require_status(upload(browser,headers),503)
+    assert reader.get(cid)["workspace_attachments"]==old["workspace_attachments"]
+    storage.fail=False
+    ident=require_status(upload(browser,headers),200)["id"]
+    assert storage.objects[cid,ident+".pdf"]==b"original invoice"
+    require_status(forbidden.get(url+"/"+ident),403)
+    assert require_status(browser.get(url+"/"+ident,query_string={"storage":"original"}),200)["available"]
+    require_status(browser.patch(url+"/"+ident,json={"description":"Reconciled invoice"},headers=headers),200)
+    version=require_status(browser.post(url+"/"+ident+"/versions",data={"file":(io.BytesIO(b"second invoice"),"invoice.pdf")},headers=headers),200)["attachment"]
+    assert version["version_num"]==2
+    assert storage.objects[cid,ident+".pdf"]==b"original invoice"
+    assert require_status(browser.get(url+"/"+ident+"/versions/"+ident,query_string={"storage":"original"}),200)["available"]
+    bulk=require_status(browser.post(url+"/bulk",json={"ids":[ident],"action":"convert_to_attachment"},headers=headers),200)
+    assert bulk["processed"]==[ident]
+    require_status(manager.delete(url+"/"+ident,headers=manager_headers),200)
+    assert storage.objects[cid,ident+".pdf"]==b"original invoice"
+    require_status(browser.get(url+"/"+ident),404)
+    raw=b"direct invoice"
+    start=require_status(browser.post(url+"/direct/start",json={"name":"direct.pdf","size":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),"category":"proof"},headers=headers),200)
+    staged_id=start["url"].rsplit("/",1)[-1]
+    storage.staged[staged_id]=b"wrong"
+    require_status(browser.post(url+"/direct/finish",json={"token":start["token"]},headers=headers),400)
+    storage.staged[staged_id]=raw
+    require_status(manager.post(url+"/direct/finish",json={"token":start["token"]},headers=manager_headers),403)
+    require_status(browser.post(url+"/direct/finish",json={"token":start["token"]},headers=headers),200)
+    assert require_status(browser.post(url+"/direct/finish",json={"token":start["token"]},headers=headers),200)["duplicate"]
+    assert sum(a["id"]==staged_id for a in reader.get(cid)["workspace_attachments"])==1
+    assert reader.get(cid)["amount"]==old["amount"] and reader.get(cid)["workspace_notes"]==old["workspace_notes"]
+
+
 def run():
     url, _, private_only = settings()
     suffix = uuid.uuid4().hex
@@ -403,6 +478,7 @@ def run():
             verify(pg, cases_schema, core_schema)
             verify_native_sessions(pg, cases_schema, core_schema, security_schema)
             verify_native_login(pg, core_schema, security_schema, aux_schema)
+            verify_native_attachments(pg,cases_schema,core_schema)
         finally:
             with pg.transaction() as conn:
                 for schema in (aux_schema, security_schema, cases_schema, core_schema):
@@ -413,7 +489,8 @@ def run():
             "native_session_revocation": True, "native_session_expiry": True, "native_session_csrf": True,
             "native_session_role_and_page_permissions": True, "preview_write_rejected": True,
             "native_login_account_codes": True, "remember_grant_rotation": True,
-            "account_switch": True, "telegram_signed_login": True, "pkce_exchange_one_use": True}
+            "account_switch": True, "telegram_signed_login": True, "pkce_exchange_one_use": True,
+            "native_attachment_versions":True,"native_direct_upload_idempotent":True,"native_original_retention":True}
 
 
 if __name__ == "__main__":

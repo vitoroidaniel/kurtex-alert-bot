@@ -7,13 +7,14 @@ all existing endpoint contracts are connected.
 """
 from flask import Flask, g, jsonify
 from api.native_session import register_session_guard
+from api.routes import native_attachments
 from backend.core.app_time import chicago_now
 from backend.core.chat_presentation import chat_title, strip_live_board_context
 from backend.infrastructure.native_services import NativeServices
 from api.routes import preferences, notifications, smart_lists, fleet_sheets, knowledge_notes, parts_catalog, ai_chats, native_workspace, shifts
 
 
-def create_rehearsal_app(services, *, session_secret=None):
+def create_rehearsal_app(services, *, session_secret=None, attachment_storage=None):
     if not isinstance(services,NativeServices):
         raise TypeError("Native application services required")
     # Independent of legacy application startup. No generated signing keys.
@@ -71,6 +72,15 @@ def create_rehearsal_app(services, *, session_secret=None):
     shifts.register(app,shift_actor,lambda actor:shifts_payload(actor,services.roster,shift_name=shift_name),
                     chicago_now,repository=services.roster)
     native_workspace.register(app,services)
+
+    def attachment_actor(*,write=False):
+        actor=g.native_actor
+        if "cases" not in g.native_pages and actor["role"]!="developer":
+            return None,(jsonify(error="Access denied."),403)
+        return actor,None
+
+    native_attachments.register(app,cases=services.cases,attachments=services.attachments,
+        storage=attachment_storage,actor_read=attachment_actor,actor_write=lambda:attachment_actor(write=True))
 
     @app.get("/health/live")
     def health():
