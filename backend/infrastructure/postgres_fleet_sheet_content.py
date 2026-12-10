@@ -158,6 +158,13 @@ class FleetSheetContent:
             items.sort(key=lambda x:(x["created_at"],x["id"]),reverse=True)
             return {"items":items[:300]}
 
+    def part_import_sources(self):
+        """Read original cell values in one repeatable-read transaction."""
+        with self.read_conn() as db:
+            sheets=db.execute("SELECT id,name,columns_json FROM fleet_sheets WHERE archived=0 ORDER BY name,id").fetchall()
+            return [(dict(sh),[dict(row) for row in db.execute(
+                "SELECT values_json FROM fleet_sheet_rows WHERE sheet_id=%s AND values_json != '{}' ORDER BY position,id",(sh["id"],))]) for sh in sheets]
+
     def export_rows(self,sid):
 
         with self.read_conn() as db:
