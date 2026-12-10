@@ -469,118 +469,22 @@ def _ai_visual_description_request(message, has_visual=False):
 
 KURTEX_AI_FAST_TEXT_MODEL = os.getenv("KURTEX_AI_FAST_TEXT_MODEL", "@cf/meta/llama-3.1-8b-instruct-fast").strip()
 
-def _cf_ai_prepare(messages, max_tokens=900, temperature=0.2, image_data_url=None, images=None, stream=False, model_override=None):
-    if not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN:
-        raise RuntimeError("Workers AI is not configured")
-    image_inputs = images or ([image_data_url] if image_data_url else [])
-    chosen_model = model_override or (KURTEX_AI_MODEL if image_inputs else (KURTEX_AI_FAST_TEXT_MODEL or KURTEX_AI_MODEL))
-    url=f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/run/{chosen_model}"
-    payload_messages=[dict(m) for m in messages]
-    payload_body={"messages":payload_messages,"max_tokens":max_tokens,"temperature":temperature}
-    if stream:
-        payload_body["stream"]=True
-    if image_inputs:
-        for i in range(len(payload_messages)-1,-1,-1):
-            if payload_messages[i].get("role")=="user":
-                payload_messages[i]["content"]=[{"type":"text","text":str(payload_messages[i].get("content") or "")}] + [
-                    {"type":"image_url","image_url":{"url":u}} for u in image_inputs[:12]]
-                break
-    headers={"Authorization":f"Bearer {CLOUDFLARE_API_TOKEN}","Content-Type":"application/json"}
-    if stream:
-        headers["Accept"]="text/event-stream, application/json"
-    return urllib.request.Request(url,data=json.dumps(payload_body).encode("utf-8"),method="POST",headers=headers)
+from backend.ai.workers_ai_client import WorkersAI
+
+def _workers_ai_client():
+    return WorkersAI(CLOUDFLARE_ACCOUNT_ID,CLOUDFLARE_API_TOKEN,KURTEX_AI_MODEL,KURTEX_AI_FAST_TEXT_MODEL)
+
+def _cf_ai_prepare(*args,**kwargs):
+    return _workers_ai_client()._cf_ai_prepare(*args,**kwargs)
 
 def _extract_cf_text(value):
-    if value is None:return ""
-    if isinstance(value,str):return value
-    if isinstance(value,list):return "\n".join(filter(None,(_extract_cf_text(x) for x in value)))
-    if isinstance(value,dict):
-        for key in ("response","content","text","generated_text","output_text"):
-            if key in value:
-                found=_extract_cf_text(value.get(key))
-                if found:return found
-        if isinstance(value.get("choices"),list) and value["choices"]:
-            found=_extract_cf_text(value["choices"][0])
-            if found:return found
-        if value.get("message") is not None:
-            found=_extract_cf_text(value["message"])
-            if found:return found
-    return ""
+    return _workers_ai_client()._extract_cf_text(value)
 
-def _cf_ai(messages, max_tokens=900, temperature=0.2, image_data_url=None, images=None):
-    image_inputs = images or ([image_data_url] if image_data_url else [])
-    models_to_try = [KURTEX_AI_MODEL] if image_inputs or KURTEX_AI_FAST_TEXT_MODEL == KURTEX_AI_MODEL else [KURTEX_AI_FAST_TEXT_MODEL, KURTEX_AI_MODEL]
-    last_err = None
-    payload = None
-    for idx, mdl in enumerate(models_to_try):
-        req=_cf_ai_prepare(messages,max_tokens,temperature,image_data_url,images,stream=False,model_override=mdl)
-        try:
-            with urllib.request.urlopen(req,timeout=18 if idx==0 and len(models_to_try)>1 else 35) as resp:
-                payload=json.loads(resp.read().decode("utf-8"))
-            if isinstance(payload,dict) and payload.get("success") is False:
-                raise RuntimeError("Workers AI API returned an error")
-            text=_extract_cf_text((payload or {}).get("result") if isinstance(payload,dict) else payload)
-            if text:
-                return text.strip()
-        except Exception as e:
-            last_err = e
-            logger.warning("Workers AI model %s attempt failed: %s", mdl, e)
-            continue
-    if isinstance(last_err, RuntimeError):
-        raise last_err
-    raise RuntimeError("Workers AI request failed")
+def _cf_ai(*args,**kwargs):
+    return _workers_ai_client()._cf_ai(*args,**kwargs)
 
-def _cf_ai_stream(messages, max_tokens=900, temperature=0.2, image_data_url=None, images=None):
-    """Yield incremental response chunks from Workers AI SSE, falling back to non-stream JSON."""
-    image_inputs = images or ([image_data_url] if image_data_url else [])
-    models_to_try = [KURTEX_AI_MODEL] if image_inputs or KURTEX_AI_FAST_TEXT_MODEL == KURTEX_AI_MODEL else [KURTEX_AI_FAST_TEXT_MODEL, KURTEX_AI_MODEL]
-    resp = None
-    for idx, mdl in enumerate(models_to_try):
-        req=_cf_ai_prepare(messages,max_tokens,temperature,image_data_url,images,stream=True,model_override=mdl)
-        try:
-            resp=urllib.request.urlopen(req,timeout=18 if idx==0 and len(models_to_try)>1 else 40)
-            break
-        except Exception as e:
-            logger.warning("Workers AI stream model %s failed: %s", mdl, e)
-            if idx == len(models_to_try) - 1:
-                if isinstance(e, urllib.error.HTTPError):
-                    raise RuntimeError(f"Workers AI HTTP {getattr(e,'code','error')}")
-                raise RuntimeError("Workers AI request failed")
-    with resp:
-        ctype=str(resp.headers.get("Content-Type") or "").lower()
-        if "text/event-stream" not in ctype:
-            payload=json.loads(resp.read().decode("utf-8"))
-            if isinstance(payload,dict) and payload.get("success") is False:
-                raise RuntimeError("Workers AI API returned an error")
-            full=_extract_cf_text((payload or {}).get("result") if isinstance(payload,dict) else payload)
-            if not full:
-                raise RuntimeError("Workers AI returned no readable response")
-            yield full.strip()
-            return
-        emitted=False
-        for raw_line in resp:
-            line=raw_line.decode("utf-8","replace").strip()
-            if not line or line.startswith(":") or not line.startswith("data:"):
-                continue
-            body=line[5:].strip()
-            if body=="[DONE]":
-                break
-            try:
-                chunk_obj=json.loads(body)
-            except Exception:
-                continue
-            delta=""
-            if isinstance(chunk_obj,dict):
-                if isinstance(chunk_obj.get("response"),str):
-                    delta=chunk_obj["response"]
-                elif isinstance(chunk_obj.get("choices"),list) and chunk_obj["choices"]:
-                    c0=chunk_obj["choices"][0] or {}
-                    delta=str(((c0.get("delta") or {}).get("content")) or ((c0.get("message") or {}).get("content")) or c0.get("text") or "")
-            if delta:
-                emitted=True
-                yield delta
-        if not emitted:
-            raise RuntimeError("Workers AI returned empty stream")
+def _cf_ai_stream(*args,**kwargs):
+    yield from _workers_ai_client()._cf_ai_stream(*args,**kwargs)
 
 def _sanitize_md_text(value):
     text = str(value or "").replace("`", "'").replace("**", "").strip()
