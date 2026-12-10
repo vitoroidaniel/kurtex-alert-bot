@@ -9,9 +9,7 @@ import hmac
 import json
 import re
 import secrets
-import sqlite3
 import time
-from pathlib import Path
 from urllib.parse import urlencode
 from flask import g, jsonify, redirect, request, session
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
@@ -24,20 +22,13 @@ def _challenge(verifier):
     return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode('ascii')).digest()).decode('ascii').rstrip('=')
 
 
-def register_mobile_auth(app, data_dir, allowed_pages):
-    path = Path(data_dir) / 'mobile_auth.sqlite3'
-    path.parent.mkdir(parents=True, exist_ok=True)
+def register_mobile_auth(app, data_dir, allowed_pages, *, tokens=None, user_lookup=None):
+    if tokens is None:
+        from backend.storage.legacy_auth_tokens import LegacyAuthTokens
+        tokens=LegacyAuthTokens(data_dir,mobile=True)
+    if user_lookup is None:
+        from backend.storage.user_store import get_user as user_lookup
     signer = URLSafeTimedSerializer(app.secret_key, salt='kurtex-mobile-auth-code-v1')
-
-    def db():
-        con = sqlite3.connect(str(path), timeout=10)
-        con.execute('PRAGMA busy_timeout=10000')
-        con.execute('CREATE TABLE IF NOT EXISTS mobile_tokens (hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL)')
-        con.execute('CREATE TABLE IF NOT EXISTS mobile_codes (jti TEXT PRIMARY KEY, expires INTEGER NOT NULL)')
-        return con
-
-    with db() as con:
-        con.execute('CREATE INDEX IF NOT EXISTS mobile_tokens_expiry ON mobile_tokens(expires)')
 
     def complete_login(user_id, pending):
         # Called ONLY after Telegram's existing HMAC verification and membership check.
@@ -47,9 +38,7 @@ def register_mobile_auth(app, data_dir, allowed_pages):
             return redirect('/login?error=mobile')
         jti = secrets.token_urlsafe(24)
         code = signer.dumps({'uid': int(user_id), 'state': state, 'challenge': challenge, 'jti': jti})
-        with db() as con:
-            con.execute('DELETE FROM mobile_codes WHERE expires < ?', (int(time.time()),))
-            con.execute('INSERT INTO mobile_codes (jti,expires) VALUES (?,?)', (jti, int(time.time()) + 180))
+        tokens.issue_mobile_code(jti,int(time.time())+180)
         return redirect(CALLBACK + '?' + urlencode({'code': code, 'state': state}))
 
     @app.before_request
@@ -63,19 +52,16 @@ def register_mobile_auth(app, data_dir, allowed_pages):
         if not re.fullmatch(r'[A-Za-z0-9_-]{40,128}', token):
             return jsonify({'error': 'Invalid mobile token'}), 401
         digest = hashlib.sha256(token.encode()).hexdigest()
-        with db() as con:
-            row = con.execute('SELECT user_id FROM mobile_tokens WHERE hash=? AND expires>?', (digest, int(time.time()))).fetchone()
-        if row is None:
+        uid=tokens.mobile_uid(digest)
+        if uid is None:
             return jsonify({'error': 'Session expired. Sign in again.'}), 401
-        from backend.storage.user_store import get_user
-        stored = get_user(int(row[0]))
+        stored=user_lookup(int(uid))
         if not stored:
-            with db() as con:
-                con.execute('DELETE FROM mobile_tokens WHERE hash=?', (digest,))
+            tokens.revoke_mobile(digest)
             return jsonify({'error': 'Account no longer authorized'}), 403
         # Permissions are always re-evaluated by the existing dashboard routes.
         session['user'] = {
-            'id': int(row[0]), 'first_name': stored.get('first_name') or stored.get('name') or '',
+            'id': int(uid), 'first_name': stored.get('first_name') or stored.get('name') or '',
             'username': stored.get('username') or '', 'role': stored.get('role', 'agent'),
             'photo_url': stored.get('photo_url') or '',
         }
@@ -122,22 +108,16 @@ def register_mobile_auth(app, data_dir, allowed_pages):
             return jsonify({'error': 'Login link expired. Try again.'}), 401
         if not hmac.compare_digest(payload.get('challenge', ''), _challenge(verifier)) or not hmac.compare_digest(payload.get('state', ''), state):
             return jsonify({'error': 'Login verification failed.'}), 403
-        from backend.storage.user_store import get_user
         uid = int(payload.get('uid', 0))
-        stored = get_user(uid)
+        stored = user_lookup(uid)
         if not stored:
             return jsonify({'error': 'Account no longer authorized.'}), 403
         jti = str(payload.get('jti', ''))
         token = secrets.token_urlsafe(48)
         digest = hashlib.sha256(token.encode()).hexdigest()
         now = int(time.time())
-        with db() as con:
-            # Atomic one-time exchange: second use cannot mint a new token.
-            deleted = con.execute('DELETE FROM mobile_codes WHERE jti=? AND expires>=?', (jti, now)).rowcount
-            if deleted != 1:
-                return jsonify({'error': 'Login link already used or expired.'}), 401
-            con.execute('DELETE FROM mobile_tokens WHERE expires < ?', (now,))
-            con.execute('INSERT INTO mobile_tokens (hash,user_id,expires) VALUES (?,?,?)', (digest, uid, now + TOKEN_DAYS * 86400))
+        if not tokens.exchange_mobile_code(jti,uid,digest,now+TOKEN_DAYS*86400):
+            return jsonify({'error': 'Login link already used or expired.'}), 401
         return jsonify({'access_token': token, 'expires_in': TOKEN_DAYS * 86400, 'token_type': 'Bearer'})
 
     @app.route('/api/mobile/session')
@@ -150,8 +130,7 @@ def register_mobile_auth(app, data_dir, allowed_pages):
     def mobile_logout():
         digest = getattr(g, 'mobile_token_hash', None)
         if digest:
-            with db() as con:
-                con.execute('DELETE FROM mobile_tokens WHERE hash=?', (digest,))
+            tokens.revoke_mobile(digest)
         session.clear()
         return jsonify({'ok': True})
 
