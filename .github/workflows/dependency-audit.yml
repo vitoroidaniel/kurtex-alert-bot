@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: [master]
   push:
-    branches: [operations-monitoring-v1, encrypted-offsite-backup, developer-ui-modularization, mainline-modularization-phase2]
+    branches: [operations-monitoring-v1, encrypted-offsite-backup, developer-ui-modularization, mainline-modularization-phase2, mainline-domain-modularization]
 permissions:
   contents: read
 jobs:
