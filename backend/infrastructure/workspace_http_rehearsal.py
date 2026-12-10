@@ -80,6 +80,15 @@ def verify(pg, cases_schema, core_schema):
     require_status(client.post(endpoint, json=payload), 403)
     require_status(forbidden.post(endpoint, json=payload, headers=forbidden_headers), 403)
 
+    roster_url = "/api/workspace/agents"
+    require_status(forbidden.get(roster_url), 403)
+    roster = require_status(client.get(roster_url), 200)
+    assert roster["current_user_id"] == 101 and roster["current_user_role"] == "agent"
+    assert roster["can_reassign_any"] is False
+    assert {a["id"] for a in roster["agents"]}.issuperset({101, 102})
+    assert all("on_duty" in a and "shift_names" in a for a in roster["agents"])
+    assert "workspace_prefs" in roster and "case_reads" in roster and "custom_lanes" in roster
+
     order_url = "/api/workspace/order"
     require_status(forbidden.get(order_url), 403)
     initial = require_status(client.get(order_url), 200)

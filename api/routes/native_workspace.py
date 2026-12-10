@@ -73,6 +73,47 @@ def register(app,services):
             return None, (jsonify(error="Access denied."), 403)
         return actor, None
 
+    @app.get("/api/workspace/agents")
+    def api_native_workspace_agents():
+        actor, error = read_actor()
+        if error:
+            return error
+        users = services.roster.get_all_user_dicts()
+        shift = services.roster.get_on_shift_state()
+        on_duty = {str(uid) for uid in shift.get("on_duty_user_ids", [])}
+        active_shifts = []
+        names = {}
+        for item in shift.get("active_shifts", []):
+            active_shifts.append({key: str(item.get(key) or "") for key in ("id", "name", "start_time", "end_time")})
+            for uid in item.get("user_ids", []):
+                if item.get("name"):
+                    names.setdefault(str(uid), []).append(str(item["name"]))
+        agents = []
+        for user in users:
+            raw_role = user.get("role")
+            if raw_role not in ("agent", "super_admin", "developer", "manager", "admin") or not user.get("name"):
+                continue
+            uid = str(user["id"])
+            agents.append({
+                "id": user["id"], "name": user["name"], "username": user.get("username", ""),
+                "role": "super_admin" if raw_role in ("manager", "admin") else raw_role,
+                "photo_url": str(user.get("photo_url") or "").strip() or (f"/api/avatar/{uid}" if uid.isascii() and uid.isdecimal() else ""),
+                "on_duty": uid in on_duty, "shift_managed": raw_role in ("agent", "super_admin"),
+                "shift_names": names.get(uid, []),
+            })
+        agents.sort(key=lambda a: a["name"].casefold())
+        board = configuration.snapshot()
+        return jsonify(
+            agents=agents, has_configured_shifts=bool(shift.get("has_configured_shifts")),
+            using_shift_fallback=bool(shift.get("using_fallback", True)), active_shifts=active_shifts,
+            current_user_id=actor["id"], current_user_name=actor.get("name") or actor.get("first_name") or actor.get("username") or "",
+            current_user_role=actor["role"], can_reassign_any=actor["role"] in ("developer", "super_admin"),
+            case_reads=services.accounts.get_case_reads(actor["id"]),
+            quick_replies=services.accounts.get_quick_replies(actor["id"]),
+            workspace_prefs=services.accounts.get_workspace_board_prefs(actor["id"]),
+            **{key: value for key, value in board.items() if key != "order"},
+        )
+
     @app.route("/api/workspace/order", methods=["GET", "PUT"])
     def api_native_workspace_order():
         actor, error = read_actor() if request.method == "GET" else actor_lookup()
