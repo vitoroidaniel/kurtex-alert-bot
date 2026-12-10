@@ -134,16 +134,16 @@ class PostgresAccountState:
     def save_home_notes(self,user_id,value):
         return self.save_section(user_id,"home_notes",value)
 
-    def get_quick_replies(self,user_id):
+    def get_quick_replies(self,user_id,data_dir=None):
         value=self.get_preferences(user_id).get("quick_replies")
         return value if isinstance(value,self.SECTION_TYPES["quick_replies"]) else None
 
-    def save_quick_replies(self,user_id,value):
+    def save_quick_replies(self,user_id,value,data_dir=None):
         return self.save_section(user_id,"quick_replies",value)
 
-    def get_case_reads(self,user_id):
+    def get_case_reads(self,user_id,data_dir=None):
         value=self.get_preferences(user_id).get("case_reads")
-        return value if isinstance(value,self.SECTION_TYPES["case_reads"]) else {}
+        return {str(k):v for k,v in value.items() if k and isinstance(v,str)} if isinstance(value,dict) else {}
 
-    def save_case_reads(self,user_id,value):
+    def save_case_reads(self,user_id,value,data_dir=None):
         return self.save_section(user_id,"case_reads",value)
