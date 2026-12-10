@@ -44,6 +44,10 @@ def register_session_guard(app, services, *, test_writes=(), test_auth=False):
             # Login routes verify form CSRF or PKCE themselves. They are never
             # exposed by the read-only preview.
             return None
+        if test_auth and endpoint in ("native_telegram_form","native_telegram_case"):
+            return None
+        if test_auth and endpoint=="native_telegram_submit" and (request.method,endpoint) in allowed:
+            return None
         writing = request.method not in SAFE_METHODS
         if writing and (request.method, endpoint) not in allowed and not (test_auth and endpoint=="mobile_logout"):
             return jsonify(error="Native rehearsal is read-only"), 503

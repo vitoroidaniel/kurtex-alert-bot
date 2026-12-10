@@ -108,10 +108,10 @@ def register_report(app, logger, DataUnavailable, load_report_cases, valid_date,
     return _compute_report_data, api_report
 
 
-def register(app, logger, DataUnavailable, load_cases, valid_date, top_units_for, csv_cell, today_str, week_start_str, month_start_str, case_local_date, fmt_secs, serialize_case, chicago_now, ai_configured, _cf_ai, *, load_report_cases=None, export_cases=None):
+def register(app, logger, DataUnavailable, load_cases, valid_date, top_units_for, csv_cell, today_str, week_start_str, month_start_str, case_local_date, fmt_secs, serialize_case, chicago_now, ai_configured, _cf_ai, *, load_report_cases=None, export_cases=None, viewer=lambda:session.get('user')):
     _compute_report_data, api_report = register_report(
         app, logger, DataUnavailable, load_report_cases or (lambda lower, upper: load_cases()), valid_date, top_units_for,
-        today_str, week_start_str, month_start_str, case_local_date, fmt_secs, serialize_case, chicago_now,
+        today_str, week_start_str, month_start_str, case_local_date, fmt_secs, serialize_case, chicago_now,viewer=viewer,
     )
 
     @app.route("/api/report/ai-draft", methods=["POST"])

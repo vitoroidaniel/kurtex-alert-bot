@@ -102,6 +102,50 @@ class PostgresCaseLifecycle:
                 self.persistence.save(conn, case, event="bot_report")
             return case
 
+    def queue_miniapp_report(self,case_id,actor,data,report_text,queue):
+        """Save report and enqueue text delivery in a single transaction."""
+        import hashlib
+        from backend.infrastructure.postgres_case_expenses import encoded
+        if queue.pg is not self.pg:raise ValueError("Queue must share the case transaction provider")
+        payload={"case_id":case_id,"actor_id":str(actor["id"]),"report":data,"text":report_text}
+        key="telegram-report:"+hashlib.sha256(encoded(payload).encode()).hexdigest()
+        with self.pg.transaction() as conn:
+            lock_board(conn,self.core_schema,shared=True)
+            case=self._get(conn,case_id,True)
+            if not case or case.get("status") not in ("assigned","reported") or case.get("closed_at") or case.get("board_hidden"):
+                raise LookupError("Case is no longer active.")
+            if str(case.get("agent_id"))!=str(actor["id"]) or (case.get("is_test") or case.get("is_testing")) and actor["role"]!="developer":
+                raise PermissionError("Only the assigned agent can submit this report.")
+            # In the current validation phase, delivery is queued rather than sent.
+            # The future sender must handle ambiguous external delivery explicitly.
+            if not queue.enqueue(conn,key,"telegram:report",payload,max_attempts=1):
+                return {"duplicate":True,"job_id":key}
+            old_media=list(case.get("media") or [])
+            apply_report(case,data,report_text,old_media,now_iso())
+            if case.get("board_stage")==TEST_LANE_STAGE and TEST_LANE_STAGE not in allowed_stages_in_transaction(conn,self.core_schema):
+                case["board_stage"]=""
+            self.persistence.save(conn,case,event="bot_report",actor_id=actor["id"],actor_name=actor["name"])
+            return {"duplicate":False,"job_id":key}
+
+    def remove_telegram_media(self,case_id,index,actor,revision):
+        from backend.infrastructure.postgres_workspace import workspace_revision
+        with self.pg.transaction() as conn:
+            case=self._get(conn,case_id,True)
+            if not case or not self.is_maintenance_report(case):raise LookupError("Case not found.")
+            if (case.get("is_test") or case.get("is_testing")) and actor["role"]!="developer":
+                raise PermissionError("Test case is read-only.")
+            if actor["role"] not in ("developer","super_admin") and str(case.get("agent_id"))!=str(actor["id"]):
+                raise PermissionError("You cannot manage this case.")
+            if revision!=workspace_revision(case):raise ValueError("Case changed; reload before removing media.")
+            items=case.get("media") or []
+            if not isinstance(items,list) or not 0<=index<len(items):raise LookupError("Media not found.")
+            items.pop(index)
+            case["media"]=items
+            case["updated_at"]=now_iso()
+            case.setdefault("workspace_history",[]).append({"action":"telegram_attachment_removed","author":actor["name"],
+                "author_id":str(actor["id"]),"created_at":case["updated_at"]})
+            self.persistence.save(conn,case,event="telegram_attachment_removed",actor_id=actor["id"],actor_name=actor["name"])
+
     def close_case(self,case_id,notes=None,*,replaced_parts=None,parts_replaced=None,closed_by_id=None,closed_by_name=None):
         with self.pg.transaction() as conn:
             case=self._get(conn,case_id,True)

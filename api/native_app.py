@@ -12,7 +12,7 @@ from api import native_chat
 from api.routes import native_generation
 from api.native_login import register_native_login
 from api.routes import native_queries,native_security,native_knowledge
-from api.routes import native_realtime
+from api.routes import native_realtime,native_telegram
 from backend.core.app_time import chicago_now
 from backend.infrastructure.native_services import NativeServices, ReadOnlyTransactions
 from api.routes import preferences, notifications, smart_lists, fleet_sheets, knowledge_notes, parts_catalog, native_workspace, shifts
@@ -24,7 +24,7 @@ def create_rehearsal_app(services, *, session_secret=None, attachment_storage=No
     return _create_app(services,session_secret=session_secret,attachment_storage=attachment_storage,presence=presence)
 
 
-def create_validation_app(services, *, session_secret, bot_token, render_login, test_writes=(), attachment_storage=None, presence=None, ai_provider=None):
+def create_validation_app(services, *, session_secret, bot_token, render_login, test_writes=(), attachment_storage=None, presence=None, ai_provider=None, telegram_provider=None, telegram_queue=None):
     from backend.infrastructure.validation_probe import settings
     settings()
     if not isinstance(services,NativeServices) or isinstance(services.cases.pg,ReadOnlyTransactions):
@@ -40,10 +40,10 @@ def create_validation_app(services, *, session_secret, bot_token, render_login, 
         if name.startswith(("kurtex_live_","kurtex_rehearsal_")) or name!=urlsplit(url).path.lstrip("/"):
             raise RuntimeError("Retained and live databases cannot accept validation writes")
     return _create_app(services,session_secret=session_secret,attachment_storage=attachment_storage,presence=presence,
-                       test_writes=test_writes,login=(bot_token,render_login),ai_provider=ai_provider)
+                       test_writes=test_writes,login=(bot_token,render_login),ai_provider=ai_provider,telegram_provider=telegram_provider,telegram_queue=telegram_queue)
 
 
-def _create_app(services, *, session_secret=None, attachment_storage=None, presence=None, test_writes=(), login=None, ai_provider=None):
+def _create_app(services, *, session_secret=None, attachment_storage=None, presence=None, test_writes=(), login=None, ai_provider=None, telegram_provider=None, telegram_queue=None):
     if not isinstance(services,NativeServices):
         raise TypeError("Native application services required")
     # Independent of legacy application startup. No generated signing keys.
@@ -118,6 +118,7 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
     native_team.register(app,services)
     native_security.register(app,services)
     native_support.register(app,services)
+    native_telegram.register(app,services,bot_token=login[0] if login else None,provider=telegram_provider,queue=telegram_queue)
 
     def attachment_actor(*,write=False):
         actor=g.native_actor

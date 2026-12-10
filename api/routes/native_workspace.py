@@ -320,7 +320,7 @@ def register(app,services):
         app,app.logger,DataUnavailable,services.cases.report_candidates,valid_date,reports.top_units_for,csv_cell,
         today_str,week_start_str,month_start_str,case_local_date,fmt_secs,
         lambda case:case_serializer(g.native_actor)(case),chicago_now,lambda:False,lambda *a,**k:None,
-        load_report_cases=services.cases.report_candidates,export_cases=services.cases.export_cases)
+        load_report_cases=services.cases.report_candidates,export_cases=services.cases.export_cases,viewer=lambda:g.native_actor)
     report_pdf.register(app,app.logger,DataUnavailable,compute,chicago_now)
 
     @app.before_request
