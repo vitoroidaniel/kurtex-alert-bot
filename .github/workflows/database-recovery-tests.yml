@@ -1,7 +1,7 @@
 name: Database recovery tests
 on:
   push:
-    branches: [master, database-recovery-console, database-safety-gate, data-protection-phase-2, security-center-v1, operations-monitoring-v1, encrypted-offsite-backup, developer-ui-modularization, mainline-modularization-phase2, mainline-domain-modularization, mainline-infrastructure-foundation, mainline-runtime-validation, mainline-case-domain-rehearsal]
+    branches: [master, database-recovery-console, database-safety-gate, data-protection-phase-2, security-center-v1, operations-monitoring-v1, encrypted-offsite-backup, developer-ui-modularization, mainline-modularization-phase2, mainline-domain-modularization, mainline-infrastructure-foundation, mainline-runtime-validation, mainline-case-domain-rehearsal, mainline-live-board-service]
   pull_request:
     branches: [master]
 permissions:
@@ -33,3 +33,5 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_migration_inventory.py' -v
 
       - run: python -m unittest discover -s tests -p 'test_independent_api.py' -v
+
+      - run: python -m unittest discover -s tests -p 'test_live_board_sso.py' -v
