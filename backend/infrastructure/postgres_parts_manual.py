@@ -125,29 +125,34 @@ class PostgresPartsManual:
                         pass
                     if codes & existing:
                         return None
-            db.execute(
-                """INSERT INTO parts_manual_items (
-                    id, part_number, part_number_norm, name, manufacturer, category,
-                    equipment_type, related_context, estimated_price, price_quotes_json, location,
-                    oem_numbers_json, compatibility, summary, how_it_works,
-                    symptoms_json, checks_json, recommended_action,
-                    specs_json, photos_json, sources_json, keywords,
-                    created_by, created_by_name
-                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (
-                    pid, data["part_number"], data["part_number_norm"], data["name"],
-                    data["manufacturer"], data["category"],
-                    data["equipment_type"], data["related_context"], data["estimated_price"],
-                    json.dumps(data["price_quotes"]), data["location"],
-                    json.dumps(data["oem_numbers"]), data["compatibility"],
-                    data["summary"], data["how_it_works"],
-                    json.dumps(data["symptoms"]), json.dumps(data["checks"]),
-                    data["recommended_action"], json.dumps(data["specs"]),
-                    json.dumps(data["photos"]), json.dumps(data["sources"]),
-                    data["keywords"], str(actor_id or ""), str(actor_name or "")[:100],
-                ),
-            )
+            self.insert_part(db,pid,data,actor_id,actor_name)
         return self.get_part(pid)
+
+    @staticmethod
+    def insert_part(db,pid,data,actor_id,actor_name):
+        """Insert validated part inside the calling transaction (including job progress)."""
+        db.execute(
+            """INSERT INTO parts_manual_items (
+                id, part_number, part_number_norm, name, manufacturer, category,
+                equipment_type, related_context, estimated_price, price_quotes_json, location,
+                oem_numbers_json, compatibility, summary, how_it_works,
+                symptoms_json, checks_json, recommended_action,
+                specs_json, photos_json, sources_json, keywords,
+                created_by, created_by_name, created_at, updated_at
+             ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'))""",
+            (
+                pid, data["part_number"], data["part_number_norm"], data["name"],
+                data["manufacturer"], data["category"],
+                data["equipment_type"], data["related_context"], data["estimated_price"],
+                json.dumps(data["price_quotes"]), data["location"],
+                json.dumps(data["oem_numbers"]), data["compatibility"],
+                data["summary"], data["how_it_works"],
+                json.dumps(data["symptoms"]), json.dumps(data["checks"]),
+                data["recommended_action"], json.dumps(data["specs"]),
+                json.dumps(data["photos"]), json.dumps(data["sources"]),
+                data["keywords"], str(actor_id or ""), str(actor_name or "")[:100],
+            ),
+        )
 
     def update_part(self,part_id: str, body: dict) -> dict | None:
 
