@@ -12,7 +12,7 @@ from backend.infrastructure.postgres_case_reader import PostgresCaseReader
 from backend.infrastructure.validation_probe import settings
 
 CASE_COUNT = 50_000
-CLIENTS = 30
+CLIENT_COUNTS = (10, 20, 30, 50)
 PAGES_PER_CLIENT = 5
 PAGE_SIZE = 50
 
@@ -38,7 +38,7 @@ def run():
         try:
             reader = PostgresCaseReader(pg, schema)
             def agent(index):
-                after = "synthetic-" + str(index * 1000).zfill(6)
+                after = "synthetic-" + str(index * 900).zfill(6)
                 previous = after
                 elapsed = []
                 for _ in range(PAGES_PER_CLIENT):
@@ -53,24 +53,26 @@ def run():
                     after = page["next_cursor"]
                     assert after == previous
                 return elapsed
-            start = time.perf_counter()
-            with ThreadPoolExecutor(max_workers=CLIENTS) as pool:
-                samples = sorted(t for group in pool.map(agent, range(CLIENTS)) for t in group)
-            duration = time.perf_counter() - start
-            with pg.transaction(read_only=True) as conn:
-                assert conn.execute(sql.SQL("SELECT count(*) AS n FROM {}").format(cases)).fetchone()["n"] == CASE_COUNT
-            return {
-                "synthetic_cases": CASE_COUNT,
-                "concurrent_clients": CLIENTS,
-                "requests": len(samples),
-                "rows_per_page": PAGE_SIZE,
-                "p50_ms": round(statistics.median(samples), 2),
-                "p95_ms": round(samples[math.ceil(0.95 * len(samples)) - 1], 2),
-                "max_ms": round(samples[-1], 2),
-                "wall_seconds": round(duration, 3),
-                "read_integrity_verified": True,
-                "scope": "isolated PostgreSQL reader; not end-to-end API or production",
-            }
+            reports = []
+            for clients in CLIENT_COUNTS:
+                start = time.perf_counter()
+                with ThreadPoolExecutor(max_workers=clients) as pool:
+                    samples = sorted(t for group in pool.map(agent, range(clients)) for t in group)
+                duration = time.perf_counter() - start
+                with pg.transaction(read_only=True) as conn:
+                    assert conn.execute(sql.SQL("SELECT count(*) AS n FROM {}").format(cases)).fetchone()["n"] == CASE_COUNT
+                reports.append({
+                    "concurrent_clients": clients,
+                    "requests": len(samples),
+                    "rows_per_page": PAGE_SIZE,
+                    "p50_ms": round(statistics.median(samples), 2),
+                    "p95_ms": round(samples[math.ceil(0.95 * len(samples)) - 1], 2),
+                    "max_ms": round(samples[-1], 2),
+                    "wall_seconds": round(duration, 3),
+                    "read_integrity_verified": True,
+                })
+            return {"synthetic_cases": CASE_COUNT, "workloads": reports,
+                    "scope": "isolated PostgreSQL reader; not end-to-end API or production"}
         finally:
             with pg.transaction() as conn:
                 conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
