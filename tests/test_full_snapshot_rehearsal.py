@@ -1,12 +1,13 @@
 import unittest
 from backend.infrastructure.full_snapshot_rehearsal import preflight
 from backend.infrastructure.ai_domain_migration import SOURCES
+from backend.infrastructure.auxiliary_domain_migration import SOURCES as AUXILIARY_SOURCES
 
 
 class SnapshotCoverageTests(unittest.TestCase):
     def report(self):
         return {"databases": [{"name": n} for n in
-                ("kurtex.sqlite3", "kurtex-smart-lists.sqlite3", "web_security.sqlite3", *SOURCES)],
+                ("kurtex.sqlite3", "kurtex-smart-lists.sqlite3", "web_security.sqlite3", *SOURCES, *AUXILIARY_SOURCES)],
                 "foreign_key_violations": 0, "manifest_verified": True}
 
     def test_complete_inventory(self):
