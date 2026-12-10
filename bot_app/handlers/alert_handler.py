@@ -16,8 +16,8 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from backend.core.app_time import parse_timestamp, utc_now
-from backend.core.shift_manager import get_all_admins, get_on_shift_admins
-from backend.storage.case_store import (
+from bot_app.storage import get_all_admins, get_on_shift_admins
+from bot_app.storage import (
     async_assign_case,
     async_create_case,
     async_delete_active_alert,
@@ -26,7 +26,7 @@ from backend.storage.case_store import (
     async_upsert_active_alert,
     load_active_alerts,
 )
-from backend.storage.user_store import is_authorized
+from bot_app.storage import is_authorized
 from bot_app.network import background_telegram
 from bot_app.telegram_utils import (
     concurrent_ack,
