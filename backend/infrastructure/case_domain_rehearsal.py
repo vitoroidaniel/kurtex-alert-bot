@@ -66,6 +66,12 @@ def run():
                 assert len(reader.page(status="closed")["cases"])==1
                 assert reader.get("synthetic-case-1")["amount"]=="$1,200.50"
                 assert reader.get("missing-case") is None
+                exact = reader.get("synthetic-case-1")
+                assert reader.get_case_or_prefix("synthetic-case-1") == (exact, False)
+                assert reader.get_case_or_prefix("SYNTHETIC-CASE-1") == (exact, False)
+                assert reader.get_case_or_prefix("synthetic-case-") == (None, True)
+                assert reader.get_case_or_prefix("synthetic-case-%") == (None, False)
+                assert reader.get_case_or_prefix("synthetic_case-1") == (None, False)
                 related=reader.related("synthetic-case-1")
                 assert len(related["notes"])==len(related["attachments"])==1
                 if result["financial_cents"]!=182625 or result["tables"]["cases"]!=4:

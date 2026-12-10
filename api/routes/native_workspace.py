@@ -1,13 +1,13 @@
-"""Native Live Board read API using a consistent PostgreSQL event snapshot."""
+"""Native Live Board case routes backed by PostgreSQL."""
 import os
 import hmac
-from flask import session
+from flask import g, jsonify, request, session
 from backend.core.board_lane_rules import BUILTIN_STAGES
 from backend.core.note_presentation import normalize_case_notes
-from api.routes import workspace_mutations
-from flask import g, jsonify, request
+from api.routes import case_detail, workspace_mutations
 from backend.core.board_presentation import _agent_key, summarize_board_case
-from backend.core.case_presentation import serialize_case
+from backend.core.case_presentation import fmt_dt, fmt_secs, serialize_case, telegram_media_metadata
+from backend.core.case_snapshot import DataUnavailable, normalize
 from backend.core.issue_categories import DEFAULT_ISSUE_CATEGORIES, _sanitize_issue_categories, infer_issue_category
 from backend.infrastructure.postgres_workspace import workspace_can_edit, workspace_revision
 
@@ -70,11 +70,28 @@ def register(app,services):
     def role(value):
         return "super_admin" if value in ("manager","admin") else value
 
+    def lookup_case(case_id):
+        case, ambiguous = services.cases.get_case_or_prefix(case_id)
+        return normalize(case) if case else None, ambiguous
+
+    def normalize_notes(notes):
+        return normalize_case_notes(notes, services.roster.get_all_user_dicts(), role)
+
+    case_detail.register_with_lookup(
+        app, app.logger, DataUnavailable, lookup_case=lookup_case,
+        viewer=lambda: g.native_actor, serialize_case=lambda case: case_serializer(g.native_actor)(case),
+        viewer_role=lambda actor: actor["role"], intelligence_tags=lambda _case: [],
+        format_date=fmt_dt, format_duration=fmt_secs, issue_categories=categories,
+        can_move=can_move, telegram_media=telegram_media_metadata, normalize_notes=normalize_notes,
+        can_manage=can_manage, delete_permissions=lambda case, _role: delete_permissions(case, g.native_actor),
+        can_edit=workspace_can_edit, revision=workspace_revision,
+    )
+
     workspace_mutations.register(app,app.logger,actor_lookup=actor_lookup,
         issue_categories=categories,allowed_stage=allowed_stage,
         users=services.roster.get_all_user_dicts,resolve_active_agent=active_agent,
         serialize_case=lambda case:case_serializer(g.native_actor)(case),
-        normalize_notes=lambda notes:normalize_case_notes(notes,services.roster.get_all_user_dicts(),role),
+        normalize_notes=normalize_notes,
         workspace_revision=workspace_revision,write_case=services.workspace.write,undo_case=services.workspace.undo)
 
     @app.get("/api/workspace/board")

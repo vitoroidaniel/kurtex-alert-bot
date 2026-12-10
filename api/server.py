@@ -3035,24 +3035,10 @@ from api.routes.case_queries import register as _register_case_queries
 api_cases = _register_case_queries(app, logger, DataUnavailable, lambda *args, **kwargs: _current_allowed_pages(*args, **kwargs), lambda *args, **kwargs: valid_date(*args, **kwargs), lambda *args, **kwargs: load_cases(*args, **kwargs), lambda *args, **kwargs: chicago_date_str(*args, **kwargs), lambda *args, **kwargs: is_testing(*args, **kwargs), lambda *args, **kwargs: chicago_now(*args, **kwargs), lambda *args, **kwargs: _home_case_attention(*args, **kwargs), lambda *args, **kwargs: case_local_date(*args, **kwargs), lambda *args, **kwargs: today_str(*args, **kwargs), lambda *args, **kwargs: week_start_str(*args, **kwargs), lambda *args, **kwargs: is_history_test_case(*args, **kwargs), lambda *args, **kwargs: _cached_case_intelligence_tags(*args, **kwargs), lambda *args, **kwargs: serialize_case(*args, **kwargs), lambda *args, **kwargs: _ki_case_id(*args, **kwargs))
 
 def _case_telegram_media(c):
-    """Safe public metadata for legacy Telegram report media (never expose file IDs)."""
-    result = []
-    for index, entry in enumerate(c.get("media") or []):
-        kind, file_id, name = "", "", ""
-        if isinstance(entry, (list, tuple)) and len(entry) >= 2:
-            kind, file_id = str(entry[0]), str(entry[1])
-        elif isinstance(entry, dict):
-            kind = str(entry.get("type") or entry.get("kind") or "")
-            file_id = str(entry.get("file_id") or entry.get("id") or "")
-            name = str(entry.get("name") or entry.get("file_name") or "")
-        if not file_id or kind not in ("photo", "video", "document"):
-            continue
-        if not name:
-            suffix = {"photo": ".jpg", "video": ".mp4", "document": ""}[kind]
-            name = "Telegram " + kind + " " + str(index + 1) + suffix
-        result.append({"name": name[:160], "type": kind, "index": index,
-                       "previewable": bool(BOT_TOKEN)})
-    return result
+    from backend.core.case_presentation import telegram_media_metadata
+
+    return telegram_media_metadata(c, previewable=bool(BOT_TOKEN))
+
 
 @app.route("/api/workspace/cases/<case_id>/telegram-media/<int:index>", methods=["DELETE"])
 def api_workspace_telegram_media_delete(case_id, index):

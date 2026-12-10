@@ -72,3 +72,24 @@ def serialize_case(c, *, resolve_category, can_reassign, logger):
         return {"id":"?","full_id":"","driver":"вЂ”","group":"вЂ”","agent":"вЂ”",
                 "status":"open","opened":"вЂ”","closed":"вЂ”","opened_raw":"",
                 "response":"вЂ”","description":"","notes":"","reassigned":False}
+
+
+def telegram_media_metadata(c, *, previewable=False):
+    """Safe public metadata for legacy Telegram report media (never expose file IDs)."""
+    result = []
+    for index, entry in enumerate(c.get("media") or []):
+        kind, file_id, name = "", "", ""
+        if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+            kind, file_id = str(entry[0]), str(entry[1])
+        elif isinstance(entry, dict):
+            kind = str(entry.get("type") or entry.get("kind") or "")
+            file_id = str(entry.get("file_id") or entry.get("id") or "")
+            name = str(entry.get("name") or entry.get("file_name") or "")
+        if not file_id or kind not in ("photo", "video", "document"):
+            continue
+        if not name:
+            suffix = {"photo": ".jpg", "video": ".mp4", "document": ""}[kind]
+            name = "Telegram " + kind + " " + str(index + 1) + suffix
+        result.append({"name": name[:160], "type": kind, "index": index,
+                       "previewable": bool(previewable)})
+    return result

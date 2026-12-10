@@ -32,6 +32,7 @@ def prepare(pg,schema,snapshot_directory):
             conn.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN id SET DEFAULT nextval({}::regclass)")
                          .format(t(table),sql.Literal(sequence.as_string(conn))))
             conn.execute(sql.SQL("ALTER SEQUENCE {} OWNED BY {}.id").format(sequence,t(table)))
+        conn.execute(sql.SQL('CREATE INDEX ON {} (lower(id COLLATE "C") text_pattern_ops)').format(t("cases")))
         for table,columns in (
             ("cases",("agent_id","status","opened_at")),
             ("cases",("status","opened_at")),

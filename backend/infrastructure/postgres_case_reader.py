@@ -26,6 +26,34 @@ class PostgresCaseReader:
             row=c.execute(sql.SQL("SELECT data_json FROM {} WHERE id=%s").format(self.cases),(case_id,)).fetchone()
             return json.loads(row["data_json"]) if row else None
 
+    def get_case_or_prefix(self, case_id):
+        """Resolve the exact ID first, then accept only a unique literal prefix."""
+        if not isinstance(case_id, str):
+            return None, False
+        case_id = case_id.strip()
+        if not 1 <= len(case_id) <= 160 or "\x00" in case_id:
+            return None, False
+
+        escaped = case_id.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        with self.pg.transaction(read_only=True) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            exact = conn.execute(
+                sql.SQL("SELECT data_json FROM {} WHERE id=%s").format(self.cases), (case_id,),
+            ).fetchone()
+            if exact:
+                return json.loads(exact["data_json"]), False
+            rows = conn.execute(
+                sql.SQL("""
+                    SELECT data_json FROM {}
+                    WHERE lower(id COLLATE "C") LIKE lower(%s COLLATE "C") ESCAPE '!'
+                    LIMIT 2
+                """).format(self.cases),
+                (escaped + "%",),
+            ).fetchall()
+        if len(rows) != 1:
+            return None, len(rows) > 1
+        return json.loads(rows[0]["data_json"]), False
+
     def page(self,*,after=None,limit=50,status=None):
         if type(limit)!=int or not 1<=limit<=100:raise ValueError("Invalid limit")
         if after is not None and (not isinstance(after,str) or len(after)>160):raise ValueError("Invalid cursor")

@@ -59,7 +59,7 @@ def create_rehearsal_app(services, *, session_secret=None):
         g.native_pages=set(services.permissions.load().get(role,()))
         endpoint=request.endpoint or ""
         required=("parts_manual" if endpoint.startswith("api_parts_") else
-                  "cases" if endpoint.startswith(("api_smart_","fleet_sheets.")) else
+                  "cases" if endpoint == "api_case_detail" or endpoint.startswith(("api_smart_","fleet_sheets.")) else
                   "kurtex_intelligence" if endpoint.startswith("api_knowledge_") else
                   "ai_assistant" if endpoint.startswith("api_ai_") or endpoint=="api_video_transcript" else None)
         if required and required not in g.native_pages and role!="developer":

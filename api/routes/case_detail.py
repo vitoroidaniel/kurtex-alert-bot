@@ -1,102 +1,129 @@
-"""Case details and expense resolution; existing serializers and access helpers are injected."""
+"""Case detail HTTP contract shared by the SQLite and PostgreSQL applications."""
 from flask import g, jsonify, request, session
-from backend.storage import case_store
+
 
 def register(app, logger, DataUnavailable, DATA_DIR, _using_default_snapshot, load_cases, normalize_case, serialize_case, _cached_case_intelligence_tags, _ki_case_id, fmt_dt, fmt_secs, _request_issue_categories, _workspace_can_move, _case_telegram_media, _normalize_case_notes, _current_viewer_role, _workspace_can_manage, _load_role_permissions, _workspace_actor_read):
-    @app.route("/api/case")
-    def api_case_detail():
-        if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
-        case_id = request.args.get("id","").strip()
-        if not case_id: return jsonify({"error":"no id"}), 400
-        try:
-            if _using_default_snapshot() and case_store._storage_dir().resolve() == DATA_DIR.resolve():
-                raw_case, ambiguous = case_store.get_case_or_prefix(case_id)
-                if ambiguous:
-                    return jsonify({"error":"Ambiguous case ID. Use the full ID."}), 409
+    from backend.storage import case_store
+
+    def lookup(case_id):
+        if _using_default_snapshot() and case_store._storage_dir().resolve() == DATA_DIR.resolve():
+            raw_case, ambiguous = case_store.get_case_or_prefix(case_id)
+            if not ambiguous:
                 g.case_data_stale = False
-                matches = [normalize_case(raw_case)] if raw_case else []
-            else:
-                cases = load_cases()
-                matches = [c for c in cases if c["id"] == case_id]
-                if not matches: matches = [c for c in cases if c["id"].startswith(case_id)]
-                if len(matches) > 1: return jsonify({"error":"Ambiguous case ID. Use the full ID."}), 409
-            for c in matches:
-                if c:
-                    data = serialize_case(c)
-                    from backend.ai.fleet_expenses import resolve_case_expense
-                    data['expense_resolution'] = resolve_case_expense(c)
-                    try:
-                        ki_tags = _cached_case_intelligence_tags()
-                        data["ki_tags"] = ki_tags.get(_ki_case_id(c), [])
-                    except Exception:
-                        data["ki_tags"] = []
-                    data.update({
-                        "full_description": c.get("description",""),
-                        "full_notes":       c.get("notes","") or "",
-                        "agent_username":   c.get("agent_username",""),
-                        "assigned_at":      fmt_dt(c.get("assigned_at")),
-                        "resolution_secs":  fmt_secs(c.get("resolution_secs")),
-                        "closed_by_name":   c.get("closed_by_name") or "",
-                        "reopened_at":      fmt_dt(c.get("reopened_at")),
-                        "reopened_by_name": c.get("reopened_by_name") or "",
-                        "vehicle_type":     c.get("vehicle_type",""),
-                        "unit_number":      c.get("unit_number",""),
-                        "report_driver":    c.get("report_driver",""),
-                        "issue_text":       c.get("issue_text",""),
-                        "load_type":        c.get("load_type", "") or (c.get("report_data") or {}).get("load", ""),
-                        "issue_category":   data.get("issue_category", ""),
-                        "issue_category_source": data.get("issue_category_source", ""),
-                        "issue_categories": _request_issue_categories(),
-                        "board_stage":      c.get("board_stage", ""),
-                        "shop_info":        c.get("shop_info", ""),
-                        "amount":           c.get("amount", ""),
-                        "repair_amount":    c.get("repair_amount", ""),
-                        "expenses":         c.get("expenses") if isinstance(c.get("expenses"), list) else [],
-                        "agent_id":         c.get("agent_id"),
-                        "can_reassign":     _workspace_can_move(c, session["user"]),
-                        "priority":         c.get("priority",""),
-                        "pickup":           c.get("pickup",""),
-                        "delivery":         c.get("delivery",""),
-                        "part_number":      c.get("part_number", "") or (c.get("report_data") or {}).get("part_number", ""),
-                        "comments":         c.get("comments",""),
-                        "location":         c.get("location",""),
-                        "setpoint":         c.get("setpoint",""),
-                        "current_temp":     c.get("current_temp",""),
-                        "temp_recorder":    c.get("temp_recorder",""),
-                        "attachments": _case_telegram_media(c),
-                        "updated": fmt_dt(c.get("updated_at") or c.get("closed_at") or c.get("reported_at") or c.get("assigned_at") or c.get("opened_at")),
-                        "card_color": c.get("card_color") or "",
-                        "workspace_notes": _normalize_case_notes(c.get("workspace_notes") or []),
-                        "workspace_attachments": c.get("workspace_attachments") or [],
-                        "workspace_history": (c.get("workspace_history") or []) if _current_viewer_role(session["user"]) in ("developer", "super_admin") else [],
-                        "can_view_history": _current_viewer_role(session["user"]) in ("developer", "super_admin"),
-                        "is_test": bool(c.get("is_test") or c.get("is_testing")),
-                        "test_marked_by_name": c.get("test_marked_by_name") or "",
-                        "test_marked_at": fmt_dt(c.get("test_marked_at")),
-                        "can_toggle_test": _current_viewer_role(session["user"]) == "developer",
-                        "can_manage": _workspace_can_manage(c, session["user"]),
-                        "can_comment": (not bool(c.get("is_test") or c.get("is_testing"))) or (_current_viewer_role(session["user"]) == "developer"),
-                        "can_pin": _workspace_can_manage(c, session["user"]),
-                        "can_moderate": (_current_viewer_role(session["user"]) in ("developer", "super_admin")) and ((not bool(c.get("is_test") or c.get("is_testing"))) or (_current_viewer_role(session["user"]) == "developer")),
-                        "viewer_role": _current_viewer_role(session["user"]),
-                        "viewer_id": str(session["user"]["id"]),
-                    })
-                    from backend.storage.case_store import case_delete_permissions, workspace_revision
-                    has_cases_perm = "cases" in _load_role_permissions().get(data["viewer_role"], [])
-                    can_del_board, can_del_perm = case_delete_permissions(c, data["viewer_role"], has_cases_access=has_cases_perm)
-                    data["can_delete_board"] = can_del_board
-                    data["can_delete_permanent"] = can_del_perm
-                    edit_actor, _ = _workspace_actor_read()
-                    data["can_edit"] = bool(edit_actor and case_store.workspace_can_edit(c, edit_actor))
-                    data["revision"] = workspace_revision(c)
-                    return jsonify(data)
-            return jsonify({"error":"not found"}), 404
-        except DataUnavailable:
+            return normalize_case(raw_case) if raw_case else None, ambiguous
+
+        cases = load_cases()
+        matches = [case for case in cases if case["id"] == case_id]
+        if not matches:
+            matches = [case for case in cases if case["id"].startswith(case_id)]
+        return (matches[0] if len(matches) == 1 else None), len(matches) > 1
+
+    def delete_permissions(case, role):
+        return case_store.case_delete_permissions(
+            case, role, has_cases_access="cases" in _load_role_permissions().get(role, []),
+        )
+
+    def can_edit(case, _user):
+        actor, _ = _workspace_actor_read()
+        return bool(actor and case_store.workspace_can_edit(case, actor))
+
+    return register_with_lookup(
+        app, logger, DataUnavailable, lookup_case=lookup, viewer=lambda: session.get("user"),
+        serialize_case=serialize_case, viewer_role=_current_viewer_role,
+        intelligence_tags=lambda case: _cached_case_intelligence_tags().get(_ki_case_id(case), []),
+        format_date=fmt_dt, format_duration=fmt_secs, issue_categories=_request_issue_categories,
+        can_move=_workspace_can_move, telegram_media=_case_telegram_media,
+        normalize_notes=_normalize_case_notes, can_manage=_workspace_can_manage,
+        delete_permissions=delete_permissions, can_edit=can_edit, revision=case_store.workspace_revision,
+    )
+
+
+def register_with_lookup(app, logger, data_unavailable, *, lookup_case, viewer, serialize_case,
+                         viewer_role, intelligence_tags, format_date, format_duration, issue_categories,
+                         can_move, telegram_media, normalize_notes, can_manage, delete_permissions,
+                         can_edit, revision):
+    @app.get("/api/case")
+    def api_case_detail():
+        user = viewer()
+        if not user:
+            return jsonify(error="unauthorized"), 401
+        case_id = request.args.get("id", "").strip()
+        if not case_id:
+            return jsonify(error="no id"), 400
+
+        try:
+            c, ambiguous = lookup_case(case_id)
+            if ambiguous:
+                return jsonify(error="Ambiguous case ID. Use the full ID."), 409
+            if not c:
+                return jsonify(error="not found"), 404
+            role = viewer_role(user)
+            data = serialize_case(c)
+            from backend.ai.fleet_expenses import resolve_case_expense
+            data['expense_resolution'] = resolve_case_expense(c)
+            try:
+                data["ki_tags"] = intelligence_tags(c)
+            except Exception:
+                data["ki_tags"] = []
+            data.update({
+                "full_description": c.get("description",""),
+                "full_notes":       c.get("notes","") or "",
+                "agent_username":   c.get("agent_username",""),
+                "assigned_at":      format_date(c.get("assigned_at")),
+                "resolution_secs":  format_duration(c.get("resolution_secs")),
+                "closed_by_name":   c.get("closed_by_name") or "",
+                "reopened_at":      format_date(c.get("reopened_at")),
+                "reopened_by_name": c.get("reopened_by_name") or "",
+                "vehicle_type":     c.get("vehicle_type",""),
+                "unit_number":      c.get("unit_number",""),
+                "report_driver":    c.get("report_driver",""),
+                "issue_text":       c.get("issue_text",""),
+                "load_type":        c.get("load_type", "") or (c.get("report_data") or {}).get("load", ""),
+                "issue_category":   data.get("issue_category", ""),
+                "issue_category_source": data.get("issue_category_source", ""),
+                "issue_categories": issue_categories(),
+                "board_stage":      c.get("board_stage", ""),
+                "shop_info":        c.get("shop_info", ""),
+                "amount":           c.get("amount", ""),
+                "repair_amount":    c.get("repair_amount", ""),
+                "expenses":         c.get("expenses") if isinstance(c.get("expenses"), list) else [],
+                "agent_id":         c.get("agent_id"),
+                "can_reassign":     can_move(c, user),
+                "priority":         c.get("priority",""),
+                "pickup":           c.get("pickup",""),
+                "delivery":         c.get("delivery",""),
+                "part_number":      c.get("part_number", "") or (c.get("report_data") or {}).get("part_number", ""),
+                "comments":         c.get("comments",""),
+                "location":         c.get("location",""),
+                "setpoint":         c.get("setpoint",""),
+                "current_temp":     c.get("current_temp",""),
+                "temp_recorder":    c.get("temp_recorder",""),
+                "attachments": telegram_media(c),
+                "updated": format_date(c.get("updated_at") or c.get("closed_at") or c.get("reported_at") or c.get("assigned_at") or c.get("opened_at")),
+                "card_color": c.get("card_color") or "",
+                "workspace_notes": normalize_notes(c.get("workspace_notes") or []),
+                "workspace_attachments": c.get("workspace_attachments") or [],
+                "workspace_history": (c.get("workspace_history") or []) if role in ("developer", "super_admin") else [],
+                "can_view_history": role in ("developer", "super_admin"),
+                "is_test": bool(c.get("is_test") or c.get("is_testing")),
+                "test_marked_by_name": c.get("test_marked_by_name") or "",
+                "test_marked_at": format_date(c.get("test_marked_at")),
+                "can_toggle_test": role == "developer",
+                "can_manage": can_manage(c, user),
+                "can_comment": (not bool(c.get("is_test") or c.get("is_testing"))) or (role == "developer"),
+                "can_pin": can_manage(c, user),
+                "can_moderate": (role in ("developer", "super_admin")) and ((not bool(c.get("is_test") or c.get("is_testing"))) or (role == "developer")),
+                "viewer_role": role,
+                "viewer_id": str(user["id"]),
+            })
+            data["can_delete_board"], data["can_delete_permanent"] = delete_permissions(c, role)
+            data["can_edit"] = can_edit(c, user)
+            data["revision"] = revision(c)
+            return jsonify(data)
+        except data_unavailable:
             raise
-        except Exception as e:
-            logger.error(f"api_case error: {e}")
-            return jsonify({"error": "Unable to load data. Please retry."}), 500
-
-
+        except Exception as exc:
+            logger.error("api_case error: %s", type(exc).__name__)
+            return jsonify(error="Unable to load data. Please retry."), 500
 
     return api_case_detail
