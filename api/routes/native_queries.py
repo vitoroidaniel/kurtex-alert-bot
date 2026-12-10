@@ -1,6 +1,9 @@
 """Read query parity using shared business rules and explicit native dependencies."""
 from flask import g,jsonify,request
-from api.routes import fleet_analytics, agent_analytics
+from api.routes import fleet_analytics, agent_analytics, parts_related
+from backend.core.operational_analytics import matches_agent,duplicate_user_names,norm_uname
+from backend.core.case_presentation import fmt_secs
+from backend.core.test_case_rules import is_test_group_name
 from backend.core.operational_analytics import compute_stats,build_kurtex_intelligence
 from api.routes import case_queries,fleet_queries,home
 from api.routes.native_workspace import category_resolver,can_move
@@ -39,6 +42,32 @@ def register(app,services,ai):
     fleet_analytics.register(app,app.logger,DataUnavailable,lambda:"native",load,fmt_dt,case_local_date,history_test,chicago_now,cases_version=version)
     agent_analytics.register(app,app.logger,DataUnavailable,load,services.roster.get_all_user_dicts,allowed,serialize)
 
+    parts_related.register(app,load,history_test,is_test_group_name,serialize,part_lookup=services.parts.catalog.get_part)
+
+    @app.get("/api/my_profile")
+    def api_native_my_profile():
+        actor=g.native_actor
+        user={**actor,"first_name":actor.get("name","")}
+        cases=[c for c in load() if matches_agent(c,user,duplicate_names=duplicate_user_names(services.roster.get_all_user_dicts())) and (actor["role"]=="developer" or not history_test(c))]
+        total=len(cases);done=sum(c.get("status")=="done" for c in cases)
+        recent=sorted(cases,key=lambda c:c.get("opened_at") or "",reverse=True)[:10]
+        today=[c for c in cases if case_local_date(c)==today_str()]
+        week=[c for c in cases if (case_local_date(c) or "")>=week_start_str()]
+        rt=[c["response_secs"] for c in cases if isinstance(c.get("response_secs"),(int,float))]
+        return jsonify(id=actor["id"],name=user["first_name"],username=norm_uname(actor.get("username")),role=actor["role"],total=total,done=done,
+            missed=sum(c.get("status")=="missed" for c in cases),avg_resp=fmt_secs(int(sum(rt)/len(rt)) if rt else 0),rate=round(done/total*100) if total else 0,
+            today_total=len(today),today_done=sum(c.get("status")=="done" for c in today),week_total=len(week),week_done=sum(c.get("status")=="done" for c in week),recent=[serialize(c) for c in recent])
+
+    @app.get("/api/case-summary")
+    def api_native_case_summary():
+        cid=request.args.get("id","").strip()
+        if not 1<=len(cid)<=160:return jsonify(error="Invalid case ID"),400
+        case,ambiguous=services.cases.get_case_or_prefix(cid)
+        if ambiguous:return jsonify(error="Ambiguous case ID. Use the full ID."),409
+        if not case or (history_test(case) and g.native_actor["role"]!="developer"):return jsonify(error="Case not found"),404
+        # Deterministic extract, not an invented AI diagnosis.
+        return jsonify(summary=str(case.get("issue_text") or case.get("description") or "")[:500],ai=False)
+
     @app.get("/api/stats")
     def api_native_stats():
         return jsonify(compute_stats(load(),services.roster.get_all_user_dicts(),history_test))
@@ -69,6 +98,7 @@ def register(app,services,ai):
         endpoint=request.endpoint
         required={"api_home_briefing":"cases","api_home_agent_dashboard":"cases","api_home_ai_summary":"cases",
                   "api_unit":"cases","api_issue_search":"cases","api_fleet":"fleet","api_cases":"cases",
+                  "api_native_my_profile":"my_profile","api_native_case_summary":"cases","api_parts_manual_similar_cases":"parts_manual","api_parts_manual_similar_cases_query":"parts_manual",
                   "api_native_stats":"overview","api_trends":"trends","api_comparison":"comparison","api_fleet_intelligence":"fleet_intel",
                   "api_agent":"agents","api_agents":"agents","api_native_intelligence":"kurtex_intelligence","api_native_intelligence_state":"kurtex_intelligence"}.get(endpoint)
         if required and required not in g.native_pages:

@@ -934,6 +934,13 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
         original=canonical[row["id"]]
         assert row.get("amount","")==str(original.get("amount") or "")
         if original.get("workspace_notes"):assert json.loads(row["workspace_notes"])==original["workspace_notes"]
+    profile=require_status(client.get("/api/my_profile"),200)
+    assert profile["id"]==101 and len(profile["recent"])<=10
+    require_status(client.get("/api/case-summary?id=missing-fixture"),404)
+    require_status(client.get("/api/case-summary"),400)
+    summary=require_status(developer.get("/api/case-summary?id=synthetic-case-1"),200)
+    assert summary["ai"] is False and isinstance(summary["summary"],str)
+    require_status(developer.get("/api/parts-manual/similar-cases?part_number=NOT-A-REAL-PART"),200)
     report=inventory(app)
     assert report["native_http_routes"]>50 and report["missing"]
     print("[NATIVE API ROUTE INVENTORY] "+json.dumps(report,sort_keys=True))

@@ -7,7 +7,9 @@ import urllib.request
 from flask import Response, jsonify, request, session
 
 
-def register(app, load_cases, is_history_test_case, is_test_group_name, serialize_case):
+def register(app, load_cases, is_history_test_case, is_test_group_name, serialize_case, *, part_lookup=None):
+    if part_lookup is None:
+        from backend.storage.parts_manual_store import get_part as part_lookup
     def _find_cases_by_part_numbers(part_number: str = "", oem_numbers=None, limit: int = 8) -> list[dict]:
         from backend.ai.parts_ai_lookup import _text_matches_part_number
         from backend.storage.parts_manual_store import normalize_part_number
@@ -114,8 +116,7 @@ def register(app, load_cases, is_history_test_case, is_test_group_name, serializ
         user = session.get("user")
         if not user:
             return jsonify({"ok": False, "error": "unauthorized"}), 401
-        from backend.storage import parts_manual_store as pm_store
-        existing = pm_store.get_part(part_id)
+        existing = part_lookup(part_id)
         if not existing:
             return jsonify({"ok": False, "error": "Part not found"}), 404
         items = _find_cases_by_part_numbers(
