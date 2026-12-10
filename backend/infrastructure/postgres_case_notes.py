@@ -28,6 +28,7 @@ class PostgresCaseNotes:
         self.notes = sql.Identifier(schema, "case_notes")
         self.events = sql.Identifier(schema, "case_events")
         self.event_seq = sql.Identifier(schema, "case_event_write_id_seq")
+        self.meta = sql.Identifier(core_schema, "meta")
         self.users = sql.Identifier(core_schema, "users")
         self.notifications = sql.Identifier(core_schema, "notifications")
         self.revision = revision
@@ -175,4 +176,7 @@ class PostgresCaseNotes:
             conn.execute(sql.SQL("INSERT INTO {} (id,case_id,event_type,actor_id,actor_name,summary_json,created_at)"
                                  " VALUES(%s,%s,%s,%s,%s,%s,%s)").format(self.events),
                          (event_id, case_id, action, actor_id, actor_name, encoded(summary), stamp))
+            conn.execute(sql.SQL("INSERT INTO {} AS current_meta (key,value) VALUES(\'cases_version\',\'1\') "
+                                 "ON CONFLICT(key) DO UPDATE SET value=(current_meta.value::bigint+1)::text")
+                         .format(self.meta))
             return {"case": case, "revision": self.revision(case), "note_id": note_id}
