@@ -348,7 +348,7 @@ def register_workspace_routes(server, *, write_case=None, undo_case=None, prefer
     register_workspace_mutations(app,logger,actor_lookup=_workspace_actor,
         issue_categories=lambda:read_issue_categories(_data_dir()),allowed_stage=_is_allowed_stage,
         users=get_all_user_dicts,resolve_active_agent=_resolve_active_agent,
-        serialize_case=server.serialize_case,normalize_notes=server._normalize_case_notes,
+        serialize_case=lambda case:server.serialize_case(case),normalize_notes=lambda notes:server._normalize_case_notes(notes),
         workspace_revision=workspace_revision,write_case=write_case,undo_case=undo_case)
 
     @app.route("/api/workspace/cases/<case_id>", methods=["DELETE"])
