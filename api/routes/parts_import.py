@@ -7,7 +7,19 @@ import urllib.request
 from flask import Response, jsonify, request, session
 
 
-def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_configured, load_cases, is_history_test_case, is_test_group_name):
+def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_configured, load_cases, is_history_test_case, is_test_group_name, *, catalog=None, jobs=None, smart_lists=None, fleet_sheets=None, visuals=None):
+    native = catalog is not None
+    dependencies=(catalog,jobs,smart_lists,fleet_sheets,visuals)
+    if any(x is not None for x in dependencies) and any(x is None for x in dependencies):
+        raise ValueError("All Parts Manual import repositories must be supplied together")
+    if not native:
+        from backend.storage import parts_manual_store as catalog, parts_import_jobs as jobs
+        from backend.storage import smart_lists_store as smart_lists, fleet_sheets_store as fleet_sheets
+        from backend.storage import parts_visual_store as visuals
+    from backend.core.parts_manual_rules import normalize_part_number
+    pm_store=store=catalog
+    sl_store=smart_lists
+    present=visuals.present
     def _extract_import_part_codes(raw) -> list[str]:
         """Extract clean part-number tokens from a cell/field value, rejecting dates, prices, URLs, and plain prose."""
         if not raw:
@@ -49,16 +61,16 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
 
     def _discover_part_import_sources() -> list[dict]:
         """Scan Smart Lists, Fleet Sheets, and Cases for part-number lists, deduplicated against Parts Manual."""
-        from backend.storage import parts_manual_store as pm_store
+
 
         existing_parts = pm_store.list_parts()
         existing_norms: set[str] = set()
         for p in existing_parts:
-            pn_n = pm_store.normalize_part_number(p.get("part_number") or "")
+            pn_n = normalize_part_number(p.get("part_number") or "")
             if pn_n:
                 existing_norms.add(pn_n)
             for oem in (p.get("oem_numbers") or []):
-                on = pm_store.normalize_part_number(oem)
+                on = normalize_part_number(oem)
                 if on:
                     existing_norms.add(on)
 
@@ -86,7 +98,7 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
             seen_local: set[str] = set()
             for it in raw_items:
                 pn = (it.get("part_number") or "").strip()
-                norm = pm_store.normalize_part_number(pn)
+                norm = normalize_part_number(pn)
                 if len(norm) < 4 or norm in seen_local:
                     continue
                 seen_local.add(norm)
@@ -117,7 +129,7 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
 
         # 1. Smart Lists
         try:
-            from backend.storage import smart_lists_store as sl_store
+
             for lst in sl_store.list_all():
                 fields = lst.get("fields") or []
                 lname = str(lst.get("name") or "")
@@ -164,60 +176,55 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
 
         # 2. Fleet Sheets
         try:
-            from backend.storage import fleet_sheets_store as fs_store
-            from backend.storage.db import read_conn
-            fs_store.init()
-            with read_conn() as db:
-                sheet_rows = db.execute("SELECT id, name, columns_json FROM fleet_sheets WHERE archived=0 ORDER BY rowid DESC").fetchall()
-                for sh in sheet_rows:
-                    sname = str(sh["name"] or "")
-                    try:
-                        cols = json.loads(sh["columns_json"] or "[]")
-                    except Exception:
-                        cols = []
-                    is_part_sheet = bool(re.search(r"\bparts?\b", sname, re.I))
-                    pn_cids = [c["id"] for c in cols if isinstance(c, dict) and pn_col_re.search(str(c.get("name") or ""))]
-                    if not pn_cids and is_part_sheet:
-                        pn_cids = [c["id"] for c in cols if isinstance(c, dict) and loose_part_col_re.search(str(c.get("name") or ""))]
-                    if not pn_cids:
-                        continue
-                    rows = db.execute("SELECT values_json FROM fleet_sheet_rows WHERE sheet_id=? AND values_json != '{}' ORDER BY position ASC", (sh["id"],)).fetchall()
-                    if not rows:
-                        continue
-                    name_cids = [c["id"] for c in cols if isinstance(c, dict) and c["id"] not in pn_cids and name_col_re.search(str(c.get("name") or ""))]
-                    mfg_cids = [c["id"] for c in cols if isinstance(c, dict) and mfg_col_re.search(str(c.get("name") or ""))]
-                    eq_cids = [c["id"] for c in cols if isinstance(c, dict) and eq_col_re.search(str(c.get("name") or ""))]
-                    unit_cids = [c["id"] for c in cols if isinstance(c, dict) and unit_col_re.search(str(c.get("name") or ""))]
-                    url_cids = [c["id"] for c in cols if isinstance(c, dict) and (c.get("type") == "link" or url_col_re.search(str(c.get("name") or "")))]
-                    note_cids = [c["id"] for c in cols if isinstance(c, dict) and note_col_re.search(str(c.get("name") or ""))]
+            for sh,rows in fleet_sheets.part_import_sources():
+                sname = str(sh["name"] or "")
+                try:
+                    cols = json.loads(sh["columns_json"] or "[]")
+                except Exception:
+                    cols = []
+                is_part_sheet = bool(re.search(r"\bparts?\b", sname, re.I))
+                pn_cids = [c["id"] for c in cols if isinstance(c, dict) and pn_col_re.search(str(c.get("name") or ""))]
+                if not pn_cids and is_part_sheet:
+                    pn_cids = [c["id"] for c in cols if isinstance(c, dict) and loose_part_col_re.search(str(c.get("name") or ""))]
+                if not pn_cids:
+                    continue
 
-                    raw_items = []
-                    for rr in rows:
-                        try:
-                            vals = json.loads(rr["values_json"] or "{}")
-                        except Exception:
-                            continue
-                        if not isinstance(vals, dict):
-                            continue
-                        codes = []
-                        for cid in pn_cids:
-                            codes.extend(_extract_import_part_codes(vals.get(cid)))
-                        if not codes:
-                            continue
-                        ctx_bits = [str(vals.get(cid) or "").strip() for cid in (unit_cids + note_cids) if str(vals.get(cid) or "").strip()]
-                        url_bits = [str(vals.get(cid) or "").strip() for cid in url_cids if "http" in str(vals.get(cid) or "")]
-                        for code in codes:
-                            raw_items.append({
-                                "part_number": code,
-                                "name": next((str(vals.get(cid) or "").strip() for cid in name_cids if str(vals.get(cid) or "").strip()), ""),
-                                "manufacturer": next((str(vals.get(cid) or "").strip() for cid in mfg_cids if str(vals.get(cid) or "").strip()), ""),
-                                "equipment_type": next((str(vals.get(cid) or "").strip() for cid in eq_cids if str(vals.get(cid) or "").strip()), ""),
-                                "related_context": " · ".join(ctx_bits[:3]),
-                                "source_urls": "\n".join(url_bits[:2]),
-                            })
-                    built = _finalize_source(f"fleet_sheet:{sh['id']}", "fleet_sheet", sname or "Fleet Sheet", raw_items)
-                    if built:
-                        sources.append(built)
+                if not rows:
+                    continue
+                name_cids = [c["id"] for c in cols if isinstance(c, dict) and c["id"] not in pn_cids and name_col_re.search(str(c.get("name") or ""))]
+                mfg_cids = [c["id"] for c in cols if isinstance(c, dict) and mfg_col_re.search(str(c.get("name") or ""))]
+                eq_cids = [c["id"] for c in cols if isinstance(c, dict) and eq_col_re.search(str(c.get("name") or ""))]
+                unit_cids = [c["id"] for c in cols if isinstance(c, dict) and unit_col_re.search(str(c.get("name") or ""))]
+                url_cids = [c["id"] for c in cols if isinstance(c, dict) and (c.get("type") == "link" or url_col_re.search(str(c.get("name") or "")))]
+                note_cids = [c["id"] for c in cols if isinstance(c, dict) and note_col_re.search(str(c.get("name") or ""))]
+
+                raw_items = []
+                for rr in rows:
+                    try:
+                        vals = json.loads(rr["values_json"] or "{}")
+                    except Exception:
+                        continue
+                    if not isinstance(vals, dict):
+                        continue
+                    codes = []
+                    for cid in pn_cids:
+                        codes.extend(_extract_import_part_codes(vals.get(cid)))
+                    if not codes:
+                        continue
+                    ctx_bits = [str(vals.get(cid) or "").strip() for cid in (unit_cids + note_cids) if str(vals.get(cid) or "").strip()]
+                    url_bits = [str(vals.get(cid) or "").strip() for cid in url_cids if "http" in str(vals.get(cid) or "")]
+                    for code in codes:
+                        raw_items.append({
+                            "part_number": code,
+                            "name": next((str(vals.get(cid) or "").strip() for cid in name_cids if str(vals.get(cid) or "").strip()), ""),
+                            "manufacturer": next((str(vals.get(cid) or "").strip() for cid in mfg_cids if str(vals.get(cid) or "").strip()), ""),
+                            "equipment_type": next((str(vals.get(cid) or "").strip() for cid in eq_cids if str(vals.get(cid) or "").strip()), ""),
+                            "related_context": " · ".join(ctx_bits[:3]),
+                            "source_urls": "\n".join(url_bits[:2]),
+                        })
+                built = _finalize_source(f"fleet_sheet:{sh['id']}", "fleet_sheet", sname or "Fleet Sheet", raw_items)
+                if built:
+                    sources.append(built)
         except Exception as exc:
             logger.warning("Fleet Sheets import discovery skipped: %s", exc)
 
@@ -274,7 +281,7 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
         user=session.get("user")
         if not user:
             return jsonify(ok=False,error="unauthorized"),401
-        from backend.storage import parts_import_jobs as jobs, parts_manual_store as store
+
         actor_id=str(user.get("id") or "")
         actor_name=str(user.get("name") or user.get("first_name") or user.get("username") or "Agent")[:80]
         if request.method=="GET":
@@ -298,7 +305,7 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
                 skipped=0
                 for source in selected:
                     for item in source["items"]:
-                        key=store.normalize_part_number(item["part_number"])
+                        key=normalize_part_number(item["part_number"])
                         if item.get("already_exists") or key in seen:
                             skipped+=1
                             continue
@@ -309,7 +316,8 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
                 job=jobs.create(actor_id,actor_name,selected[0]["name"] if len(selected)==1 else f"{len(selected)} selected lists",items,skipped)
             else:
                 return jsonify(ok=False,error="Unknown import action"),400
-            jobs.start_worker(_parts_manual_ai_call if ai_configured() else None)
+            if not native:
+                jobs.start_worker(_parts_manual_ai_call if ai_configured() else None)
             return jsonify(ok=True,job=job),202
         except ValueError as exc:
             return jsonify(ok=False,error=str(exc)),409
@@ -320,7 +328,7 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
         user = session.get("user")
         if not user:
             return jsonify({"ok": False, "error": "unauthorized"}), 401
-        from backend.storage import parts_manual_store as pm_store
+
         return jsonify({"ok": True, "active_import": pm_store.get_import_lock()})
 
 
@@ -329,7 +337,9 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
         user = session.get("user")
         if not user:
             return jsonify({"ok": False, "error": "unauthorized"}), 401
-        from backend.storage import parts_manual_store as pm_store
+        if native:
+            return jsonify(ok=False,error="Use the durable import job endpoint."),409
+
         body = request.get_json(silent=True) or {}
         actor_id = str(user.get("id") or "")
         actor_name = str(user.get("name") or user.get("first_name") or user.get("username") or "Agent").strip()
@@ -349,7 +359,9 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
         user = session.get("user")
         if not user:
             return jsonify({"ok": False, "error": "unauthorized"}), 401
-        from backend.storage import parts_manual_store as pm_store
+        if native:
+            return jsonify(ok=False,error="Use the durable import job endpoint."),409
+
         body = request.get_json(silent=True)
         if not isinstance(body, dict):
             try:
@@ -367,7 +379,7 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
         user = session.get("user")
         if not user:
             return jsonify({"ok": False, "error": "unauthorized"}), 401
-        from backend.storage import parts_manual_store as pm_store
+
         active_import = pm_store.get_import_lock()
         if active_import:
             return jsonify({"ok": True, "sources": [], "total_sources": 0, "active_import": active_import})
@@ -380,12 +392,13 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
         user = session.get("user")
         if not user:
             return jsonify({"ok": False, "error": "unauthorized"}), 401
+        if native:
+            return jsonify(ok=False,error="Use the durable import job endpoint."),409
         body = request.get_json(silent=True) or {}
         pn = str(body.get("part_number") or "").strip()
         if not pn:
             return jsonify({"ok": False, "error": "Part number is required"}), 400
-        from backend.storage import parts_manual_store as pm_store
-        from backend.storage.parts_visual_store import present
+
         from backend.ai.parts_ai_lookup import enrich_part_with_ai
 
         lock_token = str(body.get("lock_token") or "").strip()
@@ -414,7 +427,7 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
                 related_context=str(body.get("related_context") or ""),
                 notes=str(body.get("notes") or ""),
                 source_urls=body.get("source_urls") or "",
-                ai_fn=ai_callable,
+                ai_fn=ai_callable, visual_registry=visuals,
             )
             draft = res["draft"]
             # Re-check after enrichment in case canonical OEM/PN matches an existing catalog item
