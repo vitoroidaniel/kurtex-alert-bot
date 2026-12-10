@@ -10,7 +10,9 @@ def register(app, _smart_lists_actor):
             return error
         if request.method == "GET":
             return jsonify(lists=smart_lists_store.list_all(), can_manage=user["manager"])
-        body = request.get_json(silent=True) or {}
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify(error="Invalid request payload"), 400
         try:
             ident = smart_lists_store.create_list(
                 str(body.get("name", "")).strip(),
@@ -37,7 +39,10 @@ def register(app, _smart_lists_actor):
             return jsonify(ok=True)
         if request.method in ("PUT", "PATCH"):
             try:
-                item = smart_lists_store.update_list(list_id, request.get_json(silent=True) or {}, user["id"])
+                body = request.get_json(silent=True)
+                if not isinstance(body,dict):
+                    return jsonify(error="Invalid request payload"),400
+                item = smart_lists_store.update_list(list_id, body, user["id"])
             except ValueError as exc:
                 return jsonify(error=str(exc)), 400
             return (jsonify(ok=True,list=item) if item else (jsonify(error="List not found"),404))
@@ -61,7 +66,9 @@ def register(app, _smart_lists_actor):
             if res == "entry_not_found":
                 return jsonify(error="Entry not found"), 404
             return jsonify(ok=True, id=entry_id)
-        body = request.get_json(silent=True) or {}
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify(error="Invalid request payload"), 400
         try:
             res, saved_id = smart_lists_store.upsert_entry(list_id, body.get("values"), user["id"], entry_id=entry_id)
         except ValueError as exc:
@@ -96,7 +103,10 @@ def register(app, _smart_lists_actor):
         user,error = _smart_lists_actor(write=True)
         if error: return error
         try:
-            ids = smart_lists_store.bulk_entries(list_id,(request.get_json(silent=True) or {}).get("entries"),user["id"])
+            body = request.get_json(silent=True)
+            if not isinstance(body,dict):
+                return jsonify(error="Invalid request payload"),400
+            ids = smart_lists_store.bulk_entries(list_id,body.get("entries"),user["id"])
         except ValueError as exc:
             return jsonify(error=str(exc)),400
         return (jsonify(ok=True,count=len(ids),ids=ids),201) if ids is not None else (jsonify(error="List not found"),404)
