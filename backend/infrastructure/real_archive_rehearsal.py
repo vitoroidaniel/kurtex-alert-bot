@@ -44,7 +44,7 @@ def encoded_row(row):
 
 
 @contextmanager
-def isolated_database(url):
+def isolated_database(url, *, retain_verified=False):
     import psycopg
     from psycopg import sql
     from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -56,6 +56,7 @@ def isolated_database(url):
         raise ValueError("Unexpected connection overrides")
     name = "kurtex_rehearsal_" + uuid.uuid4().hex
     created = False
+    retained = False
     with psycopg.connect(url, autocommit=True, connect_timeout=10) as admin:
         try:
             admin.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(name)))
@@ -66,8 +67,13 @@ def isolated_database(url):
                 if target.execute("SELECT current_database()").fetchone()[0] != name:
                     raise RuntimeError("Isolated database identity mismatch")
                 yield target
+            if retain_verified:
+                # A successful candidate stays private and read-only by default.
+                # It is not the current application database and is not routed.
+                admin.execute(sql.SQL("ALTER DATABASE {} SET default_transaction_read_only TO on").format(sql.Identifier(name)))
+                retained = True
         finally:
-            if created:
+            if created and not retained:
                 admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
 
 
