@@ -89,6 +89,48 @@ class OpsPermissions(unittest.TestCase):
             self.assertEqual(client.post("/api/smart-lists",json=["invalid"],headers=headers).status_code,400)
             self.assertEqual(client.post("/api/shifts",json=["invalid"],headers=headers).status_code,400)
             self.assertEqual(client.get("/api/shifts/on-duty").status_code,200)
+            # Isolated persisted case plus original attachment/version API.
+            from backend.storage import case_store, attachment_bucket
+            from unittest.mock import patch
+            case={"id":"domain-test-case","status":"reported","source":"workspace","agent_id":102,
+                  "opened_at":"2026-12-09T12:00:00+00:00","reported_at":"2026-12-09T12:00:00+00:00",
+                  "updated_at":"2026-12-09T12:00:00+00:00","vehicle_type":"truck","unit_number":"QA-900",
+                  "issue_text":"Brake repair","amount":"125.50","shop_info":"QA shop","workspace_notes":[],"workspace_attachments":[]}
+            with db.write_tx(folder) as conn:
+                case_store._upsert_case_row(conn,case)
+            with patch.object(server,"load_cases",return_value=[case]):
+                result=client.get("/api/cases?filter=all&lite=1&search=QA-900&limit=1")
+                self.assertEqual(result.status_code,200,result.get_json())
+                self.assertEqual(result.get_json()["total"],1)
+                self.assertEqual(result.get_json()["cases"][0]["full_id"],case["id"])
+                self.assertEqual(client.get("/api/cases?start=not-a-date").status_code,400)
+                result=client.get("/api/fleet_expenses?start=2026-12-01&end=2026-12-10")
+                self.assertEqual(result.status_code,200,result.get_json())
+                self.assertEqual(result.get_json()["total_cents"],12550)
+                self.assertEqual(client.get("/api/fleet_expenses?min_cents=-1").status_code,400)
+                self.assertEqual(client.get("/api/unit?unit=QA-900").get_json()["total"],1)
+                self.assertEqual(client.get("/api/issue_search?q=QA-900").get_json()["total_matches"],1)
+                result=client.get("/api/fleet")
+                self.assertEqual(result.status_code,200,result.get_json())
+                self.assertEqual(result.get_json()["insights_summary"]["total_cost_cents"],12550)
+                result=client.get("/api/case?id="+case["id"])
+                self.assertEqual(result.status_code,200,result.get_json())
+                self.assertEqual(result.get_json()["expense_resolution"]["total_cents"],12550)
+            base="/api/workspace/cases/"+case["id"]+"/attachments"
+            self.assertEqual(client.post(base+"/bulk",json={"action":"delete","ids":"bad"},headers=headers).status_code,400)
+            self.assertEqual(client.post(base+"/bulk",json={"action":"delete","ids":["a"]*101},headers=headers).status_code,400)
+            self.assertEqual(client.post(base,data={"file":(io.BytesIO(b"sample"),"receipt.txt")}).status_code,403)
+            with patch.object(attachment_bucket,"enqueue_mirror",return_value=None):
+                upload=client.post(base,data={"file":(io.BytesIO(b"sample"),"receipt.txt")},headers=headers)
+                self.assertEqual(upload.status_code,200,upload.get_json())
+                aid=upload.get_json()["id"]
+                self.assertEqual(client.get(base+"/"+aid).data,b"sample")
+                self.assertEqual(client.patch(base+"/"+aid,json=["bad"],headers=headers).status_code,400)
+                version=client.post(base+"/"+aid+"/versions",data={"file":(io.BytesIO(b"revised"),"receipt.txt")},headers=headers)
+                self.assertEqual(version.status_code,200,version.get_json())
+                self.assertEqual(client.get(base+"/"+aid).data,b"revised")
+            with db.read_conn(folder) as conn:
+                self.assertEqual(conn.execute("SELECT amount FROM cases WHERE id=?",(case["id"],)).fetchone()[0],"125.50")
             self.assertEqual(client.get("/api/developer/operations").status_code,200)
             self.assertEqual(client.post("/api/developer/security",json={"command":"status"}).status_code,403)
             self.assertEqual(client.post("/api/developer/security",json={"command":"status"},headers={"X-Workspace-CSRF":"test-csrf"}).status_code,200)
