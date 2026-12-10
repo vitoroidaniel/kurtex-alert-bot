@@ -73,11 +73,11 @@ class PostgresWebSecurity:
         with self.pg.transaction() as conn:
             # One atomic upsert handles concurrent first requests and window resets.
             row = conn.execute(sql.SQL(
-                "INSERT INTO {} AS current_limit (key,window,count) VALUES(%s,%s,1) "
+                "INSERT INTO {} AS current_limit (key,\"window\",count) VALUES(%s,%s,1) "
                 "ON CONFLICT(key) DO UPDATE SET "
-                "window=CASE WHEN current_limit.window<=%s THEN excluded.window ELSE current_limit.window END,"
-                "count=CASE WHEN current_limit.window<=%s THEN 1 ELSE current_limit.count+1 END "
-                "WHERE current_limit.window<=%s OR current_limit.count<%s RETURNING count"
+                "\"window\"=CASE WHEN current_limit.\"window\"<=%s THEN excluded.\"window\" ELSE current_limit.\"window\" END,"
+                "count=CASE WHEN current_limit.\"window\"<=%s THEN 1 ELSE current_limit.count+1 END "
+                "WHERE current_limit.\"window\"<=%s OR current_limit.count<%s RETURNING count"
             ).format(self.limits), (hashed, now, now-seconds, now-seconds, now-seconds, limit)).fetchone()
             return row is not None
 
@@ -120,5 +120,5 @@ class PostgresWebSecurity:
         now = int(time.time())
         with self.pg.transaction() as conn:
             sessions = conn.execute(sql.SQL("DELETE FROM {} WHERE expires<%s").format(self.sessions), (now-7*86400,)).rowcount
-            limits = conn.execute(sql.SQL("DELETE FROM {} WHERE window<%s").format(self.limits), (now-86400,)).rowcount
+            limits = conn.execute(sql.SQL("DELETE FROM {} WHERE \"window\"<%s").format(self.limits), (now-86400,)).rowcount
             return {"sessions": sessions, "limits": limits}
