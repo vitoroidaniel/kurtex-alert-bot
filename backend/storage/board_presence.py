@@ -70,7 +70,7 @@ def heartbeat(session_id, user_id, user_name, action="idle", case_id="", field="
     redis = configured_presence()
     if redis is not None:
         try:
-            redis.heartbeat(session_id, {"user_id": int(user_id), "user_name": str(user_name)[:70],
+            redis.heartbeat(session_id, {"user_id": str(int(user_id)), "user_name": str(user_name)[:70],
                                         "action": action, "case_id": str(case_id), "field": str(field),
                                         "draft": clean_draft, "workspace": scope})
         except Exception as exc:
