@@ -10,6 +10,7 @@ import re
 from datetime import datetime, timezone
 
 from psycopg import sql
+from backend.infrastructure.case_event_cursor import next_case_event
 
 from backend.ai.fleet_expenses import (
     case_total_cents, expenses_shop_summary, expenses_total_str, normalize_expenses,
@@ -34,6 +35,7 @@ class PostgresCaseExpenses:
         self.cases = sql.Identifier(schema, "cases")
         self.events = sql.Identifier(schema, "case_events")
         self.audit = sql.Identifier(schema, "financial_audit")
+        self.meta = sql.Identifier("kurtex_core_" + schema.removeprefix("kurtex_domain_"), "meta")
         self.sequences = {
             "event": sql.Identifier(schema, "case_event_write_id_seq"),
             "audit": sql.Identifier(schema, "financial_audit_write_id_seq"),
@@ -51,6 +53,8 @@ class PostgresCaseExpenses:
                              .format(self.sequences[key], sql.Literal(row["start"])))
 
     def _next_id(self, conn, kind):
+        if kind == "event":
+            return next_case_event(conn,self.meta,self.sequences["event"])
         return conn.execute(sql.SQL("SELECT nextval({}::regclass) AS id")
                             .format(sql.Literal(self.sequences[kind].as_string(conn)))).fetchone()["id"]
 
