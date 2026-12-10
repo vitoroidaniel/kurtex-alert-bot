@@ -56,3 +56,6 @@ jobs:
 
       - name: Verified Smart Lists and Fleet Sheets migration rehearsal
         run: python -m backend.infrastructure.sheets_rehearsal
+
+      - name: AI databases and referenced media rehearsal
+        run: python -m backend.infrastructure.ai_domain_rehearsal
