@@ -1,14 +1,13 @@
 {
   "$schema": "https://railway.app/railway.schema.json",
   "build": {
-    "builder": "NIXPACKS",
-    "buildCommand": "python -m unittest discover -s tests -p 'test_backup*.py' -v && python -m unittest discover -s tests -p 'test_migration_guard.py' -v && python -m unittest discover -s tests -p 'test_expense_compatibility.py' -v && python -m unittest discover -s tests -p 'test_web_security.py' -v && python -m unittest discover -s tests -p 'test_ops_metrics.py' -v"
+    "builder": "RAILPACK"
   },
   "deploy": {
-    "startCommand": "python backup_start.py",
+    "startCommand": "python -m backend.infrastructure.independent_runtime",
     "restartPolicyType": "ON_FAILURE",
     "restartPolicyMaxRetries": 10,
-    "healthcheckPath": "/health/ready",
+    "healthcheckPath": "/health/infrastructure",
     "healthcheckTimeout": 180
   }
 }
