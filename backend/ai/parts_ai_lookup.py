@@ -13,7 +13,7 @@ import time
 from urllib.parse import urljoin, urlparse
 import urllib.request
 
-from backend.storage.parts_manual_store import CATEGORIES, clean_payload, normalize_part_number
+from backend.core.parts_manual_rules import CATEGORIES, clean_payload, normalize_part_number
 
 logger = logging.getLogger(__name__)
 
@@ -1339,6 +1339,7 @@ def enrich_part_with_ai(
     notes: str = "",
     source_urls=None,
     ai_fn=None,
+    visual_registry=None,
     force_visual=False,
 ) -> dict:
     """Run parallel user-link parsing + web search + Google Images search + AI structured extraction."""
@@ -1740,7 +1741,7 @@ def enrich_part_with_ai(
     photos = final_photos[:8]
     if visual_v2:
         try:
-            photos = parts_visual_search.search(target_pn, str(draft.get("name") or nm)[:160], str(draft.get("manufacturer") or mfg)[:80], photos + [{"image_url":q["image_url"],"source_url":q.get("url",""),"title":q.get("title",""),"source":q.get("source","")} for q in shopping_results if q.get("image_url")], web_results + [{"url":q.get("url","")} for q in shopping_results], user_urls, force=force_visual)
+            photos = parts_visual_search.search(target_pn, str(draft.get("name") or nm)[:160], str(draft.get("manufacturer") or mfg)[:80], photos + [{"image_url":q["image_url"],"source_url":q.get("url",""),"title":q.get("title",""),"source":q.get("source","")} for q in shopping_results if q.get("image_url")], web_results + [{"url":q.get("url","")} for q in shopping_results], user_urls, force=force_visual, registry=visual_registry)
         except Exception:
             logger.exception("Visual v2 lookup failed")
             photos = []
@@ -1780,8 +1781,9 @@ def enrich_part_with_ai(
     })
 
     if visual_v2:
-        from backend.storage.parts_visual_store import present
-        cleaned = present(cleaned)
+        if visual_registry is None:
+            from backend.storage import parts_visual_store as visual_registry
+        cleaned = visual_registry.present(cleaned)
     return {
         "draft": cleaned,
         "ai_used": ai_used,
