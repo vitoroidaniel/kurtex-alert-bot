@@ -58,6 +58,16 @@ def run():
             try:
                 result=copy_and_verify(pg,records,schema)
                 created=True
+                from backend.infrastructure.postgres_case_reader import PostgresCaseReader
+                reader=PostgresCaseReader(pg,schema)
+                first=reader.page(limit=2)
+                second=reader.page(after=first["next_cursor"],limit=2)
+                assert len(first["cases"])==len(second["cases"])==2 and second["next_cursor"] is None
+                assert len(reader.page(status="closed")["cases"])==1
+                assert reader.get("synthetic-case-1")["amount"]=="$1,200.50"
+                assert reader.get("missing-case") is None
+                related=reader.related("synthetic-case-1")
+                assert len(related["notes"])==len(related["attachments"])==1
                 if result["financial_cents"]!=182625 or result["tables"]["cases"]!=4:
                     raise RuntimeError("Financial or case-count fixture mismatch")
                 for name in ("case_notes","case_attachments","case_events","financial_audit","case_recycle_bin"):
