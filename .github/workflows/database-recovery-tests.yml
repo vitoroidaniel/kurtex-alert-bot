@@ -39,3 +39,9 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_document_state.py' -v
 
       - run: python -m unittest discover -s tests -p 'test_bot_instance_lock.py' -v
+
+      - run: python -m unittest discover -s tests -p 'test_extracted_operations_routes.py' -v
+      - run: python -m unittest discover -s tests -p 'test_feedback_thread_endpoints.py' -v
+      - run: python -m unittest discover -s tests -p 'test_dashboard_issue_center.py' -v
+      - run: python -m unittest discover -s tests -p 'test_dashboard_release_storage.py' -v
+      - run: python -m unittest discover -s tests -p 'test_support_note_edit.py' -v
