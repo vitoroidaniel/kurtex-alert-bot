@@ -6,6 +6,7 @@ The current caller is the isolated native rehearsal; production activation
 requires the full release gate and a persistent reconciled import.
 """
 from dataclasses import dataclass
+from contextlib import contextmanager
 import re
 
 from backend.infrastructure.postgres_case_reader import PostgresCaseReader
@@ -30,6 +31,17 @@ from backend.infrastructure.postgres_chat_store import PostgresChatStore
 from backend.infrastructure.postgres_learning import PostgresLearningStore
 from backend.infrastructure.postgres_fleet_knowledge import PostgresFleetKnowledgeStore
 from backend.infrastructure.postgres_knowledge_index import PostgresKnowledgeIndex
+
+
+class ReadOnlyTransactions:
+    """Rehearsal API must not mutate data even through a misclassified GET."""
+    def __init__(self,pg):
+        self._pg=pg
+
+    @contextmanager
+    def transaction(self,read_only=False):
+        with self._pg.transaction(read_only=True) as conn:
+            yield conn
 
 
 @dataclass(frozen=True)
@@ -73,6 +85,7 @@ class NativeServices:
                 schema="kurtex_"+domain+"_"+import_id
                 if not conn.execute("SELECT 1 FROM pg_namespace WHERE nspname=%s",(schema,)).fetchone():
                     raise RuntimeError("Missing reconciled domain: "+domain)
+        pg=ReadOnlyTransactions(pg)
         domain,core,security,aux,sheets,ai=("kurtex_"+x+"_"+import_id for x in ("domain","core","security","aux","sheets","ai"))
         return cls(
             import_id=import_id,
