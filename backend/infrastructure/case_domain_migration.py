@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from backend.storage.migration_inventory import inventory
+from backend.storage.migration_inventory import inventory, checksum
 from backend.ai.fleet_expenses import case_total_cents
 
 # Columns taken from the current mainline schema, not from an older branch.
@@ -56,6 +56,8 @@ def summarize(rows):
 
 def source_rows(directory,manifest):
     """Read a verified, standalone backup. Never write to source or export row values to logs."""
+    if manifest is None:
+        raise ValueError("Verified manifest is required")
     root=Path(directory)
     inspected=inventory(root,manifest)
     core=next(x for x in inspected["databases"] if x["name"]=="kurtex.sqlite3")
@@ -80,6 +82,8 @@ def source_rows(directory,manifest):
                 raise ValueError("Recycle record checksum mismatch")
             if str(json.loads(row[2]).get("id"))!=str(row[1]):
                 raise ValueError("Recycle record identity mismatch")
+    if checksum(root/"kurtex.sqlite3")!=core["sha256"]:
+        raise ValueError("Source snapshot changed during reconciliation")
     return result
 
 def cents(rows):
@@ -100,7 +104,10 @@ def copy_and_verify(pg,source,schema_name):
         raise ValueError("Rehearsal schema name required")
     schema=sql.Identifier(schema_name)
     def table(name):return sql.Identifier(schema_name,name)
+    if set(source)!=set(TABLES):
+        raise ValueError("Incomplete case-domain source")
     expected={name:summarize(rows) for name,rows in source.items()}
+    expected_cents=cents(source["cases"])
     # All changes are contained in a newly created schema; no existing tables are overwritten.
     with pg.transaction() as conn:
         conn.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
@@ -122,7 +129,7 @@ def copy_and_verify(pg,source,schema_name):
             actual[name]=[tuple(row[c] for c,_ in fields) for row in rows]
             if summarize(actual[name])!=expected[name]:
                 raise ValueError("Exact row reconciliation failed: "+name)
-        if cents(actual["cases"])!=cents(source["cases"]):
+        if cents(actual["cases"])!=expected_cents:
             raise ValueError("Financial reconciliation failed")
     return {"tables":{k:v["count"] for k,v in expected.items()},
-            "financial_cents":cents(source["cases"]),"exact_rows_verified":True}
+            "financial_cents":expected_cents,"exact_rows_verified":True}
