@@ -12,7 +12,6 @@ import json
 import logging
 import os
 import sqlite3
-import secrets
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -27,6 +26,9 @@ from backend.core.app_time import (
 )
 from backend.core.test_case_rules import TEST_LANE_STAGE, should_auto_move_to_test_lane
 from backend.storage import db
+from backend.core.board_transitions import (
+    _board_undo_snapshot, apply_board_move, apply_undo, update_undo,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -475,15 +477,7 @@ def workspace_revision(case: dict) -> str:
     return hashlib.sha256(json.dumps(normalize(case), sort_keys=True, default=str).encode()).hexdigest()
 
 
-# Only board-owned fields are restored; notes, files and unrelated edits survive.
-_BOARD_UNDO_FIELDS = ("agent_id", "agent_name", "agent_username", "assigned_at",
-                      "reassigned", "board_stage", "board_rank", "test_lane_overridden",
-                      "status", "closed_at", "is_test", "is_testing")
-_BOARD_UNDO_TTL = 20
-
-
-def _board_undo_snapshot(case):
-    return {key: copy.deepcopy(case[key]) for key in _BOARD_UNDO_FIELDS if key in case}
+# Board transitions are shared by the SQLite and PostgreSQL repositories.
 
 
 def undo_workspace_move(actor, case_id, token):
@@ -495,31 +489,7 @@ def undo_workspace_move(actor, case_id, token):
         if not row:
             raise LookupError("Case not found.")
         case = json.loads(row["data_json"])
-        record = case.get("_board_move_undo")
-        if not isinstance(record, dict) or not isinstance(record.get("token"), str) or not secrets.compare_digest(record["token"], token):
-            raise ValueError("Undo is no longer available for this case.")
-        if record.get("actor") != str(actor["id"]):
-            raise PermissionError("You can only undo your own move.")
-        if time.time() >= record["expires_at"]:
-            raise ValueError("Undo expired.")
-        if _board_undo_snapshot(case) != record["after"] or case.get("status") != "reported" or case.get("closed_at"):
-            raise ValueError("The case moved or changed status after your action. Undo was blocked.")
-        if not is_maintenance_report(case) or ((case.get("is_test") or case.get("is_testing")) and actor["role"] != "developer"):
-            raise PermissionError("You cannot undo this move.")
-        before = record["before"]
-        for key in _BOARD_UNDO_FIELDS:
-            if key in before:
-                case[key] = before[key]
-            else:
-                case.pop(key, None)
-        case.pop("_board_move_undo", None)
-        now = now_iso()
-        case["updated_at"] = now
-        case.setdefault("workspace_history", []).append({
-            "action": "undo_move", "author": actor["name"], "author_id": str(actor["id"]),
-            "created_at": now, "from": record["after"].get("board_stage") or record["after"].get("agent_name") or "Unassigned",
-            "to": before.get("board_stage") or before.get("agent_name") or "Unassigned",
-        })
+        apply_undo(case, actor, token, now_iso(), is_maintenance_report)
         _upsert_case_row(conn, case, event_type="undo_move", actor_id=str(actor["id"]), actor_name=str(actor["name"]))
         return dict(case)
 
@@ -710,7 +680,7 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
                         "created_at": now,
                     })
             elif action == "rank":
-                case["board_rank"] = float(payload.get("board_rank") or 0.0)
+                apply_board_move(case, actor, payload, now)
             elif action == "note":
                 import uuid
                 text = payload.get("text", "")
@@ -804,68 +774,9 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
                     "preview": note_preview,
                     **({"pinned": bool(note["pinned"])} if action == "note_pin" else {}),
                 })
-            elif payload["action"] in ("reassign", "move"):
-                target = payload["target"]
-                has_rank = payload.get("board_rank") is not None
-                if str(case.get("agent_id")) == str(target["id"]) and (
-                    payload["action"] != "move" or (case.get("board_stage") or "") == payload["stage"]
-                ) and not has_rank:
+            elif payload["action"] in ("reassign", "move", "stage"):
+                if not apply_board_move(case, actor, payload, now):
                     return dict(case)
-                if has_rank:
-                    case["board_rank"] = float(payload["board_rank"])
-                previous = case.get("agent_name") or "Unassigned"
-                owner_changed = str(case.get("agent_id")) != str(target["id"])
-                if owner_changed:
-                    case.update({
-                        "agent_id": target["id"],
-                        "agent_name": target["name"],
-                        "agent_username": target.get("username", ""),
-                        "assigned_at": now,
-                        "reassigned": True,
-                    })
-                    if case.get("status") == "open":
-                        case["status"] = "assigned"
-                    case.setdefault("workspace_history", []).append({
-                        "action": "reassign", "author": actor["name"], "author_id": str(actor.get("id") or ""),
-                        "from": previous, "to": target["name"], "created_at": now,
-                    })
-                if payload["action"] == "move" and (case.get("board_stage") or "") != payload["stage"]:
-                    old_stage = case.get("board_stage") or ""
-                    case["board_stage"] = payload["stage"]
-                    if old_stage == TEST_LANE_STAGE and payload["stage"] != TEST_LANE_STAGE:
-                        case["test_lane_overridden"] = True
-                    elif payload["stage"] == TEST_LANE_STAGE:
-                        case.pop("test_lane_overridden", None)
-                    case.setdefault("workspace_history", []).append({
-                        "action": "stage", "author": actor["name"], "author_id": str(actor.get("id") or ""),
-                        "from": old_stage, "to": payload["stage"], "created_at": now,
-                    })
-            elif payload["action"] == "stage":
-                previous = case.get("board_stage") or ""
-                if payload.get("board_rank") is not None:
-                    case["board_rank"] = float(payload["board_rank"])
-                if payload.get("unassign"):
-                    prev_owner = case.get("agent_name") or "Unassigned"
-                    if case.get("agent_id") is not None and str(case.get("agent_id") or "").strip() != "":
-                        case.update({
-                            "agent_id": None,
-                            "agent_name": "Unassigned",
-                            "agent_username": "",
-                        })
-                        case.setdefault("workspace_history", []).append({
-                            "action": "reassign", "author": actor["name"], "author_id": str(actor.get("id") or ""),
-                            "from": prev_owner, "to": "Unassigned", "created_at": now,
-                        })
-                case["board_stage"] = payload["stage"]
-                if previous == TEST_LANE_STAGE and payload["stage"] != TEST_LANE_STAGE:
-                    case["test_lane_overridden"] = True
-                elif payload["stage"] == TEST_LANE_STAGE:
-                    case.pop("test_lane_overridden", None)
-                if previous != payload["stage"]:
-                    case.setdefault("workspace_history", []).append({
-                        "action": "stage", "author": actor["name"], "author_id": str(actor.get("id") or ""),
-                        "from": previous, "to": payload["stage"], "created_at": now,
-                    })
             elif payload["action"] == "edit":
                 from backend.ai.fleet_expenses import format_expenses_summary, normalize_expenses, case_total_cents, amount_cents
                 fields = dict(payload["fields"])
@@ -942,20 +853,7 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
                     and not case.get("test_lane_overridden")
                 ):
                     should_review = True
-            undo_after = _board_undo_snapshot(case)
-            # A subsequent movement (even one returning to the same lane), rank,
-            # close/reopen or changed board field invalidates the prior token.
-            if board_movement or action in ("close", "reopen", "set_test") or undo_before != undo_after:
-                case.pop("_board_move_undo", None)
-            if (payload.get("request_undo") is True and action in ("move", "stage", "reassign")
-                    and undo_before.get("status") == undo_after.get("status") == "reported"
-                    and not undo_before.get("closed_at") and not undo_after.get("closed_at")
-                    and undo_before != undo_after):
-                case["_board_move_undo"] = {
-                    "token": secrets.token_hex(32), "actor": str(actor["id"]),
-                    "expires_at": time.time() + _BOARD_UNDO_TTL,
-                    "before": undo_before, "after": undo_after,
-                }
+            update_undo(case, actor, payload, undo_before)
             case["updated_at"] = now
             if action not in ("reassign", "stage", "move", "rank", "reopen", "note", "note_edit", "note_delete", "note_pin", "set_test"):
                 history_entry = {
