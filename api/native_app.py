@@ -12,7 +12,7 @@ from psycopg import sql
 from backend.core.app_time import chicago_now
 from backend.core.chat_presentation import chat_title, strip_live_board_context
 from backend.infrastructure.native_services import NativeServices
-from api.routes import preferences, notifications, smart_lists, fleet_sheets, knowledge_notes, parts_catalog, ai_chats
+from api.routes import preferences, notifications, smart_lists, fleet_sheets, knowledge_notes, parts_catalog, ai_chats, native_workspace
 
 
 def create_rehearsal_app(services, *, session_secret=None):
@@ -51,6 +51,8 @@ def create_rehearsal_app(services, *, session_secret=None):
         if not stored:
             return jsonify(error="Access denied"),403
         role=stored.get("role")
+        if role in ("manager","admin"):
+            role="super_admin"
         if role not in ("agent","super_admin","developer"):
             return jsonify(error="Access denied"),403
         g.native_actor={**stored,"id":uid,"role":role}
@@ -89,6 +91,8 @@ def create_rehearsal_app(services, *, session_secret=None):
         lambda:services.document("ai-maintenance-knowledge",list).read(),
         unavailable,lambda:services.chats,lambda:False,lambda:"",
         lambda:g.native_actor["role"]=="developer",unavailable)
+
+    native_workspace.register(app,services)
 
     @app.get("/health/live")
     def health():
