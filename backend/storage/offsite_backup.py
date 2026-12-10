@@ -223,3 +223,14 @@ def persist_status(data_dir,result):
     temp=path.with_name("."+path.name+"."+uuid.uuid4().hex)
     temp.write_text(json.dumps(dict(result,at=datetime.now(timezone.utc).isoformat())))
     os.replace(temp,path)
+
+if __name__=="__main__":
+    import argparse
+    parser=argparse.ArgumentParser(description="Decrypt a Kurtex offsite archive into a new local file.")
+    parser.add_argument("operation",choices=["decrypt"])
+    parser.add_argument("source",type=Path)
+    parser.add_argument("target",type=Path)
+    parser.add_argument("object_key")
+    parser.add_argument("--sha256",default=None)
+    args=parser.parse_args()
+    print("Verified plaintext SHA-256:",decrypt(args.source,args.target,key_from_env(),args.object_key,args.sha256))
