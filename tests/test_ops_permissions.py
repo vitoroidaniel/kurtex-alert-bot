@@ -89,6 +89,24 @@ class OpsPermissions(unittest.TestCase):
             self.assertEqual(client.post("/api/smart-lists",json=["invalid"],headers=headers).status_code,400)
             self.assertEqual(client.post("/api/shifts",json=["invalid"],headers=headers).status_code,400)
             self.assertEqual(client.get("/api/shifts/on-duty").status_code,200)
+            # Legacy JSON is imported once, with subsequent writes only in SQLite.
+            note_file=Path(folder)/"knowledge_notes.json"
+            original='[{"id":"legacy","note":"Preserved","part":"brakes"}]'
+            note_file.write_text(original)
+            self.assertEqual(client.get("/api/knowledge_notes").get_json()["items"][0]["note"],"Preserved")
+            created=client.post("/api/knowledge_notes",json={"note":"New note","part":"brakes"},headers=headers)
+            self.assertEqual(created.status_code,201)
+            note_id=created.get_json()["id"]
+            self.assertEqual(client.put("/api/knowledge_notes/"+note_id,json={"note":"Edited"},headers=headers).status_code,200)
+            self.assertEqual(client.delete("/api/knowledge_notes/"+note_id,headers=headers).status_code,200)
+            self.assertEqual(client.get("/api/knowledge_notes").get_json()["items"][0]["note"],"Preserved")
+            self.assertEqual(note_file.read_text(),original)
+            ki=Path(folder)/"kurtex_intelligence_state.json"
+            ki.write_text('{"legacy":{"state":"watching"}}')
+            self.assertEqual(client.post("/api/kurtex_intelligence/state",json={"id":"new","state":"resolved"},headers=headers).status_code,200)
+            self.assertEqual(server._load_ki_state()["legacy"]["state"],"watching")
+            self.assertEqual(server._load_ki_state()["new"]["state"],"resolved")
+            self.assertEqual(ki.read_text(),'{"legacy":{"state":"watching"}}')
             # Isolated persisted case plus original attachment/version API.
             from backend.storage import case_store, attachment_bucket
             from unittest.mock import patch
