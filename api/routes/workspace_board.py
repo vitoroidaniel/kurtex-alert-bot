@@ -42,6 +42,7 @@ from backend.storage.board_order import (
     save_order,
 )
 from backend.storage.board_presence import ACTIONS as PRESENCE_ACTIONS, heartbeat, remove_session, snapshot, workspace_scope
+from backend.infrastructure.redis_presence import configured_presence
 from backend.storage.case_store import (
     case_delete_permissions,
     clear_live_board_cases,
@@ -89,12 +90,26 @@ _presence_seq = 0
 
 def _bump_presence_seq() -> int:
     global _presence_seq
+    redis = configured_presence()
+    if redis is not None:
+        from redis.exceptions import RedisError
+        try:
+            return redis.bump()
+        except RedisError:
+            return -1
     with _presence_seq_lock:
         _presence_seq += 1
         return _presence_seq
 
 
 def _get_presence_seq() -> int:
+    redis = configured_presence()
+    if redis is not None:
+        from redis.exceptions import RedisError
+        try:
+            return redis.cursor()
+        except RedisError:
+            return -1
     with _presence_seq_lock:
         return _presence_seq
 
