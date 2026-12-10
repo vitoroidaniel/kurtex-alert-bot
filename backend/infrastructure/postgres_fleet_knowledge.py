@@ -50,27 +50,31 @@ class PostgresFleetKnowledgeStore:
             if k not in data and isinstance(v,(str,int,float,bool)) and v not in ('',None):data[k]=v
         return data
     def ingest_cases(self,cases):
-        changed=0; skipped=0; now=datetime.now(timezone.utc).isoformat()
         with self.connect() as db:
-            deleted={r[0] for r in db.execute('SELECT case_id FROM deleted_case_ids')}
-            existing={r['case_id']:r['fingerprint'] for r in db.execute('SELECT case_id,fingerprint FROM fleet_cases')}
-            for case in cases:
-                cid=str(case.get('id') or case.get('full_id') or '').strip()
-                if not cid:skipped+=1;continue
-                if cid in deleted:skipped+=1;continue
-                data=self._record(case); payload=json.dumps(data,ensure_ascii=False,sort_keys=True,default=str)
-                fp=hashlib.sha256(payload.encode()).hexdigest()
-                if existing.get(cid)==fp:continue
-                resolved=bool(case.get('closed_at') or str(case.get('status','')).lower()=='done')
-                detail=' '.join(str(data.get(k,'')) for k in ('issue_text','description','notes','comments','resolution','solution','close_notes','resolution_notes'))
-                quality='resolved' if resolved else ('reported' if len(detail.strip())>=20 else 'incomplete')
-                searchable=' '.join(str(v) for v in data.values() if isinstance(v,(str,int,float,bool)))
-                searchable+=' '+' '.join(str(v) for v in (data.get('replaced_parts') or []))
-                db.execute('''INSERT INTO fleet_cases(case_id,fingerprint,status,searchable,payload,quality,updated_at)
-                  VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(case_id) DO UPDATE SET fingerprint=excluded.fingerprint,
-                  status=excluded.status,searchable=excluded.searchable,payload=excluded.payload,
-                  quality=excluded.quality,updated_at=excluded.updated_at''',
-                  (cid,fp,str(case.get('status') or ''),searchable,payload,quality,now));changed+=1
+            return self.ingest_transaction(db,cases)
+
+    def ingest_transaction(self,db,cases):
+        """Caller holds the index lock and sets the AI schema search path."""
+        changed=0; skipped=0; now=datetime.now(timezone.utc).isoformat()
+        for case in cases:
+            cid=str(case.get('id') or case.get('full_id') or '').strip()
+            if not cid:skipped+=1;continue
+            if db.execute('SELECT 1 FROM deleted_case_ids WHERE case_id=%s',(cid,)).fetchone():
+                skipped+=1;continue
+            data=self._record(case); payload=json.dumps(data,ensure_ascii=False,sort_keys=True,default=str)
+            fp=hashlib.sha256(payload.encode()).hexdigest()
+            existing=db.execute('SELECT fingerprint FROM fleet_cases WHERE case_id=%s',(cid,)).fetchone()
+            if existing and existing['fingerprint']==fp:continue
+            resolved=bool(case.get('closed_at') or str(case.get('status','')).lower()=='done')
+            detail=' '.join(str(data.get(k,'')) for k in ('issue_text','description','notes','comments','resolution','solution','close_notes','resolution_notes'))
+            quality='resolved' if resolved else ('reported' if len(detail.strip())>=20 else 'incomplete')
+            searchable=' '.join(str(v) for v in data.values() if isinstance(v,(str,int,float,bool)))
+            searchable+=' '+' '.join(str(v) for v in (data.get('replaced_parts') or []))
+            db.execute('''INSERT INTO fleet_cases(case_id,fingerprint,status,searchable,payload,quality,updated_at)
+              VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(case_id) DO UPDATE SET fingerprint=excluded.fingerprint,
+              status=excluded.status,searchable=excluded.searchable,payload=excluded.payload,
+              quality=excluded.quality,updated_at=excluded.updated_at''',
+              (cid,fp,str(case.get('status') or ''),searchable,payload,quality,now));changed+=1
         return {'changed':changed,'skipped':skipped}
     def delete_case(self,case_id):
         """Purge evidence and prevent an in-flight older snapshot from restoring it."""

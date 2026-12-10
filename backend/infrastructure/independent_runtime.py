@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from backend.infrastructure.cache import Cache
 from backend.infrastructure.postgres import Postgres
 from backend.infrastructure.durable_jobs import JobQueue
+from backend.infrastructure.fleet_knowledge_worker import FleetKnowledgeWorker, verify_worker_activation
 
 log=logging.getLogger(__name__)
 QUEUE_SCHEMA="kurtex_runtime_jobs_v1"
@@ -65,18 +66,28 @@ def main():
     signal.signal(signal.SIGTERM,lambda *_:shutdown.set())
     signal.signal(signal.SIGINT,lambda *_:shutdown.set())
     cache=Cache(os.environ["KURTEX_REDIS_URL"],os.environ.get("KURTEX_REDIS_NAMESPACE","kurtex"),private_only=True)
-    state={"database":False,"redis":False,"queue":False,"checked_at":0.0,"worker_last_ok":0.0}
+    state={"database":False,"redis":False,"queue":False,"checked_at":0.0,"worker_last_ok":0.0,"knowledge_last_ok":0.0,"job_counts":{}}
     lock=threading.Lock()
     with Postgres(os.environ["KURTEX_DATABASE_URL"],private_only=True,min_size=1,max_size=4) as pg:
         queue=None
         parts=None
         parts_thread=None
+        knowledge_thread=None
         if role=="worker":
+            native_parts=os.environ.get('KURTEX_PARTS_WORKER_ENABLED')=='1'
+            native_knowledge=os.environ.get('KURTEX_FLEET_KNOWLEDGE_WORKER_ENABLED')=='1'
+            if native_parts or native_knowledge:
+                if os.environ.get('KURTEX_STORAGE_ENGINE')!='postgres':
+                    raise RuntimeError('Business workers require explicit native application storage')
+                verify_worker_activation(pg,os.environ['KURTEX_NATIVE_IMPORT_ID'],os.environ['KURTEX_FINAL_MANIFEST_SHA256'])
             queue=JobQueue(pg,QUEUE_SCHEMA,runtime=True)
             queue.initialize()
-            if os.environ.get('KURTEX_PARTS_WORKER_ENABLED')=='1':
-                if os.environ.get('KURTEX_STORAGE_ENGINE')!='postgres':
-                    raise RuntimeError('Parts worker requires explicit native application storage')
+            if native_knowledge:
+                knowledge=FleetKnowledgeWorker(pg,os.environ['KURTEX_NATIVE_IMPORT_ID'])
+                def knowledge_progress(stamp):
+                    with lock:state["knowledge_last_ok"]=stamp
+                knowledge_thread=threading.Thread(target=knowledge.run,args=(shutdown,knowledge_progress),name="fleet-knowledge",daemon=True)
+            if native_parts:
                 from backend.infrastructure.parts_repositories import PartsRepositories
                 from backend.ai.workers_ai_client import WorkersAI
                 parts=PartsRepositories.from_import(pg,os.environ['KURTEX_NATIVE_IMPORT_ID'])
@@ -85,12 +96,14 @@ def main():
         def probe():
             while not shutdown.is_set():
                 pg_ok=redis_ok=queue_ok=False
+                job_counts={}
                 try:
                     with pg.transaction(read_only=True) as conn:
                         pg_ok=conn.execute("SELECT 1 AS alive").fetchone()["alive"]==1
                         if queue is not None:
                             queue._verify_runtime(conn)
                             queue_ok=True
+                    if queue_ok:job_counts=queue.stats()
                 except Exception:
                     log.warning("PostgreSQL readiness probe failed")
                 try:
@@ -98,7 +111,7 @@ def main():
                 except Exception:
                     log.warning("Redis readiness probe failed")
                 with lock:
-                    state.update(database=pg_ok,redis=redis_ok,queue=queue_ok,checked_at=time.monotonic())
+                    state.update(database=pg_ok,redis=redis_ok,queue=queue_ok,checked_at=time.monotonic(),job_counts=job_counts)
                 shutdown.wait(10)
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -110,11 +123,13 @@ def main():
                     current=dict(state)
                 infrastructure=(current["database"] and current["redis"] and time.monotonic()-current["checked_at"]<30)
                 ready=bool(infrastructure and role=="worker" and current["queue"] and worker.is_alive() and (parts_thread is None or parts_thread.is_alive()) and time.monotonic()-current["worker_last_ok"]<90)
+                if knowledge_thread is not None:
+                    ready=bool(ready and knowledge_thread.is_alive() and time.monotonic()-current["knowledge_last_ok"]<90)
                 ok=self.path=="/health/live" or (self.path=="/health/infrastructure" and infrastructure) or (self.path=="/health/ready" and ready)
                 self.send_response(200 if ok else 503)
                 self.send_header("Content-Type","application/json")
                 self.end_headers()
-                self.wfile.write(json.dumps({"role":role,"postgres":current["database"],"redis":current["redis"],"queue":current["queue"],"application_ready":ready,"parts_worker":bool(parts_thread and parts_thread.is_alive())}).encode())
+                self.wfile.write(json.dumps({"role":role,"postgres":current["database"],"redis":current["redis"],"queue":current["queue"],"application_ready":ready,"parts_worker":bool(parts_thread and parts_thread.is_alive()),"fleet_knowledge_worker":bool(knowledge_thread and knowledge_thread.is_alive()),"jobs":current["job_counts"]}).encode())
             def log_message(self,*_):
                 pass
         worker=threading.Thread(target=run_worker,args=(queue,cache,shutdown,state,lock),daemon=True) if queue else None
@@ -122,6 +137,8 @@ def main():
             worker.start()
         if parts_thread:
             parts_thread.start()
+        if knowledge_thread:
+            knowledge_thread.start()
         threading.Thread(target=probe,daemon=True).start()
         server=ThreadingHTTPServer(("0.0.0.0",int(os.environ.get("PORT","8080"))),Handler)
         server.timeout=1
@@ -136,6 +153,8 @@ def main():
                 worker.join(timeout=10)
             if parts_thread:
                 parts_thread.join(timeout=10)
+            if knowledge_thread:
+                knowledge_thread.join(timeout=10)
     cache.close()
 
 

@@ -107,6 +107,15 @@ class JobQueue:
                 available_at=now()+LEAST(300,power(2,attempts)::integer)*interval '1 second'
                 WHERE id=%s AND token=%s AND state='running' AND lease_until>now()""").format(self.table),(error_code,job_id,token)).rowcount==1
 
+    def stats(self):
+        """Aggregate health only; never expose payloads or owner identifiers."""
+        with self.pg.transaction(read_only=True) as conn:
+            rows=conn.execute(sql.SQL("SELECT state,count(*) AS n FROM {} GROUP BY state").format(self.table)).fetchall()
+            counts={state:0 for state in ("pending","running","done","dead")}
+            counts.update({r["state"]:r["n"] for r in rows})
+            expired=conn.execute(sql.SQL("SELECT count(*) AS n FROM {} WHERE state='running' AND lease_until<=now()").format(self.table)).fetchone()["n"]
+            return dict(counts,expired_leases=expired)
+
     def renew(self, job_id, token, lease_seconds=60):
         if type(lease_seconds)!=int or not 1<=lease_seconds<=900:raise ValueError("Invalid lease")
         with self.pg.transaction() as c:

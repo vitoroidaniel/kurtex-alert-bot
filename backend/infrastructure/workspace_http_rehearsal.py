@@ -680,6 +680,64 @@ def verify_realtime(pg,cases_schema,core_schema,security_schema,redis_url,privat
         second.cache.close()
 
 
+def verify_knowledge_worker(pg,cases_schema,core_schema):
+    from backend.infrastructure.fleet_knowledge_worker import FleetKnowledgeWorker,CHECKPOINT,verify_worker_activation
+    from backend.infrastructure.postgres_case_persistence import CasePersistence
+    from unittest.mock import patch
+    ident=core_schema.removeprefix("kurtex_core_")
+    ai="kurtex_ai_"+ident
+    with pg.transaction() as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(ai)))
+        conn.execute(sql.SQL("CREATE TABLE {} (case_id text PRIMARY KEY,fingerprint text,status text,searchable text,payload text,quality text,updated_at text)").format(sql.Identifier(ai,"fleet_cases")))
+        conn.execute(sql.SQL("CREATE TABLE {} (case_id text PRIMARY KEY)").format(sql.Identifier(ai,"deleted_case_ids")))
+        conn.execute(sql.SQL("INSERT INTO {} VALUES('synthetic-case-3')").format(sql.Identifier(ai,"deleted_case_ids")))
+    worker=FleetKnowledgeWorker(pg,ident)
+    try:
+        verify_worker_activation(pg,ident,"a"*64)
+    except RuntimeError:pass
+    else:raise AssertionError("Business worker activated on a non-live database")
+    def checkpoint():
+        with pg.transaction(read_only=True) as conn:
+            row=conn.execute(sql.SQL("SELECT value FROM {} WHERE key=%s").format(worker.meta),(CHECKPOINT,)).fetchone()
+            return int(row["value"]) if row else 0
+    def records():
+        with pg.transaction(read_only=True) as conn:
+            return {r["case_id"]:json.loads(r["payload"]) for r in conn.execute(sql.SQL("SELECT case_id,payload FROM {}").format(sql.Identifier(ai,"fleet_cases")))}
+    with patch.object(worker.index,"ingest_transaction",side_effect=RuntimeError("fixture")):
+        try:worker.run_once()
+        except RuntimeError:pass
+        else:raise AssertionError("Expected rollback")
+    assert checkpoint()==0 and records()=={}
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        counts=list(executor.map(lambda _:FleetKnowledgeWorker(pg,ident).run_once(200),range(2)))
+    assert sum(n>0 for n in counts)==1
+    assert checkpoint()>0 and "synthetic-case-1" in records() and "synthetic-case-3" not in records()
+    assert worker.run_once()==0
+    persistence=CasePersistence(cases_schema,core_schema)
+    reader=PostgresCaseReader(pg,cases_schema)
+    case=reader.get("synthetic-case-1")
+    original=case["amount"]
+    with pg.transaction() as conn:
+        case["issue_text"]="Verified worker update"
+        persistence.save(conn,case,event="updated")
+    assert worker.run_once()>0
+    assert records()[case["id"]]["issue_text"]=="Verified worker update"
+    assert reader.get(case["id"])["amount"]==original
+    with pg.transaction() as conn:
+        case["is_test"]=True
+        persistence.save(conn,case,event="updated")
+    assert worker.run_once()>0 and case["id"] not in records()
+    with pg.transaction() as conn:
+        case["is_test"]=False
+        persistence.save(conn,case,event="updated")
+    assert worker.run_once()>0 and case["id"] in records()
+    worker.index.delete_case(case["id"])
+    with pg.transaction() as conn:
+        case["issue_text"]="Manually deleted knowledge remains deleted"
+        persistence.save(conn,case,event="updated")
+    assert worker.run_once()>0 and case["id"] not in records()
+
+
 def run():
     url, redis_url, private_only = settings()
     suffix = uuid.uuid4().hex
@@ -699,9 +757,10 @@ def run():
             verify_native_attachments(pg,cases_schema,core_schema)
             verify_support(pg,core_schema,security_schema)
             verify_realtime(pg,cases_schema,core_schema,security_schema,redis_url,private_only)
+            verify_knowledge_worker(pg,cases_schema,core_schema)
         finally:
             with pg.transaction() as conn:
-                for schema in (aux_schema, security_schema, cases_schema, core_schema):
+                for schema in ("kurtex_ai_"+suffix,aux_schema, security_schema, cases_schema, core_schema):
                     conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
     return {"case_create_retries": 8, "committed_cases": 1, "case_events": 1,
             "stale_revision_rejected": True, "expense_cents": 12575, "telegram_replay_events": 1,
