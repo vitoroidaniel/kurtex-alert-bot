@@ -74,8 +74,8 @@ def backup(reason):
         config=Config(signature_version="s3v4", s3={"addressing_style": os.environ.get("KURTEX_BACKUP_ADDRESSING", "virtual")},
                       connect_timeout=10, read_timeout=60, retries={"max_attempts": 3}))
     bucket = os.environ["KURTEX_BACKUP_BUCKET"]
-    mirror = offsite_target()
-    targets = [(s3,bucket)] + ([mirror] if mirror else [])
+    # Keep the working primary backup independent of offsite availability.
+    targets = [(s3,bucket)]
     now = dt.datetime.now(dt.timezone.utc)
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     prefix = "sqlite/" + stamp + "-" + reason + "-" + uuid.uuid4().hex[:12] + "/"
@@ -90,7 +90,7 @@ def backup(reason):
             for store,name in targets:
                 upload_verified(store,name,key,target,checksum,size)
             manifest["files"].append({"name": source.name, "key": key, "size": size, "sha256": checksum})
-    manifest["offsite_verified"] = bool(mirror)
+    manifest["offsite_verified"] = False
     for store,name in reversed(targets):
         store.put_object(Bucket=name, Key=prefix+"manifest.json", Body=json.dumps(manifest).encode(), ContentType="application/json")
     print("[DATABASE BACKUP] VERIFIED", prefix, len(files), "databases", flush=True)
@@ -101,7 +101,18 @@ def periodic():
         time.sleep(3600)
         try:
             from backend.storage.backup_ops import run_backup
-            run_backup("hourly", prune=True)
+            prefix=run_backup("hourly", prune=True)
+            if os.environ.get("KURTEX_OFFSITE_ENABLED") == "1":
+                from backend.storage import offsite_backup
+                from backend.storage.backup_ops import notify_failure
+                try:
+                    result=offsite_backup.run(DATA,prefix)
+                    offsite_backup.persist_status(DATA,dict(result,state="verified"))
+                    print("[OFFSITE BACKUP] VERIFIED",prefix,flush=True)
+                except Exception as exc:
+                    offsite_backup.persist_status(DATA,{"state":"failed","error":type(exc).__name__})
+                    notify_failure("offsite backup",type(exc).__name__)
+                    print("[OFFSITE BACKUP] FAILED",type(exc).__name__,flush=True)
         except Exception as exc:
             print("[DATABASE BACKUP] FAILED:", type(exc).__name__, flush=True)
 
