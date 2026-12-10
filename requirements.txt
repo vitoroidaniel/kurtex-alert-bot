@@ -20,3 +20,5 @@ pypdfium2>=4.30,<6
 boto3>=1.36,<2
 
 cryptography>=46.0.5
+
+qrcode==8.2
