@@ -48,6 +48,11 @@ class ChatStore:
     def blob_path(self,digest):
         if len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest):raise ValueError('Invalid media reference')
         return self.media/digest
+    def read_blob(self,digest):
+        raw=self.blob_path(digest).read_bytes()
+        if hashlib.sha256(raw).hexdigest()!=digest:
+            raise ValueError("Stored media checksum mismatch")
+        return raw
     def externalize(self,chats):
         chats=copy.deepcopy(chats)
         for chat in chats:
