@@ -45,3 +45,8 @@ jobs:
       - run: python -m backend.infrastructure.job_rehearsal
 
       - run: python -m backend.infrastructure.core_domain_rehearsal
+
+      - run: python -m backend.infrastructure.document_worker_rehearsal
+
+      - name: Synthetic 50k-case reader benchmark
+        run: python -m backend.infrastructure.synthetic_read_benchmark
