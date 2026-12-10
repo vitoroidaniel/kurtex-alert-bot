@@ -138,6 +138,34 @@ def copy_and_verify(pg, directory, manifest, schema):
                                .format(sql.Identifier(schema,"entries")))
                 target.execute(sql.SQL("CREATE UNIQUE INDEX ON {} (source_order)")
                                .format(sql.Identifier(schema,"lists")))
+            if mapping is FLEET:
+                # Runtime defaults are installed only after exact source row
+                # reconciliation; no existing business data is rewritten.
+                for table,column,value in (
+                    ("fleet_sheets","revision",sql.Literal(1)),
+                    ("fleet_sheets","archived",sql.Literal(0)),
+                    ("fleet_sheet_rows","revision",sql.Literal(1)),
+                    *((table,"created_at",sql.SQL("to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')"))
+                      for table in ("fleet_sheet_audit","fleet_sheet_comments","fleet_sheet_files","fleet_sheet_sheet_files","fleet_sheet_notes")),
+                    ("fleet_sheet_deleted_rows","deleted_at",sql.SQL("to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')")),
+                ):
+                    target.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN {} SET DEFAULT {}").format(
+                        sql.Identifier(schema,table),sql.Identifier(column),value))
+                audit_table=sql.Identifier(schema,"fleet_sheet_audit")
+                maximum=target.execute(sql.SQL("SELECT coalesce(max(id),0) AS n FROM {}").format(audit_table)).fetchone()["n"]
+                sequence=sql.Identifier(schema,"fleet_sheet_runtime_audit_seq")
+                target.execute(sql.SQL("CREATE SEQUENCE {} AS bigint START WITH {}").format(sequence,sql.Literal(max(0,int(maximum))+1)))
+                target.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN id SET DEFAULT nextval({}::regclass)").format(audit_table,sql.Literal(sequence.as_string(target))))
+                target.execute(sql.SQL("ALTER SEQUENCE {} OWNED BY {}.id").format(sequence,audit_table))
+                for table,cols in (
+                    ("fleet_sheet_rows",("sheet_id","position","id")),
+                    ("fleet_sheet_audit",("sheet_id","id")),
+                    ("fleet_sheet_comments",("sheet_id","row_id","created_at")),
+                    ("fleet_sheet_files",("sheet_id","row_id")),
+                    ("fleet_sheet_sheet_files",("sheet_id","created_at")),
+                    ("fleet_sheet_notes",("sheet_id","created_at")),
+                ):
+                    target.execute(sql.SQL("CREATE INDEX ON {} ({})").format(sql.Identifier(schema,table),sql.SQL(",").join(map(sql.Identifier,cols))))
             if checksum(source_path)!=dbs[name]["sha256"]:
                 raise ValueError("Source sheets snapshot changed")
     return {"tables":result,"exact_rows_verified":True,"attachment_bytes_verified":True,

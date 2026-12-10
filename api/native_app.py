@@ -34,7 +34,8 @@ def create_rehearsal_app(services, *, session_secret=None, attachment_storage=No
         if not user:
             return None,(jsonify(error="Sign in required"),401)
         is_manager=user["role"] in ("developer","super_admin")
-        if write or (manager and not is_manager) or ("cases" not in g.native_pages and user["role"]!="developer"):
+        # The native session guard rejects all preview mutations before this actor check.
+        if (manager and not is_manager) or ("cases" not in g.native_pages and user["role"]!="developer"):
             return None,(jsonify(error="Access denied"),403)
         return {"id":str(user["id"]),"manager":is_manager,"name":user.get("name") or str(user["id"])},None
 

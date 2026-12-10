@@ -321,6 +321,7 @@ class FleetSheetGrid:
                             raise ValueError("This row has linked notes or files. Move or remove them explicitly before deleting.")
                     styles=[dict(x) for x in db.execute("SELECT column_id,style_json FROM fleet_sheet_cell_styles WHERE row_id=%s",(r["id"],))]
                     db.execute("INSERT INTO fleet_sheet_deleted_rows(id,sheet_id,snapshot_json) VALUES(%s,%s,%s) ON CONFLICT(id) DO UPDATE SET snapshot_json=excluded.snapshot_json,deleted_at=excluded.deleted_at WHERE fleet_sheet_deleted_rows.sheet_id=excluded.sheet_id",(r["id"],sid,json.dumps({"row":dict(r),"styles":styles})))
+                    db.execute("DELETE FROM fleet_sheet_cell_styles WHERE row_id=%s",(r["id"],))
                     db.execute("DELETE FROM fleet_sheet_rows WHERE id=%s",(r["id"],))
                 else:
                     cols=json.loads(s["columns_json"])
