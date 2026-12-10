@@ -39,7 +39,7 @@ def register(app,services):
         if data["unchanged"]:
             return jsonify(data)
         roster={_agent_key(u["id"]):u for u in services.roster.get_all_user_dicts()}
-        record=services.documents.get("workspace_issue_categories_v1")
+        record=services.documents.issue_categories()
         categories=_sanitize_issue_categories(record["value"]) if record else list(DEFAULT_ISSUE_CATEGORIES)
         def resolve(case):
             raw=str(case.get("issue_category") or "").strip()
