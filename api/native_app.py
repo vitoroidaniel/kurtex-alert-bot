@@ -7,7 +7,7 @@ all existing endpoint contracts are connected.
 """
 from flask import Flask, g, jsonify
 from api.native_session import register_session_guard
-from api.routes import native_attachments
+from api.routes import native_attachments, native_team
 from backend.core.app_time import chicago_now
 from backend.core.chat_presentation import chat_title, strip_live_board_context
 from backend.infrastructure.native_services import NativeServices
@@ -61,7 +61,7 @@ def create_rehearsal_app(services, *, session_secret=None, attachment_storage=No
 
     def shift_actor(*,write=False):
         actor=g.native_actor
-        if write or (actor["role"] not in ("developer","super_admin")
+        if (write and actor["role"] not in ("developer","super_admin")) or (actor["role"] not in ("developer","super_admin")
                      and not g.native_pages.intersection(("shifts","agents","cases"))):
             return None,(jsonify(error="Access denied."),403)
         return actor,None
@@ -73,6 +73,7 @@ def create_rehearsal_app(services, *, session_secret=None, attachment_storage=No
     shifts.register(app,shift_actor,lambda actor:shifts_payload(actor,services.roster,shift_name=shift_name),
                     chicago_now,repository=services.roster)
     native_workspace.register(app,services)
+    native_team.register(app,services)
 
     def attachment_actor(*,write=False):
         actor=g.native_actor

@@ -154,11 +154,17 @@ class PostgresRoster:
         return next((s for s in self.list_shifts() if s["id"]==shift_id),None)
 
     def _set_assignments(self,conn,shift_id,user_ids):
-        ids=list(dict.fromkeys(int(uid) for uid in user_ids or []))
+        if not isinstance(user_ids,list) or len(user_ids)>500:
+            raise ValueError("Invalid shift user list.")
+        if any(type(uid) not in (int,str) or not re.fullmatch(r"[0-9]{1,19}",str(uid)) or not 0<int(uid)<2**63 for uid in user_ids):
+            raise ValueError("Invalid shift user ID.")
+        ids=list(dict.fromkeys(int(uid) for uid in user_ids))
         valid=[]
         for uid in ids:
             if conn.execute(sql.SQL("SELECT 1 FROM {} WHERE id=%s").format(self.users),(uid,)).fetchone():
                 valid.append(uid)
+        if len(valid)!=len(ids):
+            raise ValueError("Unknown shift user.")
         conn.execute(sql.SQL("DELETE FROM {} WHERE shift_id=%s").format(self.assignments),(shift_id,))
         with conn.cursor() as cur:
             cur.executemany(sql.SQL("INSERT INTO {} (user_id,shift_id) VALUES(%s,%s)").format(self.assignments),[(uid,shift_id) for uid in valid])

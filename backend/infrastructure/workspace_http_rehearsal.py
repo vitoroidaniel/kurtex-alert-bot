@@ -294,7 +294,7 @@ def verify_native_sessions(pg, cases_schema, core_schema, security_schema):
     require_status(signed(app.test_client(), bearer=expired).get(url), 401)
 
 
-def verify_native_login(pg, core_schema, security_schema, aux_schema):
+def verify_native_login(pg, cases_schema, core_schema, security_schema, aux_schema):
     import hashlib
     import hmac
     import time
@@ -308,6 +308,7 @@ def verify_native_login(pg, core_schema, security_schema, aux_schema):
             ("web_remember_grants_grants", "digest text PRIMARY KEY, uid bigint NOT NULL, expires bigint NOT NULL"),
             ("web_account_codes_web_codes", "digest text PRIMARY KEY, uid bigint NOT NULL, expires bigint NOT NULL"),
             ("web_sso_codes_codes", "digest text PRIMARY KEY, expires bigint NOT NULL"),
+            ("mobile_auth_mobile_tokens", "hash text PRIMARY KEY, user_id bigint NOT NULL, expires bigint NOT NULL"),
         ):
             conn.execute(sql.SQL("CREATE TABLE {} ({})").format(sql.Identifier(aux_schema,name),sql.SQL(columns)))
         conn.execute(sql.SQL('CREATE TABLE {} (key text PRIMARY KEY, "window" bigint NOT NULL, count bigint NOT NULL)')
@@ -385,6 +386,81 @@ def verify_native_login(pg, core_schema, security_schema, aux_schema):
         frontend.set_cookie("session",exchanged["session_cookie"])
         assert require_status(frontend.get("/api/frontend/bootstrap"),200)["user"]["id"] == 101
         require_status(sso.post("/api/web/exchange",json=exchange),401)
+    verify_team(pg,services,cases_schema)
+
+
+def verify_team(pg,services,cases_schema):
+    from api.routes import native_team, shifts
+    from backend.core.shift_presentation import shifts_payload
+    from backend.core.app_time import chicago_now
+    services.cases=PostgresCaseReader(pg,cases_schema)
+    services.roster.add_user(104,"Synthetic Developer","qa_dev","developer")
+    app=Flask(__name__)
+    app.config.update(TESTING=True,SECRET_KEY=secrets.token_urlsafe(32))
+    allow=(("POST","api_native_team_users"),("PATCH","api_native_team_user"),("DELETE","api_native_team_user"),
+           ("PUT","api_native_team_permissions"),("POST","api_shifts"),("PATCH","api_shift_item"),
+           ("DELETE","api_shift_item"),("PUT","api_shift_user_assignments"))
+    register_session_guard(app,services,test_writes=allow)
+    native_team.register(app,services)
+    def shift_actor(write=False):
+        actor=g.native_actor
+        if write and actor["role"] not in ("developer","super_admin"):
+            return None,(jsonify(error="Manager required"),403)
+        return actor,None
+    shifts.register(app,shift_actor,lambda a:shifts_payload(a,services.roster,shift_name=lambda s:"Fixture"),chicago_now,repository=services.roster)
+    def signed(uid):
+        client=app.test_client()
+        token=services.security.issue(uid,"fixture")
+        csrf=secrets.token_urlsafe(32)
+        with client.session_transaction() as state:
+            state.update(user={"id":uid},web_session_id=token,workspace_csrf=csrf)
+        return client,{"X-Workspace-CSRF":csrf},token
+    agent,ah,_=signed(101)
+    manager,mh,_=signed(102)
+    dev,dh,_=signed(104)
+    users="/api/developer/users"
+    require_status(agent.get(users),403)
+    require_status(manager.get(users),200)
+    require_status(manager.post(users,json={"id":105,"name":"QA"}),403)
+    require_status(manager.post(users,json={"id":104,"name":"QA","role":"agent"},headers=mh),400)
+    require_status(manager.post(users,json={"id":105,"name":"QA","role":"developer"},headers=mh),403)
+    require_status(manager.post(users,json={"id":105,"name":"QA","role":"agent"},headers=mh),200)
+    require_status(manager.patch(users+"/105",json={"name":"QA New"},headers=mh),403)
+    require_status(dev.patch(users+"/105",json={"name":"QA New","phone":"123"},headers=dh),200)
+    assert services.roster.get_user(105)["phone"]=="123"
+    require_status(dev.patch(users+"/105",json={"new_id":106},headers=dh),400)
+    require_status(dev.patch(users+"/104",json={"role":"agent"},headers=dh),400)
+    require_status(manager.delete(users+"/104",headers=mh),403)
+    before=services.permissions.load()
+    perm="/api/developer/permissions"
+    require_status(manager.put(perm,json={"permissions":{"agent":["overview","cases"],"super_admin":["overview"]}},headers=mh),200)
+    assert services.permissions.load()["super_admin"]==before["super_admin"]
+    services.permissions.save(before)
+    url="/api/shifts"
+    payload={"name":"QA Overnight","start_time":"22:00","end_time":"06:00","days":[0,1,2,3,4,5,6],
+             "timezone":"America/Chicago","user_ids":[105]}
+    require_status(agent.post(url,json=payload,headers=ah),403)
+    require_status(manager.post(url,json={**payload,"user_ids":[999999]},headers=mh),400)
+    shift=require_status(manager.post(url,json=payload,headers=mh),201)["shift"]
+    sid=shift["id"]
+    require_status(manager.patch(url+"/"+sid,json={"name":"QA Updated"},headers=mh),200)
+    require_status(manager.put(url+"/users/105",json={"shift_ids":[sid]},headers=mh),200)
+    assert 105 in services.roster.get_shift(sid)["user_ids"]
+    target,_,bearer=signed(105)
+    grant=services.tokens.issue_grant(105)
+    code=services.tokens.issue_code(105)
+    with pg.transaction() as conn:
+        conn.execute(sql.SQL("INSERT INTO {} (hash,user_id,expires) VALUES(%s,105,%s)").format(services.tokens.mobile_tokens),("qa-token",9999999999))
+    require_status(dev.patch(users+"/105",json={"role":"super_admin"},headers=dh),200)
+    assert not services.security.active_session(105,bearer)
+    assert not services.tokens.active_grant(105,grant) and services.tokens.consume_code(code) is None
+    assert services.tokens.mobile_uid("qa-token") is None
+    target,_,bearer=signed(105)
+    require_status(dev.delete(users+"/105",headers=dh),200)
+    assert not services.security.active_session(105,bearer) and services.roster.get_user(105) is None
+    assert 105 not in services.roster.get_shift(sid)["user_ids"]
+    require_status(manager.delete(url+"/"+sid,headers=mh),200)
+    require_status(manager.delete(users+"/102",headers=mh),400)
 
 
 def verify_native_attachments(pg,cases_schema,core_schema):
@@ -477,7 +553,7 @@ def run():
             prepare_core(pg, core_schema, target)
             verify(pg, cases_schema, core_schema)
             verify_native_sessions(pg, cases_schema, core_schema, security_schema)
-            verify_native_login(pg, core_schema, security_schema, aux_schema)
+            verify_native_login(pg, cases_schema, core_schema, security_schema, aux_schema)
             verify_native_attachments(pg,cases_schema,core_schema)
         finally:
             with pg.transaction() as conn:
