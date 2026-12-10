@@ -114,8 +114,14 @@ def _get_presence_seq() -> int:
         return _presence_seq
 
 
-def register_workspace_routes(server):
+def register_workspace_routes(server, *, write_case=None, undo_case=None):
     """Register all `/api/workspace/*` and `/ws/workspace` endpoints on `server.app`."""
+    # Use explicit repository methods only after the coordinated storage switch.
+    # Defaults preserve the existing runtime and request-time lookup.
+    if write_case is None:
+        write_case=lambda *args,**kwargs:workspace_write(*args,**kwargs)
+    if undo_case is None:
+        undo_case=lambda *args,**kwargs:case_store.undo_workspace_move(*args,**kwargs)
     app = server.app
     sock = server.sock
     logger = server.logger
@@ -444,7 +450,7 @@ def register_workspace_routes(server):
                     token = text("undo_token", True, 64)
                     if not re.fullmatch(r"[0-9a-f]{64}", token):
                         raise ValueError("Invalid Undo token.")
-                    case = case_store.undo_workspace_move(actor, case_id, token)
+                    case = undo_case(actor, case_id, token)
                     return jsonify({"ok": True, "case": server.serialize_case(case), "revision": workspace_revision(case)})
                 if action not in (
                     "close",
@@ -693,7 +699,7 @@ def register_workspace_routes(server):
                         payload["base_fields"] = clean_base
             if case_id and payload.get("action") in ("move", "stage", "reassign") and data.get("request_undo") is True:
                 payload["request_undo"] = True
-            case = workspace_write(actor, payload, case_id)
+            case = write_case(actor, payload, case_id)
             resp = {"ok": True, "case": server.serialize_case(case), "revision": workspace_revision(case)}
             record = case.get("_board_move_undo") if payload.get("request_undo") else None
             if isinstance(record, dict) and record.get("actor") == str(actor["id"]) and record.get("expires_at", 0) > time.time():
@@ -1999,20 +2005,20 @@ def register_workspace_routes(server):
             try:
                 cur = raw_case
                 if action == "close":
-                    workspace_write(
+                    write_case(
                         actor,
                         {"action": "close", "revision": workspace_revision(cur)},
                         cid,
                     )
                 elif action == "reopen":
-                    workspace_write(
+                    write_case(
                         actor,
                         {"action": "reopen", "revision": workspace_revision(cur)},
                         cid,
                     )
                 else:
                     if prio_val is not None and str(cur.get("priority") or "normal") != prio_val:
-                        cur = workspace_write(
+                        cur = write_case(
                             actor,
                             {
                                 "action": "edit",
@@ -2023,7 +2029,7 @@ def register_workspace_routes(server):
                             cid,
                         )
                     if target_dict is not None and stage_val is not None:
-                        workspace_write(
+                        write_case(
                             actor,
                             {
                                 "action": "move",
@@ -2035,7 +2041,7 @@ def register_workspace_routes(server):
                             cid,
                         )
                     elif target_dict is not None:
-                        workspace_write(
+                        write_case(
                             actor,
                             {
                                 "action": "reassign",
@@ -2046,7 +2052,7 @@ def register_workspace_routes(server):
                             cid,
                         )
                     elif stage_val is not None:
-                        workspace_write(
+                        write_case(
                             actor,
                             {
                                 "action": "stage",
