@@ -10,13 +10,13 @@ from flask import jsonify, request, session
 from backend.ai.knowledge_index import fingerprint, possible_conflicts
 
 
-def register(app, logger, knowledge_index, _ai_is_trainer, _read_ai_knowledge, _edit_ai_knowledge, load_cases, is_testing, _now_iso, _ai_user_key, _cf_ai):
+def register(app, logger, knowledge_index, _ai_is_trainer, _read_ai_knowledge, _edit_ai_knowledge, load_cases, is_testing, _now_iso, _ai_user_key, _cf_ai, *, sync_on_analytics=True):
     @app.route("/api/ai/knowledge/analytics",methods=["GET"])
     def api_ai_knowledge_analytics():
         if not session.get("user"):return jsonify(error="unauthorized"),401
         if not _ai_is_trainer():return jsonify(error="forbidden"),403
         items=_read_ai_knowledge()
-        knowledge_index.sync(items)
+        if sync_on_analytics:knowledge_index.sync(items)
         return jsonify(**knowledge_index.stats(),review_flags=possible_conflicts(items),vision_enabled=os.getenv("KURTEX_KNOWLEDGE_VISION","0")=="1")
 
     @app.route("/api/ai/knowledge/reindex",methods=["POST"])
@@ -39,7 +39,10 @@ def register(app, logger, knowledge_index, _ai_is_trainer, _read_ai_knowledge, _
         if request.method=="GET":
             return jsonify({"items":sorted(items,key=lambda x:x.get("updated_at") or x.get("created_at") or "",reverse=True),
                             "case_count":len([c for c in load_cases() if not is_testing(c)])})
-        data=request.get_json(silent=True) or {}; content=str(data.get("content") or "").strip()[:50000]
+        data=request.get_json(silent=True)
+        if not isinstance(data,dict) or not isinstance(data.get("tags",[]),list) or not isinstance(data.get("tag_colors",{}),dict):
+            return jsonify(error="Invalid knowledge document"),400
+        content=str(data.get("content") or "").strip()[:50000]
         if not content:return jsonify({"error":"Knowledge content is required"}),400
         now=_now_iso()
         item={"id":uuid.uuid4().hex,"title":str(data.get("title") or "Maintenance knowledge")[:120],
@@ -119,7 +122,9 @@ def register(app, logger, knowledge_index, _ai_is_trainer, _read_ai_knowledge, _
             item=next((x for x in items if str(x.get("id"))==item_id),None)
             if not item:return jsonify({"error":"Not found"}),404
             if request.method=="PUT":
-                data=request.get_json(silent=True) or {}
+                data=request.get_json(silent=True)
+                if not isinstance(data,dict) or not isinstance(data.get("tags",[]),list) or not isinstance(data.get("tag_colors",{}),dict):
+                    return jsonify(error="Invalid knowledge document"),400
                 content=str(data.get("content") if "content" in data else item.get("content") or "").strip()[:120000]
                 if not content:return jsonify({"error":"Knowledge content is required"}),400
                 if any(str(x.get("id"))!=item_id and fingerprint(x.get("content",""))==fingerprint(content) for x in items):return jsonify(error="Duplicate knowledge content"),409

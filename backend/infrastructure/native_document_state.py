@@ -30,7 +30,7 @@ class NativeDocumentState:
         return record["value"]
 
     @contextmanager
-    def edit(self):
+    def edit(self,*,after_change=None,force_sync=False):
         with self.repository.pg.transaction() as conn:
             row=conn.execute(sql.SQL("SELECT version,data_json FROM {} WHERE key=%s FOR UPDATE")
                              .format(self.repository.table),(self.key,)).fetchone()
@@ -41,3 +41,5 @@ class NativeDocumentState:
             if before!=after:
                 conn.execute(sql.SQL("UPDATE {} SET version=version+1,data_json=%s WHERE key=%s")
                              .format(self.repository.table),(after,self.key))
+            if after_change is not None and (before!=after or force_sync):
+                after_change(conn,value)

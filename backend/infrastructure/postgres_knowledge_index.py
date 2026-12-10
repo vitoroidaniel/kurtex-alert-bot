@@ -18,10 +18,10 @@ class PostgresKnowledgeIndex:
         self.embed=embed
 
     @contextmanager
-    def connect(self):
-        with self.pg.transaction() as db:
+    def connect(self,read_only=False):
+        with self.pg.transaction(read_only=read_only) as db:
             db.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(self.schema)))
-            db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",(self.schema+":knowledge-index",))
+            if not read_only:db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",(self.schema+":knowledge-index",))
             previous=db.row_factory
             db.row_factory=indexed_row
             try:
@@ -30,27 +30,34 @@ class PostgresKnowledgeIndex:
                 db.row_factory=previous
 
     def sync(self,items):
-        docs={str(x["id"]):x for x in items if x.get("id") and x.get("content")}
         with self.connect() as db:
+            self.sync_transaction(db,items)
 
-            old={r["id"]:r["signature"] for r in db.execute("SELECT id,signature FROM documents")}
-            for ident in old.keys()-docs.keys():
-                db.execute("DELETE FROM chunks WHERE doc=%s",(ident,))
-                db.execute("DELETE FROM documents WHERE id=%s",(ident,))
-            for ident,item in docs.items():
-                sig=fingerprint(json.dumps([item.get("title"),item.get("content"),item.get("tags"),item.get("source")],ensure_ascii=False))
-                if old.get(ident)==sig: continue
-                db.execute("DELETE FROM chunks WHERE doc=%s",(ident,))
-                db.execute("INSERT INTO documents VALUES (%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET signature=excluded.signature,title=excluded.title,source=excluded.source",(ident,sig,item.get("title",""),item.get("source","manual")))
-                for n,(offset,content) in enumerate(chunks(item["content"])):
-                    terms=sorted(tokens(content+" "+str(item.get("title",""))+" "+" ".join(item.get("tags") or [])))
-                    db.execute("INSERT INTO chunks (doc,ordinal,\"offset\",content,terms,vector,model) VALUES (%s,%s,%s,%s,%s,%s,%s)",(ident,n,offset,content,json.dumps(terms),None,None))
+    def sync_transaction(self,db,items):
+        """Synchronize the derived index within the caller's transaction."""
+        docs={str(x["id"]):x for x in items if x.get("id") and x.get("content")}
+        db.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(self.schema)))
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",(self.schema+":knowledge-index",))
+        old={r["id"]:r["signature"] for r in db.execute("SELECT id,signature FROM documents")}
+        for ident in old.keys()-docs.keys():
+            db.execute("DELETE FROM chunks WHERE doc=%s",(ident,))
+            db.execute("DELETE FROM documents WHERE id=%s",(ident,))
+        for ident,item in docs.items():
+            sig=fingerprint(json.dumps([item.get("title"),item.get("content"),item.get("tags"),item.get("source")],ensure_ascii=False))
+            if old.get(ident)==sig: continue
+            db.execute("DELETE FROM chunks WHERE doc=%s",(ident,))
+            db.execute("INSERT INTO documents VALUES (%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET signature=excluded.signature,title=excluded.title,source=excluded.source",(ident,sig,item.get("title",""),item.get("source","manual")))
+            for n,(offset,content) in enumerate(chunks(item["content"])):
+                terms=sorted(tokens(content+" "+str(item.get("title",""))+" "+" ".join(item.get("tags") or [])))
+                db.execute("INSERT INTO chunks (doc,ordinal,\"offset\",content,terms,vector,model) VALUES (%s,%s,%s,%s,%s,%s,%s)",(ident,n,offset,content,json.dumps(terms),None,None))
     def enrich(self,limit=16):
         with self.connect() as db:
             rows=db.execute("SELECT doc,ordinal,content FROM chunks WHERE vector IS NULL OR model IS NULL OR model!=%s ORDER BY doc,ordinal LIMIT %s",(MODEL,limit)).fetchall()
         if not rows: return 0
         vectors=self.embed([r["content"] for r in rows])
-        if not vectors:return 0
+        if not vectors:raise RuntimeError('Embedding provider unavailable')
+        if len(vectors)!=len(rows) or any(not isinstance(v,list) or len(v)!=1024 or not all(type(x) in (int,float) and math.isfinite(x) for x in v) for v in vectors):
+            raise ValueError('Invalid embedding response')
         with self.connect() as db:
             for row,vector in zip(rows,vectors):
                 db.execute("UPDATE chunks SET vector=%s,model=%s WHERE doc=%s AND ordinal=%s AND content=%s",(json.dumps(vector),MODEL,row["doc"],row["ordinal"],row["content"]))
@@ -93,7 +100,7 @@ class PostgresKnowledgeIndex:
                 db.execute("INSERT INTO usage VALUES (%s,1,%s) ON CONFLICT(doc) DO UPDATE SET retrievals=retrievals+1,last_retrieved=excluded.last_retrieved",(str(item["id"]),time.time()))
         return result
     def stats(self):
-        with self.connect() as db:
+        with self.connect(read_only=True) as db:
             return {"documents":db.execute("SELECT count(*) FROM documents").fetchone()[0],
                     "chunks":db.execute("SELECT count(*) FROM chunks").fetchone()[0],
                     "embedded_chunks":db.execute("SELECT count(*) FROM chunks WHERE model=%s AND vector IS NOT NULL",(MODEL,)).fetchone()[0],

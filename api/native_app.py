@@ -10,7 +10,7 @@ from api.native_session import register_session_guard
 from api.routes import native_attachments, native_team, parts_import, native_support
 from api import native_chat
 from api.native_login import register_native_login
-from api.routes import native_queries,native_security
+from api.routes import native_queries,native_security,native_knowledge
 from api.routes import native_realtime
 from backend.core.app_time import chicago_now
 from backend.infrastructure.native_services import NativeServices, ReadOnlyTransactions
@@ -81,6 +81,7 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
                            **services.parts.catalog_dependencies())
 
     native_chat.register(app,services.chats,lambda:services.document("ai-maintenance-knowledge",list).read())
+    native_knowledge.register(app,services,unavailable)
     # Native import requests only enqueue durable jobs. External enrichment is
     # performed by a separately configured worker, never by the API process.
     from backend.core.case_snapshot import normalize

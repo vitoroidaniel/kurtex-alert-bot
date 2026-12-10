@@ -11,7 +11,7 @@ def canonical(path):
 def inventory(app):
     declared=set()
     skipped=[]
-    sources=[ROOT/"api/server.py",ROOT/"backend/web_sso.py",ROOT/"backend/mobile_auth.py"]
+    sources=[ROOT/"api/server.py",ROOT/"backend/web_sso.py",ROOT/"backend/mobile_auth.py",ROOT/"backend/ai/ai_learning_routes.py"]
     sources.extend(p for p in sorted((ROOT/"api/routes").glob("*.py")) if not p.name.startswith("native_"))
     for path in sources:
         tree=ast.parse(path.read_text(encoding="utf-8-sig"))

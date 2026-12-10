@@ -78,6 +78,75 @@ def verify_chat_http(pg,schema,original_media):
     assert req("GET",base+"/qa").get_json()["messages"][0]["content"]=="Synthetic transcript café"
 
 
+def verify_knowledge_http(pg,schema):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+    from flask import Flask,g,jsonify,request,session
+    from api.routes import native_knowledge
+    from backend.infrastructure.postgres_documents import PostgresDocuments
+    from backend.infrastructure.native_document_state import NativeDocumentState
+    from backend.infrastructure.postgres_knowledge_index import PostgresKnowledgeIndex
+    from backend.infrastructure.postgres_learning import PostgresLearningStore
+    from backend.infrastructure.postgres_fleet_knowledge import PostgresFleetKnowledgeStore
+    from backend.infrastructure.postgres_chat_store import PostgresChatStore
+    from unittest.mock import patch
+    core="kurtex_core_"+schema.removeprefix("kurtex_ai_")
+    with pg.transaction() as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(core)))
+        conn.execute(sql.SQL("CREATE TABLE {} (key text PRIMARY KEY,version bigint,data_json text)").format(sql.Identifier(core,"kv_state")))
+    try:
+        docs=PostgresDocuments(pg,core)
+        docs.create("document:ai-maintenance-knowledge",[{"id":"manual","title":"QA","content":"Synthetic maintenance content"}])
+        idx=PostgresKnowledgeIndex(pg,schema,embed=lambda texts:[[1.0]+[0.0]*1023 for _ in texts])
+        services=SimpleNamespace(document=lambda key,kind:NativeDocumentState(docs,key,kind),
+            knowledge_index=idx,learning=PostgresLearningStore(pg,schema),
+            fleet_knowledge=PostgresFleetKnowledgeStore(pg,schema),
+            chats=PostgresChatStore(pg,schema,SimpleNamespace()),
+            cases=SimpleNamespace(report_candidates=lambda:[{"id":"source-case","issue_text":"Brake inspection","status":"done"}]))
+        app=Flask(__name__)
+        app.config.update(TESTING=True,SECRET_KEY="synthetic-test-only-key")
+        @app.before_request
+        def auth():
+            uid=request.headers.get("X-Fixture-UID")
+            if uid not in ("101","102"):return jsonify(error="Unauthorized"),401
+            g.native_actor={"id":uid,"role":"developer" if uid=="102" else "agent"}
+            session["user"]={"id":uid}
+        native_knowledge.register(app,services,lambda *a,**k:None)
+        def req(method,url,status=200,uid="102",**kwargs):
+            response=app.test_client().open(url,method=method,headers={"X-Fixture-UID":uid},**kwargs)
+            assert response.status_code==status,(method,url,response.status_code,response.get_json())
+            return response.get_json()
+        base="/api/ai/knowledge"
+        req("GET",base,status=403,uid="101")
+        req("POST",base,status=400,json={"tags":"bad"})
+        payload={"title":"QA brakes","content":"Verified brake inspection notes","tags":["brake"]}
+        def create(_):return app.test_client().post(base,json=payload,headers={"X-Fixture-UID":"102"})
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses=list(pool.map(create,range(2)))
+        assert sorted(r.status_code for r in responses)==[201,409]
+        ident=next(r.get_json()["id"] for r in responses if r.status_code==201)
+        assert req("GET",base+"/analytics")["documents"]==2
+        req("PUT",base+"/"+ident,json={"content":"Updated brake inspection notes"})
+        with patch.object(idx,"sync_transaction",side_effect=RuntimeError("synthetic failure")):
+            try:req("DELETE",base+"/"+ident)
+            except RuntimeError:pass
+            else:raise AssertionError("Index failure must roll back document edit")
+        assert any(x["id"]==ident for x in req("GET",base)["items"])
+        req("DELETE",base+"/"+ident)
+        assert req("GET",base+"/analytics")["documents"]==1
+        assert req("POST",base+"/reindex")["embedded_chunks"]>=1
+        lesson=services.learning.capture("test-review","chat","QA","Unverified evidence")
+        req("PATCH","/api/ai/learning/"+lesson,status=403,uid="101",json={"status":"approved"})
+        req("PATCH","/api/ai/learning/"+lesson,json={"status":"approved","title":"Brake review","content":"Reviewed brake inspection procedure with supporting evidence"})
+        assert any(x["id"]==lesson for x in services.learning.matches("brake"))
+        fleet="/api/ai/fleet-knowledge"
+        req("POST",fleet,status=403,uid="101")
+        req("POST",fleet)
+        assert any(c["case_id"]=="source-case" for c in services.fleet_knowledge.matches("brake inspection"))
+    finally:
+        with pg.transaction() as conn:conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(core)))
+
+
 def verify_parts_http(pg):
     """Isolated PostgreSQL catalog and job contract; no live enrichment calls."""
     from flask import Flask,g,jsonify,request,session
@@ -222,6 +291,7 @@ def run():
                     assert json.loads(row["chats"])[0]["messages"][0]["content"]=="Synthetic transcript café"
                 verify_chat_http(pg,schema,{digest:b"synthetic AI video",audio:b"synthetic audio"})
                 verify_parts_http(pg)
+                verify_knowledge_http(pg,schema)
                 # A corrupted/missing blob aborts the target creation as a whole.
                 (source/"ai_media"/audio).write_bytes(b"corrupted fixture")
                 try:
