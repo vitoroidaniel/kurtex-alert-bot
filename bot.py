@@ -29,7 +29,7 @@ from telegram.ext import (
 )
 from telegram.request import HTTPXRequest
 
-from api.server import start_api_thread, stop_api_server
+from api.legacy_runtime import start_api_thread, stop_api_server
 from backend.core.app_time import CENTRAL_TIMEZONE_LABEL, chicago_timestamp
 from backend.core.config import config
 from backend.core.shift_manager import get_current_shift_name, get_on_shift_admins
