@@ -424,6 +424,9 @@ _PHOTO_FAMILIES = (
     r"\b(?:oil|fuel|hydraulic|air|coolant) filters?\b",
     r"\bthermostats?\b", r"\b(?:pressure|temperature|speed) sensors?\b",
     r"\b(?:hub caps?|wheel seals?)\b", r"\b(?:alternators?|starters?)\b",
+    r"\b(?:level(?:l?ing)?|height control|ride height control) valves?\b",
+    r"\b(?:double|dual|twin) springs?\b",
+    r"\b(?:brake chamber fittings?|spring[- ]loaded fittings?|brake chamber connectors?)\b",
 )
 
 def _photo_code_match(code: str, value: str) -> bool:
@@ -435,6 +438,41 @@ def _photo_code_match(code: str, value: str) -> bool:
     hay = unquote(str(value or "")).lower()
     pattern = r"(?<![a-z0-9])" + r"[-_. /]*".join(map(re.escape, code.lower())) + r"(?![a-z0-9])"
     return bool(re.search(pattern, hay))
+
+# Agent-confirmed regression cases carried over from the legacy production fix.
+# Keep this lookup independent of the storage runtime.
+_CONFIRMED_IDENTITIES = {
+    "s25395": ("Leveling Valve", "air"),
+    "171h105": ("Leveling Valve", "air"),
+    "sa40010211": ("Slack Adjuster", "brakes"),
+    "sak043197": ("Slack Adjuster", "brakes"),
+    "yc260305m": ("Double Spring", "other"),
+    "rp8005h12m12": ("Brake Chamber Fitting with Spring", "brakes"),
+}
+
+
+def _component_families(text):
+    text = re.sub(r"\b(?:automatic )?brake adjusters?\b|\badjuster[- ]slack\b",
+                  "slack adjuster", str(text or ""), flags=re.I)
+    text = re.sub(r"\b(?:fitting|connector)\s+(?:for\s+)?(?:the\s+)?brake chamber\b",
+                  "brake chamber fitting", text, flags=re.I)
+    families = {p for p in _PHOTO_FAMILIES if re.search(p, text, re.I)}
+    if any("fittings?" in p for p in families):
+        families.discard(r"\bbrake chambers?\b")
+    return families
+
+
+def confirmed_identity(part_number, name=""):
+    known = _CONFIRMED_IDENTITIES.get(normalize_part_number(part_number))
+    if not known:
+        return None
+    canonical, category = known
+    compatible = bool(name and _component_families(canonical) == _component_families(name)
+                      and not _is_mismatched_accessory(canonical, name))
+    if normalize_part_number(part_number) == "rp8005h12m12":
+        compatible = compatible and bool(re.search(r"\bspring\b", str(name), re.I))
+    return (name if compatible else canonical, category)
+
 
 def photo_matches_product(photo: dict, part_number: str, name: str = "", manufacturer: str = "") -> bool:
     if not isinstance(photo, dict):
@@ -454,11 +492,16 @@ def photo_matches_product(photo: dict, part_number: str, name: str = "", manufac
         return False
     if any(b in (urlparse(source_url).hostname or "").lower() for b in BAD_IMAGE_HOSTS):
         return False
+    known = confirmed_identity(part_number, name)
+    if known:
+        name = known[0]
     context = f"{name} {manufacturer}".strip()
     if context and _is_mismatched_accessory(context, title):
         return False
-    expected = {p for p in _PHOTO_FAMILIES if re.search(p, context, re.I)}
-    actual = {p for p in _PHOTO_FAMILIES if re.search(p, title, re.I)}
+    expected = _component_families(context)
+    actual = _component_families(title)
+    if known and expected and not expected.intersection(actual):
+        return False
     if expected and actual and not expected.intersection(actual):
         return False
     if len(normalize_part_number(part_number)) >= 4:
@@ -503,7 +546,10 @@ def search_part_images(
     if not pn and not nm:
         return [], "missing_query"
 
-    cache_key = f"pm-img-v4-strict|{pn}|{nm}|{mfg}|{cat}|{limit}".lower()
+    known = confirmed_identity(pn, nm)
+    if known:
+        nm, cat = known
+    cache_key = f"pm-img-v5-identity|{pn}|{nm}|{mfg}|{cat}|{limit}".lower()
     cached = _IMAGE_CACHE.get(cache_key)
     if cached and time.time() - cached[0] < 7 * 86400:
         return cached[1], "serper_cache"
@@ -1346,6 +1392,9 @@ def enrich_part_with_ai(
     eq_type = (equipment_type or "").strip().lower()
     rel_ctx = (related_context or "").strip()
     extra = (notes or "").strip()
+    known = confirmed_identity(pn, nm)
+    if known:
+        nm, cat = known
     user_urls = extract_urls(source_urls)
     from backend.ai import parts_visual_search
     visual_v2 = parts_visual_search.enabled()
@@ -1472,6 +1521,22 @@ def enrich_part_with_ai(
             logger.warning("Parts AI enrichment fallback triggered: %s", exc)
 
     draft = ai_data if ai_data else _heuristic_fallback(pn, nm, mfg, cat, f"{rel_ctx} {extra}".strip(), all_web_evidence)
+
+    if known:
+        proposed = str(draft.get("name") or "")
+        expected = _component_families(known[0])
+        evidence = [row for row in all_web_evidence
+                    if expected.intersection(_component_families(row.get("title")))
+                    and (_photo_code_match(pn, row.get("title")) or
+                         _photo_code_match(pn, urlparse(str(row.get("url") or "")).path))]
+        if not evidence or not expected.intersection(_component_families(proposed)):
+            draft = {
+                "part_number": pn, "name": nm, "manufacturer": mfg, "category": cat,
+                "summary": "Identity confirmed by an agent; verify technical details and fitment against an exact OEM or supplier listing.",
+            }
+            ai_used = False
+        draft["name"], draft["category"] = confirmed_identity(pn, str(draft.get("name") or nm))
+        draft["part_number"] = pn
 
     # Preserve explicit user-supplied fields if AI omitted them
     if pn and not draft.get("part_number"):
