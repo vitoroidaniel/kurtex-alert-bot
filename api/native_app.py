@@ -99,6 +99,8 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
         app.secret_key=session_secret
     app.config.update(MAX_CONTENT_LENGTH=82*1024*1024,SESSION_COOKIE_SECURE=True,
                       SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE="Lax")
+    from backend.infrastructure.maintenance import register_api_gate
+    register_api_gate(app)
     app.extensions["kurtex_native_services"]=services
 
     if production and (login is None or isinstance(services.cases.pg,ReadOnlyTransactions)):

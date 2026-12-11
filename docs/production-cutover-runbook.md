@@ -53,3 +53,12 @@ Do not execute a production restore on the mounted legacy bot volume to obtain a
 9. Keep SQLite/JSON archival data and backups until the retention policy and recovery acceptance are satisfied. Remove legacy runtime only after the new release is accepted. TypeScript modernization is a separate follow-up.
 
 The native API, standalone Telegram process, and enabled native business workers use the same release evidence gate. This checklist is preparation, not permission to execute a freeze or activate production.
+
+
+## Maintenance control implementation
+
+Use `KURTEX_MAINTENANCE_MODE=on` on all three gateway deployments to render HTTP 503, including old browser API requests, and suppress the mobile push worker. No remote unauthenticated controller or timed auto-unfreeze is implemented. The flag is read at process startup: every old replica must be drained and terminated, and the operator must verify the new deployment ID and status endpoint on each gateway. Keep them closed until the final release gate passes.
+
+Deploy the legacy backend with the same flag and the existing `backup_start.py` entrypoint only after announcing the freeze and stopping old writers. This entrypoint acquires the legacy volume polling lock and starts a status-only HTTP process, without importing the bot, API or periodic backup/migration startup. The log receipt proves this process did not start those writers, not that every other writer has stopped. Confirm the old deployment terminated, mobile push thread stopped, all other writers disabled, no outstanding uploads or writes, and stable durable inventories. The native API gate blocks all non-health requests when frozen; standalone Telegram and worker entrypoints refuse startup in freeze mode. No automatic rollback or automatic reactivation.
+
+The status endpoint is `/health/maintenance` (GET/HEAD), separate from readiness. Keep gateways in maintenance while the final private native API is verified; enable workers/Telegram only at the approved write-activation point. Do not count a status screen as evidence of a complete write freeze. Existing browser tabs detect the gateway flag on the next status poll; in-flight requests started before activation require explicit drain verification. Announce via Telegram before stopping polling; send a completion notice only after production smoke tests pass.

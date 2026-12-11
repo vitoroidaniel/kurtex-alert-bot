@@ -682,6 +682,8 @@ def build_application(report_persistence, *, bot_request=None, updates_request=N
 
 
 def main():
+    from backend.infrastructure.maintenance import require_writers_enabled
+    require_writers_enabled()
     if os.environ.get("KURTEX_RUNTIME") == "telegram-postgres":
         raise RuntimeError("Start the independent PostgreSQL Telegram runtime explicitly")
     instance_lock = _acquire_instance_lock()

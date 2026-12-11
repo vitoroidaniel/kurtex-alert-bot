@@ -99,6 +99,8 @@ def build_postgres_application(services, **options):
 
 
 def main():
+    from backend.infrastructure.maintenance import require_writers_enabled
+    require_writers_enabled()
     if os.environ.get("KURTEX_RUNTIME") != "telegram-postgres" or os.environ.get("RAILWAY_SERVICE_NAME") != "kurtex-telegram":
         raise RuntimeError("Explicit standalone Telegram service configuration required")
     if os.environ.get("DATABASE_URL"):

@@ -55,6 +55,8 @@ def run_worker(queue,cache,shutdown,state,lock):
 
 
 def main():
+    from backend.infrastructure.maintenance import require_writers_enabled
+    require_writers_enabled()
     logging.basicConfig(level=logging.INFO,format="%(levelname)s %(message)s")
     role=os.environ.get("KURTEX_RUNTIME")
     expected={"api-standby":"kurtex-api","worker":"kurtex-worker"}

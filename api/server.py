@@ -60,6 +60,8 @@ def _api_session_secret() -> str:
 
 app = Flask(__name__, template_folder=str(Path(__file__).resolve().parents[1] / "templates"),
             static_folder=str(Path(__file__).resolve().parents[1] / "static"))
+from backend.infrastructure.maintenance import register_api_gate
+register_api_gate(app)
 app.secret_key = _api_session_secret()
 from backend.storage import web_security
 web_security.initialize(DATA_DIR)

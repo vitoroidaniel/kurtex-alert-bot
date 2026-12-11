@@ -117,6 +117,10 @@ def periodic():
             print("[DATABASE BACKUP] FAILED:", type(exc).__name__, flush=True)
 
 def main():
+    from backend.infrastructure.maintenance import active,serve_frozen
+    if active():
+        serve_frozen(DATA)
+        return
     from backend.storage.runtime_engine import require_supported_storage
     require_supported_storage()
     if os.environ.get("KURTEX_BACKUP_REQUIRED") == "1":

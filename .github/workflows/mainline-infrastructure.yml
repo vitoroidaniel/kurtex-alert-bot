@@ -81,3 +81,6 @@ jobs:
         run: |
           python -m unittest discover -s tests -p 'test_provider_release_probe.py' -v
           python -m unittest discover -s tests -p 'test_media_copy_manifest.py' -v
+
+      - name: Maintenance gate and write-freeze safety tests
+        run: python -m unittest discover -s tests -p 'test_release_maintenance.py' -v
