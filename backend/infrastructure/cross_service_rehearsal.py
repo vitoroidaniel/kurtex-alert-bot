@@ -17,6 +17,9 @@ from backend.infrastructure.validation_probe import settings
 
 def verify(pg,services,app,root,redis_url,private):
     settings()
+    from psycopg import sql
+    with pg.transaction() as conn:
+        conn.execute(sql.SQL("CREATE TABLE IF NOT EXISTS {} (chat_id bigint, message_id bigint, expires bigint, PRIMARY KEY (chat_id,message_id))").format(sql.Identifier('kurtex_aux_'+services.import_id,'web_account_codes_web_code_messages')))
     cid="cross-service-report"
     services.lifecycle.create_case(cid,"Fixture Driver","driver","Fleet Operations","Brake repair")
     assert services.lifecycle.assign_case(cid,101,"Fixture Agent","fixture_agent")
