@@ -12,6 +12,7 @@ on:
       - 'backend/storage/parts_catalog_maintenance.py'
       - 'backend/storage/parts_enrichment_jobs.py'
       - 'tests/test_parts_enrichment_jobs.py'
+      - 'tests/test_parts_image_evidence.py'
       - 'backend/storage/parts_intelligence_store.py'
       - 'tests/test_parts_intelligence.py'
       - 'tests/test_parts_engine_v3.py'

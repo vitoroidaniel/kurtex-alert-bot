@@ -10,6 +10,9 @@ from backend.storage.db import read_conn, write_tx
 log=logging.getLogger(__name__)
 SCHEMA=(
     "CREATE TABLE IF NOT EXISTS parts_search_cache (key TEXT PRIMARY KEY, payload TEXT NOT NULL, expires INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS parts_image_fingerprints (identity TEXT NOT NULL, image_url TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(identity,image_url))",
+    "CREATE TABLE IF NOT EXISTS parts_correction_log (id INTEGER PRIMARY KEY, part_id TEXT NOT NULL, actor TEXT NOT NULL, changes TEXT NOT NULL, created INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS parts_benchmark_runs (run_id TEXT PRIMARY KEY, status TEXT NOT NULL, results TEXT NOT NULL, updated INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS parts_optional_usage (provider TEXT NOT NULL, day TEXT NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY(provider,day))",
     "CREATE TABLE IF NOT EXISTS parts_engine_events (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL, duration_ms INTEGER NOT NULL, count INTEGER NOT NULL, created INTEGER NOT NULL)",
     "CREATE INDEX IF NOT EXISTS idx_parts_engine_events_created ON parts_engine_events(created)",
@@ -96,7 +99,7 @@ def evidence(pn,name,manufacturer):
         return {"price_history":[],"cross_references":[]}
 
 
-def feedback(pn,name,manufacturer,image_url,decision,actor):
+def feedback(pn,name,manufacturer,image_url,decision,actor,digest=""):
     if decision not in ("approved","rejected"):
         raise ValueError("Invalid image feedback")
     from backend.ai.parts_providers import public_https
@@ -106,6 +109,8 @@ def feedback(pn,name,manufacturer,image_url,decision,actor):
         schema(db)
         db.execute("INSERT OR REPLACE INTO parts_image_feedback VALUES(?,?,?,?,?)",
                    (identity(pn,name,manufacturer),image_url,decision,str(actor),int(time.time())))
+        if digest:
+            db.execute("INSERT OR REPLACE INTO parts_image_fingerprints VALUES(?,?,?)",(identity(pn,name,manufacturer),image_url,digest))
 
 
 def rejected(pn,name,manufacturer):
@@ -116,8 +121,32 @@ def rejected(pn,name,manufacturer):
         return set()
 
 
+def rejected_digests(pn,name,manufacturer):
+    try:
+        with read_conn() as db:
+            return {r[0] for r in db.execute("""SELECT f.digest FROM parts_image_fingerprints f
+                    JOIN parts_image_feedback i ON i.identity=f.identity AND i.image_url=f.image_url
+                    WHERE f.identity=? AND i.decision='rejected'""",(identity(pn,name,manufacturer),))}
+    except Exception:
+        return set()
+
+
+def record_correction(before,after,actor):
+    fields=("part_number","name","manufacturer","category","oem_numbers","specs","compatibility","summary","location")
+    changes={k:{"before":before.get(k),"after":after.get(k)} for k in fields if before.get(k)!=after.get(k)}
+    if not changes:
+        return
+    try:
+        with write_tx() as db:
+            schema(db)
+            db.execute("INSERT INTO parts_correction_log(part_id,actor,changes,created) VALUES(?,?,?,?)",
+                       (after["id"],str(actor),json.dumps(changes),int(time.time())))
+    except Exception:
+        log.warning("Part correction audit unavailable")
+
+
 def diagnostics():
-    result={"events":[],"daily_requests":0,"cache_entries":0,"feedback":[],"maintenance":[]}
+    result={"events":[],"daily_requests":0,"cache_entries":0,"feedback":[],"maintenance":[],"corrections":0,"benchmark":None,"enrichment_jobs":[]}
     try:
         with read_conn() as db:
             tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -132,6 +161,14 @@ def diagnostics():
                 result["feedback"]=[dict(r) for r in db.execute("SELECT decision,COUNT(*) AS count FROM parts_image_feedback GROUP BY decision")]
             if "parts_maintenance_state" in tables:
                 result["maintenance"]=[dict(r) for r in db.execute("SELECT status,COUNT(*) AS count FROM parts_maintenance_state GROUP BY status")]
+            if "parts_correction_log" in tables:
+                result["corrections"]=db.execute("SELECT COUNT(*) FROM parts_correction_log").fetchone()[0]
+            if "parts_enrichment_jobs" in tables:
+                result["enrichment_jobs"]=[dict(r) for r in db.execute("SELECT status,COUNT(*) AS count FROM parts_enrichment_jobs GROUP BY status")]
+            if "parts_benchmark_runs" in tables:
+                row=db.execute("SELECT run_id,status,results,updated FROM parts_benchmark_runs ORDER BY updated DESC LIMIT 1").fetchone()
+                if row:
+                    result["benchmark"]={"run_id":row["run_id"],"status":row["status"],"results":json.loads(row["results"]),"updated":row["updated"]}
     except Exception:
         log.warning("Parts diagnostics read unavailable")
     return result

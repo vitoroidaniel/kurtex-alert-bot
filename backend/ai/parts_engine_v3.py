@@ -187,7 +187,7 @@ def image_previews(pn,name,manufacturer):
              "thumbnail_url":r.get("thumbnailUrl","")} for r in (data.get("images") or [])[:30] if isinstance(r,dict)]
 
 
-def select_supplier_previews(pn,name,manufacturer,previews):
+def select_supplier_previews(pn,name,manufacturer,previews,*,persist=True,rejected_digests=()):
     """Recover a small number of source-matched images without needing JSON-LD.
 
     An exact title and matching component are necessary. A recognized supplier
@@ -231,6 +231,8 @@ def select_supplier_previews(pn,name,manufacturer,previews):
         strength,brand,domain,raw,title,url,image=row
         try:
             jpeg,digest,w,h=visual.prepare_image(image)
+            if digest in rejected_digests:
+                return None
             # No thumbnail substitution for automatically accepted photos.
             return strength,brand,domain,digest,jpeg,w,h,title,url,image
         except (OSError,ValueError):
@@ -256,16 +258,17 @@ def select_supplier_previews(pn,name,manufacturer,previews):
                 continue
         photo={"image_url":image,"thumbnail_url":image,"source_url":url,"title":title[:160],
                "source":urlsplit(url).hostname,"verification":"source_matched"}
-        asset=registry.snapshot(jpeg,url)
+        asset=registry.snapshot(jpeg,url) if persist else None
         if asset:
             photo["asset_id"]=asset
-        ranked.append((strength*10+int(corroborated)*15+int(brand)*3+int(min(w,h)>=300),photo))
+        ranked.append((strength*10+int(corroborated)*15+int(brand)*3+int(min(w,h)>=300),digest,visual.image_signature(jpeg),w/max(h,1),photo))
     ranked.sort(key=lambda r:-r[0])
     log.info("Parts v3 supplier preview selection: eligible=%d loaded=%d accepted=%d vision=%d",len(queue),len(checked),len(ranked),vision_calls)
-    return [p for _,p in ranked[:3]]
+    from backend.ai.parts.image_evidence import select_unique
+    return select_unique([r[1:] for r in ranked],3)
 
 
-def search(pn,name,manufacturer,candidates,web_results=(),source_urls=(),*,force=False,cross_refs=(),review=None):
+def search(pn,name,manufacturer,candidates,web_results=(),source_urls=(),*,force=False,cross_refs=(),review=None,persist=True):
     from backend.ai import parts_ai_lookup as old
     from backend.ai import parts_visual_search as visual
     from backend.storage import parts_visual_store as registry
@@ -276,7 +279,9 @@ def search(pn,name,manufacturer,candidates,web_results=(),source_urls=(),*,force
         return []
     from backend.storage import parts_intelligence_store as intelligence
     rejected=intelligence.rejected(pn,name,manufacturer)
-    cached=[p for p in (registry.get_gallery(pn,name,manufacturer) or []) if p.get("image_url") not in rejected]
+    rejected_digests=intelligence.rejected_digests(pn,name,manufacturer)
+    cached=[p for p in (registry.get_gallery(pn,name,manufacturer) or []) if p.get("image_url") not in rejected] if persist else []
+    from backend.ai.parts.image_evidence import select_unique
     if known:
         cached=old.filter_product_photos(cached,pn,name,manufacturer)
     if cached and not force:
@@ -297,18 +302,20 @@ def search(pn,name,manufacturer,candidates,web_results=(),source_urls=(),*,force
                 if p["image_url"] in rejected:
                     return None
                 jpeg,digest,w,h=visual.prepare_image(p["image_url"])
+                if digest in rejected_digests:
+                    return None
                 photo={k:v for k,v in p.items() if not k.startswith("_")}
                 if not old.photo_matches_product(photo,pn,name,manufacturer):
                     return None
-                asset=registry.snapshot(jpeg,photo["source_url"])
+                asset=registry.snapshot(jpeg,photo["source_url"]) if persist else None
                 if asset:
                     photo["asset_id"]=asset
-                return digest,photo
+                return digest,visual.image_signature(jpeg),w/max(h,1),photo
             except (OSError,ValueError):
                 return None
         with ThreadPoolExecutor(max_workers=4) as pool:
             checked=[r for r in pool.map(check,unique[:16]) if r]
-        accepted=list({digest:p for digest,p in checked}.values())[:3]
+        accepted=select_unique(checked,3)
         previews=[]
         recovery_urls=[]
         if not accepted:
@@ -335,13 +342,13 @@ def search(pn,name,manufacturer,candidates,web_results=(),source_urls=(),*,force
             recovery_unique=list({p["image_url"]:p for p in recovered}.values())
             with ThreadPoolExecutor(max_workers=4) as pool:
                 checked=[r for r in pool.map(check,recovery_unique[:12]) if r]
-            accepted=list({digest:p for digest,p in checked}.values())[:3]
+            accepted=select_unique(checked,3)
             log.info("Parts v3 image recovery: pages=%d bound=%d accepted=%d",len(recovery_urls),len(recovery_unique),len(accepted))
         if not accepted:
-            accepted=select_supplier_previews(pn,name,manufacturer,[p for p in previews if p.get("image_url") not in rejected])
-        if accepted:
+            accepted=select_supplier_previews(pn,name,manufacturer,[p for p in previews if p.get("image_url") not in rejected],persist=persist,rejected_digests=rejected_digests)
+        if accepted and persist:
             registry.save_gallery(pn,name,manufacturer,accepted,durable=True)
-        elif review is not None:
+        elif not accepted and review is not None:
             # Never persist preview hits, even if their title looks exact.
             seen=set()
             for raw in previews:

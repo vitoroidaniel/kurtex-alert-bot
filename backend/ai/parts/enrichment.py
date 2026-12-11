@@ -216,6 +216,9 @@ def enrich_part_with_ai(
         draft={"part_number":pn,"name":nm or pn,"manufacturer":mfg,"category":cat or "other","summary":"Exact product identity not yet verified. Confirm against the manufacturer or supplier catalog."}
         ai_used=False
     if known:
+        if strict_v3 and not verified_products:
+            draft={"part_number":pn,"name":known[0],"manufacturer":mfg,"category":known[1],"summary":"Identity confirmed by an agent. Exact technical details require a manufacturer or supplier listing."}
+            ai_used=False
         draft["name"], draft["category"] = confirmed_identity(pn, str(draft.get("name") or nm))
     if pn:
         draft["part_number"] = pn

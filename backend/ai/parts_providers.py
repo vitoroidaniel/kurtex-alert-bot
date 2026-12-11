@@ -96,7 +96,7 @@ def reserve_search_request():
         return False
 
 
-def cloudflare_web(query):
+def cloudflare_web(query,*,force=False):
     if not cloudflare_configured():
         return [],"not_configured"
     provider=os.getenv("PARTS_CF_SEARCH_PROVIDER","ceramic").strip()
@@ -109,7 +109,7 @@ def cloudflare_web(query):
         payload["byokAlias"]=alias
     from backend.storage import parts_intelligence_store as intelligence
     cache_key={k:v for k,v in payload.items() if k!="byokAlias"}
-    data=intelligence.cache_get("cloudflare-web-v1",cache_key)
+    data=None if force else intelligence.cache_get("cloudflare-web-v1",cache_key)
     cache_hit=data is not None
     if data is None:
         if not reserve_search_request():

@@ -3421,6 +3421,9 @@ def api_parts_manual_item(part_id):
     body = request.get_json(silent=True) or {}
     try:
         updated = pm_store.update_part(part_id, body)
+        if updated:
+            from backend.storage.parts_intelligence_store import record_correction
+            record_correction(existing,updated,str(user.get("id") or ""))
         return jsonify({"ok": True, "item": present(updated)})
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -3578,6 +3581,26 @@ def api_parts_manual_intelligence(part_id):
     return jsonify(ok=True,**parts_intelligence_store.evidence(item["part_number"],item["name"],item["manufacturer"]))
 
 
+@app.route("/api/parts-manual/<part_id>/reference-photos",methods=["POST"])
+def api_parts_reference_photos(part_id):
+    if not session.get("user"):
+        return jsonify(ok=False,error="unauthorized"),401
+    from backend.storage import parts_manual_store
+    from backend.ai.parts.image_evidence import alternate_gallery
+    item=parts_manual_store.get_part(part_id)
+    if not item:
+        return jsonify(ok=False,error="Part not found"),404
+    code=str((request.get_json(silent=True) or {}).get("part_number") or "")[:80]
+    try:
+        photos=alternate_gallery(item["part_number"],item["name"],item["manufacturer"],code)
+        return jsonify(ok=True,photos=photos)
+    except ValueError as exc:
+        return jsonify(ok=False,error=str(exc)),400
+    except Exception:
+        logger.exception("Reference photo lookup failed")
+        return jsonify(ok=False,error="Reference photo lookup failed"),503
+
+
 @app.route("/api/parts-manual/<part_id>/image-feedback", methods=["POST"])
 def api_parts_manual_image_feedback(part_id):
     user=session.get("user")
@@ -3595,7 +3618,14 @@ def api_parts_manual_image_feedback(part_id):
     try:
         image=str(body.get("image_url") or "")[:2048]
         pn,name,mfg=item["part_number"],item["name"],item["manufacturer"]
-        parts_intelligence_store.feedback(pn,name,mfg,image,"rejected",str(user.get("id") or ""))
+        digest=""
+        if body.get("fingerprint") is True:
+            try:
+                from backend.ai.parts_visual_search import prepare_image
+                _,digest,_,_=prepare_image(image)
+            except (OSError,ValueError):
+                pass
+        parts_intelligence_store.feedback(pn,name,mfg,image,"rejected",str(user.get("id") or ""),digest=digest)
         gallery=parts_visual_store.get_gallery(pn,name,mfg) or []
         filtered=[p for p in gallery if p.get("image_url")!=image]
         if filtered:
@@ -6304,6 +6334,8 @@ def run_api_server():
     Thread(target=run_parts_enrichment,args=(_parts_manual_ai_call if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN else None,),daemon=True,name="parts-interactive-enrichment").start()
     from backend.storage.parts_catalog_maintenance import run_worker as run_parts_maintenance
     Thread(target=run_parts_maintenance,daemon=True,name="parts-catalog-maintenance").start()
+    from backend.ai.parts.benchmark import run as run_parts_benchmark
+    Thread(target=run_parts_benchmark,daemon=True,name="parts-benchmark").start()
     if os.getenv("KURTEX_API_SERVER", "gunicorn").lower() == "werkzeug":
         logging.getLogger("werkzeug").setLevel(logging.ERROR)
         app.run(host="0.0.0.0", port=API_PORT, debug=False, use_reloader=False, threaded=True)
