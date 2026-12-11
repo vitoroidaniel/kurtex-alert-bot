@@ -95,7 +95,7 @@ def init() -> None:
                 for row in db.execute("SELECT * FROM parts_manual_items WHERE part_number_norm=?", (known["part_number_norm"],)).fetchall():
                     expected = component_families(known["name"])
                     actual = component_families(row["name"])
-                    wrong = not expected or expected != actual
+                    wrong = (expected != actual) if expected else row["name"].casefold() != known["name"].casefold()
                     if known["part_number_norm"] == "rp8005h12m12" and not re.search(r"\bspring\b",row["name"],re.I):
                         wrong = True
                     if not wrong and row["category"] == known["category"]:
@@ -124,6 +124,22 @@ def get_verified_identity(part_number):
         row = db.execute("SELECT name,category FROM parts_verified_identity WHERE part_number_norm=?",
                          (normalize_part_number(part_number),)).fetchone()
     return (row["name"],row["category"]) if row else None
+
+
+def confirm_current_identity(part_id, actor_id, expected_name):
+    init()
+    with write_tx() as db:
+        row = db.execute("SELECT * FROM parts_manual_items WHERE id=?",(part_id,)).fetchone()
+        if not row or row["name"] != expected_name:
+            return False
+        norm = row["part_number_norm"]
+        if len(norm) < 4 or normalize_part_number(row["name"]) == norm:
+            raise ValueError("A meaningful part number and component name are required")
+        db.execute("""INSERT INTO parts_verified_identity(part_number_norm,name,category,confirmed_by)
+                      VALUES(?,?,?,?) ON CONFLICT(part_number_norm) DO UPDATE SET name=excluded.name,
+                      category=excluded.category,confirmed_by=excluded.confirmed_by,confirmed_at=CURRENT_TIMESTAMP""",
+                   (norm,row["name"],row["category"],str(actor_id)))
+    return True
 
 
 def _clean_text(value, limit: int = 200) -> str:
@@ -742,7 +758,9 @@ def reidentify_part(part_id, expected, draft):
         updates = {k:data[k] for k in technical}
         updates.update({k+"_json":json.dumps(data[k]) for k in lists})
         from backend.ai.parts_ai_lookup import component_families
-        if component_families(row["name"]) != component_families(data["name"]) or row["manufacturer"] != data["manufacturer"]:
+        old_family = component_families(row["name"])
+        new_family = component_families(data["name"])
+        if old_family != new_family or (not old_family and row["name"].casefold() != data["name"].casefold()) or row["manufacturer"] != data["manufacturer"]:
             updates.update(photos_json="[]",price_quotes_json="[]",estimated_price="")
         db.execute("UPDATE parts_manual_items SET "+",".join(k+"=?" for k in updates)+",updated_at=CURRENT_TIMESTAMP WHERE id=?",
                    (*updates.values(),part_id))
