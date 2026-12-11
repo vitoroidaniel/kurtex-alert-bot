@@ -3375,6 +3375,32 @@ def api_parts_manual_ai_enrich():
         return jsonify({"ok": False, "error": str(exc) or "AI enrichment failed"}), 500
 
 
+@app.route("/api/parts-manual/enrichment-jobs", methods=["POST"])
+def api_parts_enrichment_jobs():
+    user=session.get("user")
+    if not user:
+        return jsonify(ok=False,error="unauthorized"),401
+    from backend.storage import parts_enrichment_jobs as jobs
+    try:
+        ident=jobs.create(str(user.get("id") or ""),request.get_json(silent=True) or {})
+        return jsonify(ok=True,job_id=ident),202
+    except ValueError as exc:
+        return jsonify(ok=False,error=str(exc)),409
+
+
+@app.route("/api/parts-manual/enrichment-jobs/<job_id>", methods=["GET","DELETE"])
+def api_parts_enrichment_job(job_id):
+    user=session.get("user")
+    if not user:
+        return jsonify(ok=False,error="unauthorized"),401
+    from backend.storage import parts_enrichment_jobs as jobs
+    actor=str(user.get("id") or "")
+    job=jobs.cancel(actor,job_id) if request.method=="DELETE" else jobs.get(actor,job_id)
+    if not job:
+        return jsonify(ok=False,error="Search not found"),404
+    return jsonify(ok=True,**job)
+
+
 @app.route("/api/parts-manual/<part_id>", methods=["GET", "PUT", "DELETE"])
 def api_parts_manual_item(part_id):
     user = session.get("user")
@@ -6274,6 +6300,8 @@ def run_api_server():
     Thread(target=_learning_sync_worker, daemon=True, name="maintenance-learning-sync").start()
     from backend.storage import parts_import_jobs
     parts_import_jobs.start_worker(_parts_manual_ai_call if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN else None)
+    from backend.storage.parts_enrichment_jobs import run_worker as run_parts_enrichment
+    Thread(target=run_parts_enrichment,args=(_parts_manual_ai_call if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN else None,),daemon=True,name="parts-interactive-enrichment").start()
     from backend.storage.parts_catalog_maintenance import run_worker as run_parts_maintenance
     Thread(target=run_parts_maintenance,daemon=True,name="parts-catalog-maintenance").start()
     if os.getenv("KURTEX_API_SERVER", "gunicorn").lower() == "werkzeug":

@@ -23,6 +23,7 @@ def enrich_part_with_ai(
     ai_fn=None,
     force_visual=False,
     identity_only=False,
+    progress_fn=None,
 ) -> dict:
     """Run parallel user-link parsing + web search + Google Images search + AI structured extraction."""
     from backend.ai.parts_ai_lookup import parse_reference_url, search_part_web, search_part_shopping, search_part_images, confirmed_identity
@@ -43,6 +44,8 @@ def enrich_part_with_ai(
     if not pn and not nm and not extra and not rel_ctx and not user_urls:
         raise ValueError("Enter a part number, name, details, or at least one reference link")
 
+    if progress_fn:
+        progress_fn("discovery",{})
     # Stage 1: Parse user links + Serper web search + Google Shopping + Google Images in parallel
     parsed_user_pages: list[dict] = []
     web_results: list[dict] = []
@@ -114,6 +117,8 @@ def enrich_part_with_ai(
     if identity:
         for r in verified_products:
             all_web_evidence.insert(0, {"title":r["title"],"url":r["url"],"snippet":str(r["product"].get("description") or "")[:900],"attributes":{"MPN":r["mpn"],"Brand":r["manufacturer"]}})
+    if progress_fn:
+        progress_fn("identity",{"part_number":pn,"name":(known[0] if known else identity["name"] if identity else nm or pn),"verified":bool(known or identity)})
     # Stage 2: AI structured synthesis grounded in user links + user context + live web results
     ai_data = None
     ai_used = False
@@ -242,6 +247,8 @@ def enrich_part_with_ai(
     if not shopping_results and not pn and target_pn:
         shopping_results, _ = search_part_shopping(target_pn, draft.get("name") or nm, draft.get("manufacturer") or mfg, 12)
 
+    if progress_fn:
+        progress_fn("prices",{"part_number":target_pn,"name":draft.get("name") or nm,"verified":bool(known or identity)})
     if strict_v3:
         price_quotes=parts_intelligence.offers(verified_products)
         probed_dist_photos=[]
@@ -261,6 +268,8 @@ def enrich_part_with_ai(
                 merged_oems.append(code)
     draft["oem_numbers"] = [r["part_number"] for r in verified_refs] if strict_v3 else merged_oems[:20]
 
+    if progress_fn:
+        progress_fn("photos",{"part_number":target_pn,"name":draft.get("name") or nm,"verified":bool(known or identity),"price_count":len(price_quotes)})
     # Stage 3: Assemble highest-accuracy product photos (user links > probed distributor JSON-LD > Google Images > Google Shopping)
     # Run targeted image pass using AI-extracted official name + manufacturer whenever we still need more verified photos
     final_photos: list[dict] = []
