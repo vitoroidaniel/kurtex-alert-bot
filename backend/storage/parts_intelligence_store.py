@@ -176,7 +176,7 @@ def diagnostics():
 
 def reserve_optional(provider):
     import os
-    if provider not in ("brave","brightdata"):
+    if provider not in ("brave","brightdata","browser"):
         return False
     try:
         cap=max(0,min(1000,int(os.getenv("PARTS_"+provider.upper()+"_DAILY_LIMIT","25"))))

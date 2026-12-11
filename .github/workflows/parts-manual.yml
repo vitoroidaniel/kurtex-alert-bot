@@ -15,6 +15,8 @@ on:
       - 'tests/test_parts_image_evidence.py'
       - 'tests/test_parts_fleet_costs.py'
       - 'backend/storage/parts_intelligence_store.py'
+      - 'backend/storage/parts_supplier_registry.py'
+      - 'tests/test_parts_discovery.py'
       - 'tests/test_parts_intelligence.py'
       - 'tests/test_parts_engine_v3.py'
       - 'backend/ai/parts_visual_search.py'

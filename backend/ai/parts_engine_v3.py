@@ -144,8 +144,12 @@ def page_images(url,pn,name,manufacturer):
     except (OSError,ValueError):
         log.info("Parts v3 direct page failed host=%s",urlsplit(url).hostname)
     # Render only operator-approved domains and only when explicitly enabled.
-    html=providers.browser_content(url)
-    return extract_product_images(html,url,pn,name,manufacturer) if html else []
+    try:
+        from backend.ai.parts_page_cache import fetch
+        raw,final=fetch(url,render=True)
+        return extract_product_images(raw.decode("utf-8",errors="replace"),final,pn,name,manufacturer)
+    except (OSError,ValueError):
+        return []
 
 
 def _review(p,pn,name,manufacturer):
@@ -217,7 +221,8 @@ def select_supplier_previews(pn,name,manufacturer,previews,*,persist=True,reject
             continue
         # Use a supplier's registrable configured domain, not arbitrary subdomains.
         host=urlsplit(url).hostname.lower()
-        domain=next((d for d in visual.SUPPLIERS if host==d or host.endswith("."+d)),None)
+        from backend.storage.parts_supplier_registry import domain_for
+        domain=domain_for(url)
         if not domain or (domain,image) in seen:
             continue
         seen.add((domain,image))

@@ -50,6 +50,14 @@ def collect(pn,name,manufacturer,web_results=(),source_urls=()):
         try:
             from backend.ai.parts_page_cache import fetch
             raw,final=fetch(url,supplier_only=True)
+            matches=matching_products(raw.decode("utf-8",errors="replace"),final,pn,name,manufacturer)
+            if matches:
+                return matches
+        except (OSError,ValueError,TypeError):
+            pass
+        try:
+            from backend.ai.parts_page_cache import fetch
+            raw,final=fetch(url,supplier_only=True,render=True)
             return matching_products(raw.decode("utf-8",errors="replace"),final,pn,name,manufacturer)
         except (OSError,ValueError,TypeError):
             return []
@@ -93,7 +101,8 @@ def corroborate_identity(pn,rows):
         if len(family)!=1 or not engine._compatible("",title) or re.search(r"\b(?:fits|compatible with|replacement for|for use with)\b",title,re.I):
             continue
         host=urlsplit(url).hostname.lower()
-        domain=next((d for d in visual.SUPPLIERS if host==d or host.endswith("."+d)),host)
+        from backend.storage.parts_supplier_registry import domain_for
+        domain=domain_for(url) or host
         groups.setdefault(next(iter(family)),{})[domain]=r
     if len(groups)!=1:
         return None

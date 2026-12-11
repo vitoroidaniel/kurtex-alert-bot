@@ -23,19 +23,7 @@ from backend.storage.db import read_conn, write_tx
 log = logging.getLogger(__name__)
 VERSION = "visual-v2.5"  # Preserve existing visual verdict cache; model contract unchanged.
 MODEL = "@cf/moondream/moondream3.1-9B-A2B"
-SUPPLIERS = (
-    "haldex.com", "bendix.com", "firestoneip.com", "meritor.com",
-    "automann.com", "stemco.com", "skf.com", "donaldson.com",
-    "fleetguard.com", "thermoking.com", "finditparts.com",
-    "fleetpride.com", "truckpro.com", "class8truckparts.com",
-    "jittruckparts.com", "peterbiltparts.com", "bigrigworld.com", "trpparts.com",
-    "heavydutypros.com", "midwestwheel.com", "raneystruckparts.com",
-    "4statetrucks.com", "cummins.com", "paccar.com", "freightliner.com",
-    "hendrickson-intl.com", "safholland.com", "wabco-customercentre.com",
-    "zf.com", "continental.com", "baldwinfilters.com", "dormanproducts.com",
-    "truck-lite.com", "phillipsind.com", "grote.com", "velvac.com",
-    "dieselpartsdirect.com", "fortpro.com", "peterbilt.com", "kenworth.com",
-)
+from backend.storage.parts_supplier_registry import INITIAL_DOMAINS as SUPPLIERS, domain_for
 MAX_BYTES = 4 * 1024 * 1024
 MAX_PIXELS = 12_000_000
 MAX_CANDIDATES = 8
@@ -53,7 +41,7 @@ def enabled():
 def supplier_host(url):
     try:
         host = (urlsplit(url).hostname or "").lower()
-        return any(host == d or host.endswith("." + d) for d in SUPPLIERS)
+        return bool(domain_for(url))
     except (ValueError, TypeError):
         return False
 
@@ -106,7 +94,7 @@ def _download(url, cap, kinds, supplier_only=False):
                 url = urljoin(url, dest)
                 continue
             if response.status != 200:
-                raise ValueError("Unexpected response status")
+                raise ValueError("HTTP status "+str(response.status))
             ctype = (response.getheader("Content-Type") or "").split(";")[0].strip().lower()
             if ctype not in kinds:
                 raise ValueError("Unexpected content type")

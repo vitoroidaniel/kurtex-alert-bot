@@ -93,7 +93,7 @@ def reserve_search_request():
         return changed == 1
     except Exception:
         log.warning("Parts v3 usage guard unavailable; paid search skipped")
-        return False
+        return None
 
 
 def cloudflare_web(query,*,force=False):
@@ -112,8 +112,12 @@ def cloudflare_web(query,*,force=False):
     data=None if force else intelligence.cache_get("cloudflare-web-v1",cache_key)
     cache_hit=data is not None
     if data is None:
-        if not reserve_search_request():
-            return [],"daily_limit"
+        with _LOCK:
+            if _CIRCUIT.get("cloudflare_web",0)>time.monotonic():
+                return [],"cooldown"
+        reservation=reserve_search_request()
+        if reservation is not True:
+            return [],"daily_limit" if reservation is False else "budget_storage_error"
         started=time.monotonic()
         data,status=_request("/ai/websearch/",payload,"cloudflare_web")
         intelligence.event("cloudflare_web",status,int((time.monotonic()-started)*1000))
@@ -136,8 +140,8 @@ def cloudflare_web(query,*,force=False):
                      "snippet":str(item.get("description") or "")[:900],
                      "source":urlsplit(url).hostname,"image_url":image if public_https(image) else "",
                      "provider":"cloudflare_"+provider,"attributes":{}})
-    if rows and not cache_hit:
-        intelligence.cache_put("cloudflare-web-v1",cache_key,data)
+    if not cache_hit:
+        intelligence.cache_put("cloudflare-web-v1",cache_key,data,21600 if rows else 600)
     log.info("Parts v3 Cloudflare provider=%s results=%d",provider,len(rows))
     return rows,"ok"
 
@@ -155,7 +159,15 @@ def browser_content(url):
         _public_address(host,443)
     except (OSError,ValueError):
         return None
+    from backend.storage import parts_intelligence_store as intelligence
+    with _LOCK:
+        if _CIRCUIT.get("cloudflare_browser",0)>time.monotonic():
+            return None
+    if not intelligence.reserve_optional("browser"):
+        return None
+    started=time.monotonic()
     data,status=_request("/browser-run/content",{"url":url},"cloudflare_browser",timeout=12,cap=2_000_000)
+    intelligence.event("cloudflare_browser",status,int((time.monotonic()-started)*1000))
     html=data.get("result") if data else None
     return html if isinstance(html,str) and len(html)<=2_000_000 else None
 
