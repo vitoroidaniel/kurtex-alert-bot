@@ -190,7 +190,7 @@ class PartsManualTests(unittest.TestCase):
 
         self._login("101", "super_admin", "Manager Dan")
         with patch.object(pal, "_safe_public_url", return_value=True), \
-             patch("urllib.request.build_opener", return_value=_FakeOpener()), \
+             patch("backend.ai.parts_visual_search._download", return_value=(sample_html.encode("utf-8"),"https://www.finditparts.com/products/a4721530928","text/html")), \
              patch("backend.ai.parts_ai_lookup.search_part_web", return_value=([], "serper")), \
              patch("backend.ai.parts_ai_lookup.search_part_images", return_value=([], "serper")), \
              patch.object(api_server, "CLOUDFLARE_ACCOUNT_ID", ""), \

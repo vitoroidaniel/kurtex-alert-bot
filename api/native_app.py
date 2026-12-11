@@ -196,6 +196,9 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
     def private_response(response):
         response.headers["Cache-Control"]="private, no-store"
         response.headers["X-Content-Type-Options"]="nosniff"
+        response.headers["X-Frame-Options"]="DENY"
+        response.headers["Referrer-Policy"]="no-referrer"
+        if production:response.headers["Strict-Transport-Security"]="max-age=31536000"
         return response
 
     return app

@@ -1192,21 +1192,17 @@ def parse_reference_url(url: str, timeout: float = 5.0) -> dict | None:
     if not _safe_public_url(url):
         return None
     host = (urlparse(url).hostname or "").lower().removeprefix("www.")
-    opener = urllib.request.build_opener(_SafeRedirectHandler())
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-        },
-    )
+    # Use the same address-pinned TLS transport as verified product images.
+    # HTTP links are not fetched; no automatic downgrade or proxy environment.
+    from backend.ai.parts_visual_search import _download
     try:
-        with opener.open(req, timeout=timeout) as resp:
-            ctype = (resp.headers.get("Content-Type") or "").lower()
-            raw = resp.read(600_001)
+        raw, final_url, ctype = _download(url,600000,
+            ("text/html","application/xhtml+xml","application/xml","text/xml","text/plain","application/pdf"),
+            include_content_type=True)
+        url=final_url
+        host=(urlparse(url).hostname or "").lower().removeprefix("www.")
     except Exception as exc:
-        logger.info("User part URL fetch skipped for %s: %s", url, exc)
+        logger.info("User part URL fetch skipped: %s",type(exc).__name__)
         return {
             "url": url,
             "source": host[:80],

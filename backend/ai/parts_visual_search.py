@@ -80,7 +80,7 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
             raise
 
 
-def _download(url, cap, kinds, supplier_only=False):
+def _download(url, cap, kinds, supplier_only=False, *, include_content_type=False):
     deadline = time.monotonic() + 12
     for _ in range(4):
         if time.monotonic() >= deadline:
@@ -121,7 +121,7 @@ def _download(url, cap, kinds, supplier_only=False):
                 chunks.extend(chunk)
             if len(chunks)>cap:
                 raise ValueError("Response exceeds limit")
-            return bytes(chunks), url
+            return (bytes(chunks), url, ctype) if include_content_type else (bytes(chunks), url)
         finally:
             conn.close()
     raise ValueError("Too many redirects")

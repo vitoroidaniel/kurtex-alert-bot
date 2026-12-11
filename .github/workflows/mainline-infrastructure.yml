@@ -99,3 +99,6 @@ jobs:
 
       - name: Restricted runtime role provisioning and real permission denial tests
         run: python -m unittest discover -s tests -p 'test_release_roles.py' -v
+
+      - name: Defensive security regression tests (isolated, no network attacks)
+        run: python -m unittest discover -s tests -p 'test_release_security_hardening.py' -v

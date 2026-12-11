@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from flask import jsonify, request, session
 from backend.ai.knowledge_index import fingerprint, possible_conflicts
+from backend.core.safe_office_upload import validate_office_archive
 
 
 def register(app, logger, knowledge_index, _ai_is_trainer, _read_ai_knowledge, _edit_ai_knowledge, load_cases, is_testing, _now_iso, _ai_user_key, _cf_ai, *, sync_on_analytics=True):
@@ -66,6 +67,7 @@ def register(app, logger, knowledge_index, _ai_is_trainer, _read_ai_knowledge, _
         raw=f.read(5_000_001)
         if len(raw)>5_000_000:return jsonify({"error":"File is too large (5 MB max)"}),400
         try:
+            if ext in ('.docx','.xlsx'):validate_office_archive(raw,ext)
             if ext in (".txt",".md",".csv",".json"):
                 try: content=raw.decode("utf-8")
                 except UnicodeDecodeError: content=raw.decode("latin-1")
@@ -88,22 +90,29 @@ def register(app, logger, knowledge_index, _ai_is_trainer, _read_ai_knowledge, _
                             if isinstance(visual,str) and visual.strip():parts[i]+="\nVISUAL EXTRACTION (unverified):\n"+visual
                         doc.close()
                         content="\n\n".join(parts)
-                    except Exception as exc:logger.warning("PDF vision extraction unavailable: %s",exc)
+                    except Exception as exc:logger.warning("PDF vision extraction unavailable: %s",type(exc).__name__)
             elif ext==".docx":
                 from docx import Document
                 doc=Document(io.BytesIO(raw)); content="\n".join(p.text for p in doc.paragraphs)
             else:
                 from openpyxl import load_workbook
-                wb=load_workbook(io.BytesIO(raw),read_only=True,data_only=True); rows=[]
-                for ws in wb.worksheets[:30]:
-                    rows.append("SHEET: "+ws.title)
-                    for row in ws.iter_rows(values_only=True):
-                        vals=[str(v) for v in row if v is not None]
-                        if vals:rows.append(" | ".join(vals))
-                        if sum(len(x) for x in rows)>150000:break
-                content="\n".join(rows)
+                wb=load_workbook(io.BytesIO(raw),read_only=True,data_only=True,keep_links=False); rows=[]
+                chars=0
+                try:
+                    for ws in wb.worksheets[:30]:
+                        rows.append("SHEET: "+ws.title);chars+=len(rows[-1])
+                        # Ignore forged worksheet dimensions and cap total cells.
+                        for row in ws.iter_rows(min_row=1,max_row=min(ws.max_row or 10000,10000),max_col=min(ws.max_column or 100,100),values_only=True):
+                            vals=[str(v)[:4000] for v in row if v is not None]
+                            if vals:
+                                line=" | ".join(vals)[:max(0,150000-chars)]
+                                rows.append(line);chars+=len(line)
+                            if chars>=150000:break
+                        if chars>=150000:break
+                    content="\n".join(rows)
+                finally:wb.close()
         except Exception as exc:
-            logger.warning("Knowledge file extraction failed: %s",exc);return jsonify({"error":"Could not extract readable content from this file"}),400
+            logger.warning("Knowledge file extraction failed: %s",type(exc).__name__);return jsonify({"error":"Could not extract readable content from this file"}),400
         content=content.strip()
         if not content or (ext==".pdf" and not re.sub(r"PAGE \d+","",content).strip()):return jsonify({"error":"No readable text was found in this file"}),400
         now=datetime.now().astimezone().isoformat(timespec="seconds"); items=_read_ai_knowledge()

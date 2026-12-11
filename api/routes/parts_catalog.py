@@ -112,7 +112,9 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured, *, catalo
         user = session.get("user")
         if not user:
             return jsonify({"ok": False, "error": "unauthorized"}), 401
-        body = request.get_json(silent=True) or {}
+        body = request.get_json(silent=True)
+        if not isinstance(body,dict):return jsonify(ok=False,error="Invalid part request"),400
+        if any(not isinstance(body.get(k,""),str) or len(body.get(k,""))>12000 for k in ("part_number","name","manufacturer","category","equipment_type","related_context","notes")):return jsonify(ok=False,error="Invalid part fields"),400
         from backend.ai.parts_ai_lookup import enrich_part_with_ai
         ai_callable = _parts_manual_ai_call if (ai_configured()) else None
         try:
@@ -131,8 +133,8 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured, *, catalo
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
         except Exception as exc:
-            logger.exception("Parts AI enrich failed")
-            return jsonify({"ok": False, "error": str(exc) or "AI enrichment failed"}), 500
+            logger.warning("Parts AI enrich failed: %s",type(exc).__name__)
+            return jsonify({"ok": False, "error": "AI enrichment temporarily unavailable"}), 500
 
 
     @app.route("/api/parts-manual/<part_id>", methods=["GET", "PUT", "DELETE"])
