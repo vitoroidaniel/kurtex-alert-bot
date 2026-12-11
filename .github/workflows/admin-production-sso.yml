@@ -1,0 +1,22 @@
+name: Production admin SSO checks
+on:
+  push:
+    branches: [admin-production-sso, master]
+  pull_request:
+    branches: [master]
+permissions:
+  contents: read
+jobs:
+  sso:
+    runs-on: ubuntu-24.04
+    env:
+      DATA_DIR: /tmp/kurtex-admin-sso-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m py_compile backend/web_sso.py
+      - run: python -m unittest discover -s tests -p 'test_admin_sso.py' -v
+      - run: python -m unittest discover -s tests -p 'test_live_board_sso.py' -v
