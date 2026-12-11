@@ -117,10 +117,12 @@ def verify_knowledge_http(pg,schema):
         class Provider:
             model="synthetic"
             calls=[]
+            image_calls=[]
             fail=False
             def configured(self):return True
             def _cf_ai(self,messages,**kwargs):
                 self.calls.append(messages)
+                self.image_calls.append(kwargs.get("images",[]))
                 if self.fail:raise RuntimeError("Synthetic failure")
                 return "Inspect brake wear using the reviewed lesson."
         provider=Provider()
@@ -188,6 +190,20 @@ def verify_knowledge_http(pg,schema):
             search.assert_called_once_with("Truck brake maintenance",limit=5,fetch_official=False)
             assert req("POST",base,uid="101",json={"message":"Truck brake maintenance","chat_id":result["chat_id"],"request_id":"qa-research","web_search":True,"action_context":"Unverified action notes"})["replayed"]
             assert search.call_count==1
+        # Actual persisted owner-scoped media, not a request-provided blob.
+        import hashlib
+        raw=b"\xff\xd8\xfffixture"
+        digest=hashlib.sha256(raw).hexdigest()
+        services.chats.media=SimpleNamespace(read_blob=lambda key: raw if key==digest else None)
+        chats,revision=services.chats.read_versioned("101")
+        owned=next(c for c in chats if c["id"]==result["chat_id"])
+        owned["attachments"]=[{"id":"owned-image","kind":"image","mime":"image/jpeg","blob":digest},{"id":"notes","kind":"document","content":"Fixture manual text"}]
+        services.chats.save("101",chats,expected_revision=revision)
+        visual=req("POST",base,uid="101",json={"message":"Inspect truck brakes","chat_id":result["chat_id"],"attachment_ids":["owned-image","notes"],"request_id":"visual-fixture"})
+        assert visual["answer"] and len(provider.image_calls[-1])==1 and provider.image_calls[-1][0].startswith("data:image/jpeg;base64,")
+        assert "Fixture manual text" in provider.calls[-1][-1]["content"]
+        req("POST",base,uid="101",status=409,json={"message":"Inspect truck brakes","chat_id":result["chat_id"],"attachment_ids":["notes"],"request_id":"visual-fixture"})
+        req("POST",base,uid="102",status=404,json={"message":"Inspect truck brakes","chat_id":result["chat_id"],"attachment_ids":["owned-image"]})
         response=app.test_client().post(base,json={**payload,"stream":True},headers={"X-Fixture-UID":"101"})
         assert b"event: done" in response.data and b"event: delta" in response.data
     finally:

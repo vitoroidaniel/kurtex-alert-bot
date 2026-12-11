@@ -39,7 +39,11 @@ def search_research(query,limit=5,*,fetch_official=True):
     for group,ok in responses:
         for item in group:
             url=str(item.get('link') or '')
-            if not url.startswith('https://') or url in seen:continue
+            try:
+                parsed=urlparse(url)
+                valid=parsed.scheme=='https' and bool(parsed.hostname) and not parsed.username and not parsed.password and parsed.port in (None,443) and len(url)<=2000 and not any(ord(c)<32 for c in url)
+            except ValueError:valid=False
+            if not valid or url in seen:continue
             seen.add(url);results.append({'url':url,'title':str(item.get('title') or '')[:180],
                 'snippet':str(item.get('snippet') or '')[:900],'source_type':source_type(url),
                 'evidence_level':'search snippet only; full page not verified'})
