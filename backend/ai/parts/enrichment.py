@@ -124,7 +124,10 @@ def enrich_part_with_ai(
     # Stage 2: AI structured synthesis grounded in user links + user context + live web results
     ai_data = None
     ai_used = False
-    if ai_fn is not None and (all_web_evidence or not pn) and (not strict_v3 or bool(verified_products) and bool(identity or known)):
+    if strict_v3 and identity and identity.get("confidence")=="corroborated":
+        accepted={r["url"] for r in identity["sources"]}
+        all_web_evidence=[r for r in discovery_web_results if r.get("url") in accepted]
+    if ai_fn is not None and (all_web_evidence or not pn) and (not strict_v3 or bool(identity) or bool(verified_products and known)):
         evidence_lines = []
         for idx, item in enumerate(all_web_evidence[:10], 1):
             attrs = item.get("attributes") or {}
@@ -208,9 +211,24 @@ def enrich_part_with_ai(
         }
         ai_used = False
     if strict_v3 and identity and not known:
-        if identity.get("confidence")=="corroborated" or conflict or (proposed_families and component_families(identity["name"]) and proposed_families.isdisjoint(component_families(identity["name"]))):
-            draft={"part_number":pn,"summary":"Product identity supported by supplier evidence. Technical details require independent verification."}
+        if conflict or (proposed_families and component_families(identity["name"]) and proposed_families.isdisjoint(component_families(identity["name"]))):
+            draft={"part_number":pn}
             ai_used=False
+        if not ai_used:
+            draft={"part_number":pn,"summary":next((str(r.get("snippet") or "")[:900] for r in all_web_evidence if len(str(r.get("snippet") or ""))>=40),identity["name"])}
+        if identity.get("confidence")=="corroborated":
+            # Listing corroboration supports identity/description, not fitment or repair instructions.
+            draft={k:v for k,v in draft.items() if k in ("part_number","name","manufacturer","category","summary","keywords")}
+        if verified_products:
+            specs=[]
+            for r in verified_products:
+                props=r["product"].get("additionalProperty") or []
+                if isinstance(props,dict): props=[props]
+                for p in props:
+                    if isinstance(p,dict) and p.get("name") and isinstance(p.get("value"),(str,int,float)):
+                        item={"label":str(p["name"]),"value":str(p["value"])}
+                        if item not in specs: specs.append(item)
+            if specs: draft["specs"]=specs[:20]
         draft["name"]=identity["name"]
         draft["manufacturer"]=identity["manufacturer"] or mfg
         draft["category"]=identity["category"]
@@ -346,7 +364,7 @@ def enrich_part_with_ai(
                 "source": page.get("source") or "",
                 "origin": "user",
             })
-    for r in web_results:
+    for r in (all_web_evidence if identity else web_results):
         u = r.get("url") or ""
         if u.startswith(("http://", "https://")) and u not in seen_src:
             seen_src.add(u)
@@ -372,6 +390,7 @@ def enrich_part_with_ai(
     return {
         "draft": cleaned,
         "ai_used": ai_used,
+        "identity_resolved": bool(identity or (known and verified_products)) if strict_v3 else bool(known or (all_web_evidence and cleaned.get("name") != pn and not conflict)),
         "links_submitted": len(user_urls),
         "links_parsed": sum(1 for p in parsed_user_pages if p.get("parsed")),
         "web_hits": len(web_results),
