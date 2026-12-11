@@ -10,7 +10,7 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     env:
-      DATA_DIR: ${{ runner.temp }}/kurtex-admin-test-data
+      DATA_DIR: /tmp/kurtex-admin-test-data
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
