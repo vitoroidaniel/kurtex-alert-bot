@@ -105,3 +105,6 @@ jobs:
 
       - name: Complete synthetic frozen backend bundle coordinator rehearsal
         run: python -m backend.infrastructure.final_bundle_rehearsal
+
+      - name: Advanced provider probe acceptance contract
+        run: python -m unittest discover -s tests -p 'test_advanced_provider_probe.py' -v

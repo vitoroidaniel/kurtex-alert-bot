@@ -1,5 +1,6 @@
 """Synthetic AI snapshots and content-addressed media verification."""
 import json
+import os
 import tempfile
 import uuid
 from pathlib import Path
@@ -123,7 +124,7 @@ def verify_knowledge_http(pg,schema):
                 if self.fail:raise RuntimeError("Synthetic failure")
                 return "Inspect brake wear using the reviewed lesson."
         provider=Provider()
-        native_knowledge.register(app,services,lambda *a,**k:None)
+        native_knowledge.register(app,services,provider._cf_ai)
         native_generation.register(app,services,provider)
         def req(method,url,status=200,uid="102",**kwargs):
             response=app.test_client().open(url,method=method,headers={"X-Fixture-UID":uid},**kwargs)
@@ -131,6 +132,12 @@ def verify_knowledge_http(pg,schema):
             return response.get_json()
         base="/api/ai/knowledge"
         req("GET",base,status=403,uid="101")
+        req("POST",base+"/upload",uid="101",status=403,data={"file":(io.BytesIO(b"fixture"),"test.txt")})
+        uploaded=req("POST",base+"/upload",status=201,data={"file":(io.BytesIO(b"Fixture brake inspection manual"),"fixture.txt")})
+        assert uploaded["content"]=="Fixture brake inspection manual"
+        req("POST",base+"/upload",status=409,data={"file":(io.BytesIO(b"Fixture brake inspection manual"),"same.txt")})
+        req("POST",base+"/upload",status=400,data={"file":(io.BytesIO(b"not an Office archive"),"invalid.docx")})
+        req("DELETE",base+"/"+uploaded["id"])
         req("POST",base,status=400,json={"tags":"bad"})
         payload={"title":"QA brakes","content":"Verified brake inspection notes","tags":["brake"]}
         def create(_):return app.test_client().post(base,json=payload,headers={"X-Fixture-UID":"102"})
@@ -216,7 +223,11 @@ def verify_parts_http(pg):
             session["user"]={"id":uid,"name":"Fixture"}
         def role(_):return g.native_actor["role"]
         def unavailable(*args,**kwargs):raise AssertionError("External enrichment must not run in the API")
-        parts_catalog.register(app,app.logger,role,unavailable,lambda:False,**parts.catalog_dependencies())
+        ai_calls=[]
+        def fixture_ai(messages,**kwargs):
+            ai_calls.append(messages)
+            return json.dumps({"part_number":"QA-9001","name":"Fixture brake part","manufacturer":"Fixture","category":"brakes","summary":"Fixture technical overview"})
+        parts_catalog.register(app,app.logger,role,fixture_ai,lambda:True,**parts.catalog_dependencies())
         # Explicit synthetic discovery inputs; catalog and queue are real PG.
         smart=SimpleNamespace(list_all=lambda:[{"id":"fixture","name":"Parts","fields":[{"key":"pn","label":"Part number"}]}],
             get_list_with_entries=lambda ident:({},[{"values":{"pn":"QA-9002"}},{"values":{"pn":"QA-9002"}}]))
@@ -228,6 +239,12 @@ def verify_parts_http(pg):
             assert response.status_code==status,(method,url,response.status_code,response.get_json())
             return response.get_json()
         base="/api/parts-manual"
+        req("POST",base+"/ai-enrich",uid="101",status=400,json=["invalid"])
+        from backend.ai import parts_ai_lookup as lookup
+        with patch.dict(os.environ,{"PARTS_VISUAL_V2":"0"}),patch.object(lookup,"search_part_web",return_value=([],"fixture")),patch.object(lookup,"search_part_images",return_value=([],"fixture")),patch.object(lookup,"search_part_shopping",return_value=([],"fixture")):
+            enriched=req("POST",base+"/ai-enrich",uid="101",json={"part_number":"QA-9001","name":"Fixture brake part","manufacturer":"Fixture"})
+        assert enriched["ai_used"] and len(ai_calls)==1 and enriched["draft"]["part_number"]=="QA-9001"
+        assert parts.catalog.list_parts()==[]
         item=req("POST",base,status=201,uid="101",json={"name":"Fixture brake part","part_number":"QA-9001",
             "summary":"Original technical description","estimated_price":"$120"})["item"]
         url=base+"/"+item["id"]
