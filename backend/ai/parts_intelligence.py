@@ -17,6 +17,9 @@ def matching_products(html,url,pn,name="",manufacturer=""):
     from backend.ai import parts_ai_lookup as old, parts_engine_v3 as engine, parts_visual_search as visual
     if not visual.supplier_host(url) or old._is_category_or_search_url(url) or len(old.normalize_part_number(pn))<4:
         return []
+    # A numeric editor placeholder is not a component name.
+    if old.normalize_part_number(name)==old.normalize_part_number(pn):
+        name=""
     parser=old._PartPageParser(url)
     parser.feed(html)
     rows=[]
@@ -30,7 +33,7 @@ def matching_products(html,url,pn,name="",manufacturer=""):
             continue
         if not mpn and not old._photo_code_match(pn,title):
             continue
-        if not engine._compatible(name,title,manufacturer) or re.search(r"\b(?:fits|compatible with|replacement for|for use with)\b",title,re.I):
+        if not engine._compatible(name or title,title,manufacturer) or re.search(r"\b(?:fits|compatible with|replacement for|for use with)\b",title,re.I):
             continue
         if name and name!=pn and not visual.component_agrees(name,title,manufacturer):
             continue
@@ -45,15 +48,15 @@ def matching_products(html,url,pn,name="",manufacturer=""):
         meta=parser.meta
         title=str(meta.get("og:title") or parser.title or "").strip()
         mpn=str(meta.get("product:mpn") or meta.get("mpn") or "").strip()
-        exact=(old.normalize_part_number(mpn)==old.normalize_part_number(pn)) if mpn else old._photo_code_match(pn,title)
+        exact=(old.normalize_part_number(mpn)==old.normalize_part_number(pn)) if mpn else (old._photo_code_match(pn,title) or old._photo_code_match(pn,urlsplit(url).path))
         if (meta.get("og:type","").lower() in ("product","product.item") and title and exact
-            and old.component_families(title) and engine._compatible(name,title,manufacturer)
+            and old.component_families(title) and engine._compatible(name or title,title,manufacturer)
             and not re.search(r"\b(?:fits|compatible with|replacement for|for use with)\b",title,re.I)
             and (not name or name==pn or visual.component_agrees(name,title,manufacturer))):
             brand=meta.get("product:brand","")
             if manufacturer and brand and not old._extract_tokens(manufacturer)<=old._extract_tokens(brand+" "+title):
                 return rows
-            p={"@type":"Product","name":title,"mpn":mpn,"brand":brand}
+            p={"@type":"Product","name":title,"mpn":mpn,"brand":brand,"description":meta.get("og:description") or meta.get("description") or ""}
             price=meta.get("product:price:amount") or meta.get("og:price:amount")
             currency=meta.get("product:price:currency") or meta.get("og:price:currency")
             if price and currency:
@@ -66,7 +69,8 @@ def collect(pn,name,manufacturer,web_results=(),source_urls=()):
     from backend.ai import parts_ai_lookup as old, parts_visual_search as visual
     urls=list(dict.fromkeys(u for u in list(source_urls or [])+[r.get("url","") for r in web_results or []]
                             if visual.supplier_host(u) and not old._is_category_or_search_url(u)))
-    urls.sort(key=lambda u:not old._photo_code_match(pn,urlsplit(u).path))
+    from backend.storage.parts_supplier_registry import priority_for
+    urls.sort(key=lambda u:(not old._photo_code_match(pn,urlsplit(u).path),-priority_for(u)))
     def load(url):
         try:
             from backend.ai.parts_page_cache import fetch
@@ -83,7 +87,7 @@ def collect(pn,name,manufacturer,web_results=(),source_urls=()):
         except (OSError,ValueError,TypeError):
             return []
     with ThreadPoolExecutor(max_workers=3) as pool:
-        return [p for group in pool.map(load,urls[:5]) for p in group]
+        return [p for group in pool.map(load,urls[:8]) for p in group]
 
 
 def resolve_identity(pn,rows):
@@ -139,7 +143,7 @@ def corroborate_identity(pn,rows):
         if not visual.supplier_host(url) or old._is_category_or_search_url(url) or not listing_matches(pn,r):
             continue
         family=old.component_families(title)
-        if len(family)!=1 or not engine._compatible("",title) or re.search(r"\b(?:fits|compatible with|replacement for|for use with)\b",title,re.I):
+        if len(family)!=1 or not engine._compatible(title,title) or re.search(r"\b(?:fits|compatible with|replacement for|for use with)\b",title,re.I):
             continue
         host=urlsplit(url).hostname.lower()
         from backend.storage.parts_supplier_registry import domain_for
@@ -159,9 +163,15 @@ def corroborate_identity(pn,rows):
         if not brand:
             match=re.search(r"\bBrand\s*:\s*([A-Za-z0-9][A-Za-z0-9 .&-]{0,40})(?=\s*(?:\||;|\n|$))",str(r.get("snippet") or ""),re.I)
             brand=match.group(1).strip() if match else ""
+        if not brand:
+            # A recognized manufacturer explicitly named in two independent titles is evidence.
+            match=re.search(r"\b(Bendix|Haldex|Meritor|Automann|Firestone|Cummins|Donaldson|Fleetguard|Hendrickson|Stemco|SKF|Thermo King|Carrier Transicold|Wabco|Grote|Phillips|Truck-Lite)\b",str(r.get("title") or ""),re.I)
+            brand=match.group(1) if match else ""
         if brand:
             brands.append(brand)
-    manufacturer=brands[0] if len(brands)>=2 and len({b.casefold() for b in brands})==1 else ""
+    if len({b.casefold() for b in brands})>1:
+        return None
+    manufacturer=brands[0] if len(brands)>=2 else ""
     return {"name":title,"manufacturer":manufacturer,"category":old._guess_category(title),
             "sources":[{"title":r["title"],"url":r["url"],"source":urlsplit(r["url"]).hostname} for r in hits[:8]],
             "confidence":"corroborated"}
