@@ -607,6 +607,16 @@ def update_part(part_id: str, body: dict) -> dict | None:
     return get_part(part_id)
 
 
+def _archive_deleted_photos(db, part_id=None):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parts_manual_photos'").fetchone():
+        return
+    db.execute("CREATE TABLE IF NOT EXISTS parts_deleted_photo_archive AS SELECT *, CURRENT_TIMESTAMP AS archived_at FROM parts_manual_photos WHERE 0")
+    if part_id is None:
+        db.execute("INSERT INTO parts_deleted_photo_archive SELECT *,CURRENT_TIMESTAMP FROM parts_manual_photos")
+    else:
+        db.execute("INSERT INTO parts_deleted_photo_archive SELECT *,CURRENT_TIMESTAMP FROM parts_manual_photos WHERE part_id=?",(part_id,))
+
+
 def delete_part(part_id: str) -> bool:
     init()
     with write_tx() as db:
@@ -615,6 +625,7 @@ def delete_part(part_id: str) -> bool:
             db.execute("INSERT INTO parts_identity_archive(part_id,original_json,reason) VALUES(?,?,?)",
                        (part_id,json.dumps(dict(row)),"single part deletion backup"))
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parts_manual_photos'").fetchone():
+            _archive_deleted_photos(db,part_id)
             db.execute("DELETE FROM parts_manual_photos WHERE part_id=?", (part_id,))
         cur = db.execute("DELETE FROM parts_manual_items WHERE id=?", (part_id,))
         return cur.rowcount > 0
@@ -818,8 +829,11 @@ def delete_all_parts(expected_count):
         db.executemany("INSERT INTO parts_identity_archive(part_id,original_json,reason) VALUES(?,?,?)",
                        [(r["id"],json.dumps(dict(r)),"catalog deletion backup") for r in db.execute("SELECT * FROM parts_manual_items")])
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parts_manual_photos'").fetchone():
+            _archive_deleted_photos(db)
             db.execute("DELETE FROM parts_manual_photos")
         db.execute("DELETE FROM parts_manual_items")
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parts_visual_gallery'").fetchone():
+            db.execute("CREATE TABLE IF NOT EXISTS parts_deleted_gallery_archive AS SELECT *,CURRENT_TIMESTAMP AS archived_at FROM parts_visual_gallery WHERE 0")
+            db.execute("INSERT INTO parts_deleted_gallery_archive SELECT *,CURRENT_TIMESTAMP FROM parts_visual_gallery")
             db.execute("DELETE FROM parts_visual_gallery")
         return count
