@@ -4,6 +4,7 @@ on:
     branches: [master, visual-search-v2]
     paths:
       - 'backend/ai/parts_ai_lookup.py'
+      - 'backend/ai/parts/**'
       - 'backend/ai/parts_engine_v3.py'
       - 'backend/ai/parts_providers.py'
       - 'backend/ai/parts_intelligence.py'
