@@ -393,6 +393,11 @@ def verify_native_login(pg, cases_schema, core_schema, security_schema, aux_sche
         require_status(replay_widget.get("/auth/telegram",query_string=data),405)
         require_status(replay_widget.post("/auth/telegram",data={"payload":json.dumps(data),"csrf":login_csrf(replay_widget)}),302)
         require_status(replay_widget.get("/api/frontend/bootstrap"),401)
+        assert any(x["action"]=="telegram assertion replay" and x["outcome"]=="denied" for x in services.audit.recent())
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes=list(pool.map(lambda _:services.security.attempt("synthetic-shared-quota",limit=5,seconds=60),range(20)))
+        assert sum(outcomes)==5
     verify_team(pg,services,cases_schema)
 
 
@@ -706,6 +711,7 @@ def verify_realtime(pg,cases_schema,core_schema,security_schema,redis_url,privat
         ticket_url="/api/workspace/realtime-ticket"
         require_status(a.post(ticket_url,json={"origin":origin}),403)
         require_status(a.post(ticket_url,json={"origin":"https://foreign.example.test"},headers=ah),400)
+        require_status(a.post(ticket_url,json={"origin":origin},headers={**ah,"Origin":"https://foreign.example.test"}),400)
         def issue():return require_status(a.post(ticket_url,json={"origin":origin},headers=ah),200)["ticket"]
         class FakeSocket:
             def __init__(self,ticket,after=None):
