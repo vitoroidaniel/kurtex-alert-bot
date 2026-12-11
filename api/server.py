@@ -4196,7 +4196,9 @@ def api_parts_manual_similar_cases(part_id):
         existing.get("oem_numbers") or [],
         limit=8,
     )
-    return jsonify({"ok": True, "items": items, "total": len(items)})
+    from backend.ai.parts.fleet_costs import matched_expense_lines
+    expense_lines=matched_expense_lines(items,existing.get("part_number") or "")
+    return jsonify({"ok": True, "items": items, "total": len(items),"matched_expense_lines":expense_lines})
 
 _stats_cache_lock = Lock()
 _stats_cache = {"entry": None}
