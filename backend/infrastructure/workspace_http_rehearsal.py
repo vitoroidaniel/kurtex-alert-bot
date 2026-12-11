@@ -1134,7 +1134,7 @@ def verify_recovery(pg,cases_schema,core_schema):
     assert recovery.diagnostics(True)["financial_cents"]==before["financial_cents"]
 
 
-def run():
+def run(deployment_hook=None):
     url, redis_url, private_only = settings()
     suffix = uuid.uuid4().hex
     cases_schema, core_schema = "kurtex_domain_" + suffix, "kurtex_core_" + suffix
@@ -1160,6 +1160,8 @@ def run():
             verify_recovery(pg,cases_schema,core_schema)
             from backend.infrastructure.cross_service_rehearsal import verify as verify_cross_service
             verify_cross_service(pg,services,app,Path(directory),redis_url,private_only)
+            if deployment_hook is not None:
+                deployment_hook(app,services,Path(directory))
         finally:
             with pg.transaction() as conn:
                 for schema in ("kurtex_sheets_"+suffix,"kurtex_ai_"+suffix,aux_schema, security_schema, cases_schema, core_schema):
