@@ -236,6 +236,9 @@ def enrich_part_with_ai(
         if nm and (not strict_v3 or not identity or known): draft["name"] = nm
         if mfg and (not strict_v3 or not identity): draft["manufacturer"] = mfg
     target_pn = (pn or draft.get("part_number") or "").strip()
+    if strict_v3 and (known or identity):
+        from backend.storage.parts_intelligence_store import confirmed_details
+        draft.update(confirmed_details(target_pn,draft.get("name") or nm,draft.get("manufacturer") or mfg))
     if identity_only:
         if strict_v3:
             draft["oem_numbers"]=[r["part_number"] for r in verified_refs]

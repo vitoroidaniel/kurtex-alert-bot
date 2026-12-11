@@ -1,5 +1,6 @@
 """Database-owned supplier trust policy; one-time defaults, fail closed on storage error."""
 import re
+from ipaddress import ip_address
 import time
 from threading import Lock
 from urllib.parse import urlsplit
@@ -55,3 +56,21 @@ def inventory():
     with write_tx() as db:
         init(db)
         return [dict(r) for r in db.execute("SELECT * FROM parts_suppliers ORDER BY priority DESC,domain")]
+
+
+def configure(domain,enabled,priority,actor):
+    """Only existing reviewed suppliers can be changed via the developer API."""
+    if type(enabled) is not bool or type(priority) is not int or not 0<=priority<=100:
+        raise ValueError("Expected enabled flag and priority between 0 and 100")
+    domain=str(domain or "").strip().lower()
+    with write_tx() as db:
+        init(db)
+        row=db.execute("SELECT enabled,priority FROM parts_suppliers WHERE domain=?",(domain,)).fetchone()
+        if not row:
+            raise ValueError("Unknown supplier")
+        db.execute("UPDATE parts_suppliers SET enabled=?,priority=? WHERE domain=?",(int(enabled),priority,domain))
+        db.execute("CREATE TABLE IF NOT EXISTS parts_supplier_audit (id INTEGER PRIMARY KEY,domain TEXT NOT NULL,actor TEXT NOT NULL,previous_enabled INTEGER NOT NULL,previous_priority INTEGER NOT NULL,enabled INTEGER NOT NULL,priority INTEGER NOT NULL,created INTEGER NOT NULL)")
+        db.execute("INSERT INTO parts_supplier_audit(domain,actor,previous_enabled,previous_priority,enabled,priority,created) VALUES(?,?,?,?,?,?,?)",(domain,str(actor),row[0],row[1],int(enabled),priority,int(time.time())))
+    with _LOCK:
+        _CACHE.pop(str(db_path_for()),None)
+    return inventory()

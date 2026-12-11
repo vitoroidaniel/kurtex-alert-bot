@@ -3570,6 +3570,46 @@ def api_parts_manual_maintenance():
     return jsonify(ok=True,deleted=count)
 
 
+@app.route("/api/parts-manual/suppliers",methods=["GET","PUT"])
+def api_parts_suppliers():
+    user=session.get("user")
+    if not user:
+        return jsonify(ok=False,error="unauthorized"),401
+    if _current_viewer_role(user)!="developer":
+        return jsonify(ok=False,error="Developer access required"),403
+    from backend.storage import parts_supplier_registry as registry
+    try:
+        if request.method=="PUT":
+            body=request.get_json(silent=True) or {}
+            rows=registry.configure(body.get("domain"),body.get("enabled"),body.get("priority"),user.get("id"))
+        else:
+            rows=registry.inventory()
+        return jsonify(ok=True,suppliers=rows)
+    except ValueError as exc:
+        return jsonify(ok=False,error=str(exc)),400
+
+
+@app.route("/api/parts-manual/<part_id>/confirm-details",methods=["POST"])
+def api_parts_confirm_details(part_id):
+    user=session.get("user")
+    if not user:
+        return jsonify(ok=False,error="unauthorized"),401
+    if not _is_parts_manager(user):
+        return jsonify(ok=False,error="Manager access required"),403
+    from backend.storage import parts_manual_store as parts,parts_intelligence_store as store
+    item=parts.get_part(part_id)
+    if not item:
+        return jsonify(ok=False,error="Part not found"),404
+    body=request.get_json(silent=True) or {}
+    if body.get("confirmed") is not True or body.get("expected_updated_at")!=item.get("updated_at"):
+        return jsonify(ok=False,error="Reload and explicitly confirm the current technical details"),409
+    try:
+        store.confirm_details(item,user.get("id"),body.get("fields"))
+        return jsonify(ok=True)
+    except ValueError as exc:
+        return jsonify(ok=False,error=str(exc)),400
+
+
 @app.route("/api/parts-manual/<part_id>/intelligence", methods=["GET"])
 def api_parts_manual_intelligence(part_id):
     if not session.get("user"):

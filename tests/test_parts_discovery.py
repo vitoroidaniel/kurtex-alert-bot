@@ -25,3 +25,11 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(intel.matching_products(html.replace('content="product"','content="website"'),url,"TEST-123"),[])
         conflict=html+'<script type="application/ld+json">{"@type":"Product","mpn":"OTHER-123","name":"Other Valve"}</script>'
         self.assertEqual(intel.matching_products(conflict,url,"TEST-123"),[])
+
+    def test_confirmed_details_are_separate_from_ai(self):
+        from backend.storage import parts_intelligence_store as store
+        item={"part_number":"REVIEW-123","name":"Valve","manufacturer":"Example","summary":"Manager reviewed","specs":[{"label":"Port","value":"1/4 NPT"}]}
+        store.confirm_details(item,"manager",["specs"])
+        self.assertEqual(store.confirmed_details("REVIEW-123","Valve","Example"),{"specs":item["specs"]})
+        with self.assertRaises(ValueError):
+            store.confirm_details(item,"manager",["price_quotes"])

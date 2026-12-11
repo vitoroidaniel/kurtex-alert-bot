@@ -10,6 +10,7 @@ from backend.storage.db import read_conn, write_tx
 log=logging.getLogger(__name__)
 SCHEMA=(
     "CREATE TABLE IF NOT EXISTS parts_search_cache (key TEXT PRIMARY KEY, payload TEXT NOT NULL, expires INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS parts_confirmed_details (identity TEXT PRIMARY KEY, fields TEXT NOT NULL, actor TEXT NOT NULL, updated INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS parts_image_fingerprints (identity TEXT NOT NULL, image_url TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(identity,image_url))",
     "CREATE TABLE IF NOT EXISTS parts_correction_log (id INTEGER PRIMARY KEY, part_id TEXT NOT NULL, actor TEXT NOT NULL, changes TEXT NOT NULL, created INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS parts_benchmark_runs (run_id TEXT PRIMARY KEY, status TEXT NOT NULL, results TEXT NOT NULL, updated INTEGER NOT NULL)",
@@ -145,8 +146,30 @@ def record_correction(before,after,actor):
         log.warning("Part correction audit unavailable")
 
 
+def confirm_details(item,actor,fields):
+    allowed=("specs","compatibility","location","summary","how_it_works","symptoms","checks","recommended_action")
+    if not isinstance(fields,list) or not fields or any(k not in allowed for k in fields):
+        raise ValueError("Select supported technical fields")
+    ident=identity(item["part_number"],item["name"],item["manufacturer"])
+    with write_tx() as db:
+        schema(db)
+        row=db.execute("SELECT fields FROM parts_confirmed_details WHERE identity=?",(ident,)).fetchone()
+        values=json.loads(row[0]) if row else {}
+        values.update({k:item[k] for k in fields if k in item})
+        db.execute("INSERT INTO parts_confirmed_details VALUES(?,?,?,?) ON CONFLICT(identity) DO UPDATE SET fields=excluded.fields,actor=excluded.actor,updated=excluded.updated",(ident,json.dumps(values),str(actor),int(time.time())))
+
+
+def confirmed_details(pn,name,manufacturer):
+    try:
+        with read_conn() as db:
+            row=db.execute("SELECT fields FROM parts_confirmed_details WHERE identity=?",(identity(pn,name,manufacturer),)).fetchone()
+            return json.loads(row[0]) if row else {}
+    except Exception:
+        return {}
+
+
 def diagnostics():
-    result={"events":[],"daily_requests":0,"cache_entries":0,"feedback":[],"maintenance":[],"corrections":0,"benchmark":None,"enrichment_jobs":[]}
+    result={"events":[],"daily_requests":0,"cache_entries":0,"feedback":[],"maintenance":[],"corrections":0,"benchmark":None,"enrichment_jobs":[],"optional_usage":[],"confirmed_details":0}
     try:
         with read_conn() as db:
             tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -155,6 +178,10 @@ def diagnostics():
             if "parts_provider_usage" in tables:
                 row=db.execute("SELECT requests FROM parts_provider_usage WHERE day=?",(datetime.now(timezone.utc).date().isoformat(),)).fetchone()
                 result["daily_requests"]=int(row[0]) if row else 0
+            if "parts_optional_usage" in tables:
+                result["optional_usage"]=[dict(r) for r in db.execute("SELECT provider,requests FROM parts_optional_usage WHERE day=?",(datetime.now(timezone.utc).date().isoformat(),))]
+            if "parts_confirmed_details" in tables:
+                result["confirmed_details"]=db.execute("SELECT COUNT(*) FROM parts_confirmed_details").fetchone()[0]
             if "parts_search_cache" in tables:
                 result["cache_entries"]=db.execute("SELECT COUNT(*) FROM parts_search_cache WHERE expires>?",(int(time.time()),)).fetchone()[0]
             if "parts_image_feedback" in tables:

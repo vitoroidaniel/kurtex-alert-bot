@@ -1,0 +1,11 @@
+# Parts Engine 4.1–4.4 rollout and acceptance
+
+Discovery merges weak provider results, deduplicates tracking-only URL variants and uses a database supplier trust registry seeded once. Developer edits can disable or prioritize reviewed suppliers; no arbitrary new trust domains via API. Provider budgets fail closed; exhausted quota is distinguished from budget storage errors. Browser rendering is opt-in, separately capped and constrained to reviewed suppliers plus an explicit operator domain allowlist. It is not a means of defeating site access restrictions. Direct and rendered pages share bounded caching. Identity and prices require exact Product or product-specific OpenGraph evidence; price currency must be explicit USD. Conflicting Product nodes do not trigger metadata fallback. Technical learning requires explicit manager confirmation; price and fitment are not learned from generic corrections.
+
+## PostgreSQL preparation (no migration)
+
+Persistent Parts domains: verified identities, identity archive, catalog items, manual photos, visual gallery/assets, search cache, provider daily budgets, supplier registry/audit, price observations, cross-reference evidence, rejected image fingerprints, correction audit, confirmed technical fields, benchmarks, interactive enrichment/import queues and maintenance leases. Port through the Kurtex 2.0 repository layer, keeping exact identity keys and immutable source provenance. Replace SQLite INSERT OR IGNORE/REPLACE with explicit ON CONFLICT actions, sqlite_master checks with schema migrations, integer primary key generation with identity sequences, lease claims with transactional SELECT FOR UPDATE SKIP LOCKED, and ensure daily counters are atomic. Do not activate dual writes or remove existing SQLite data until a reconciled snapshot and cutover rehearsal pass. Current mainline is not PostgreSQL-ready solely because this plan exists.
+
+## Release gate
+
+Require CI and actual Railway health, compare same six verified IDs, then a stratified 50–100 item human-reviewed sample. Report independent identification, automatic image retrieval, actual image correctness, advertised price coverage and p95 latency independently. Do not claim targets are met from a six-item smoke benchmark. Load and PostgreSQL concurrency tests require the validation environment; do not run them on live agents.
