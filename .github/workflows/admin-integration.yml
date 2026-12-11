@@ -23,3 +23,8 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_live_board_sso.py' -v
       - run: python -m unittest discover -s tests -p 'test_admin_sso.py' -v
       - run: python -m unittest discover -s tests -p 'test_telegram_update_processor.py' -v
+
+      - run: python -m unittest discover -s tests -p 'test_backup_ops.py' -v
+      - run: python -m unittest discover -s tests -p 'test_backup_recycle.py' -v
+      - run: python -m unittest discover -s tests -p 'test_backup_start.py' -v
+      - run: python -m unittest discover -s tests -p 'test_offsite_backup.py' -v
