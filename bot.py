@@ -127,6 +127,7 @@ def _write_bot_heartbeat(username: str = "") -> None:
         "updates_processed": int(_BOT_RUNTIME.get("updates_processed", 0)),
         "callbacks_processed": int(_BOT_RUNTIME.get("callbacks_processed", 0)),
         "polling_running": bool(_BOT_RUNTIME.get("polling_running", False)),
+        "queue": _BOT_RUNTIME.get("queue"),
         "username": username or "",
         "railway_service": os.getenv("RAILWAY_SERVICE_NAME", ""),
         "railway_environment": os.getenv("RAILWAY_ENVIRONMENT_NAME") or os.getenv("RAILWAY_ENVIRONMENT", ""),
@@ -149,6 +150,7 @@ async def _bot_heartbeat_loop(application: Application) -> None:
         try:
             me = application.bot_data.get("bot_identity") or {}
             _BOT_RUNTIME["polling_running"] = bool(application.updater and application.updater.running)
+            _BOT_RUNTIME["queue"] = {"waiting_updates": application.update_queue.qsize(), **application.update_processor.snapshot()}
             await asyncio.to_thread(_write_bot_heartbeat, me.get("username", ""))
         except asyncio.CancelledError:
             raise

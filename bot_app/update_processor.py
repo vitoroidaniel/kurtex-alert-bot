@@ -27,6 +27,12 @@ class PerUserUpdateProcessor(BaseUpdateProcessor):
         self._active = asyncio.Semaphore(max_active)
         self._background = asyncio.Semaphore(4)
         self._users = {}
+        self._running = 0
+        self._completed = 0
+        self._failed = 0
+
+    def snapshot(self):
+        return {"active_handlers": self._running, "admitted_updates": sum(entry[1] for entry in self._users.values()), "completed_handlers": self._completed, "failed_handlers": self._failed}
 
     async def initialize(self):
         pass
@@ -61,9 +67,15 @@ class PerUserUpdateProcessor(BaseUpdateProcessor):
                     if started_at - queued_at > 2:
                         logger.warning("Telegram update %s queued for %.1fs", getattr(update, "update_id", None), started_at - queued_at)
                     started = True
+                    self._running += 1
                     try:
                         await coroutine
+                        self._completed += 1
+                    except Exception:
+                        self._failed += 1
+                        raise
                     finally:
+                        self._running -= 1
                         elapsed = time.monotonic() - started_at
                         if elapsed > 5:
                             logger.warning("Telegram update %s took %.1fs", getattr(update, "update_id", None), elapsed)

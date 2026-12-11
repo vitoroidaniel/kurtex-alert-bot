@@ -217,6 +217,9 @@ def register(app, DATA_DIR, logger, csrf_check):
         try:
             heartbeat=json.loads((DATA_DIR/"bot_runtime.json").read_text())
             result["bot"]={"heartbeat_at":heartbeat.get("heartbeat_at"),"polling_running":bool(heartbeat.get("polling_running"))}
+            queue=heartbeat.get("queue")
+            if isinstance(queue,dict):
+                result["bot"]["queue"]={k:v for k,v in queue.items() if k in ("waiting_updates","active_handlers","admitted_updates","completed_handlers","failed_handlers") and type(v) is int and v>=0}
         except (OSError,ValueError):
             result["bot"]={"heartbeat_at":None,"polling_running":None}
         return jsonify(result)
