@@ -9,7 +9,7 @@ import socket
 from urllib.parse import urlparse,urljoin
 import urllib.request
 from .identity import _is_usable_image_url,_photo_code_match,normalize_part_number
-from .pricing import _parse_usd_price,_summarize_prices
+from .pricing import _parse_price_float,_parse_usd_price,_summarize_prices
 logger=logging.getLogger(__name__)
 
 def _safe_public_url(url: str) -> bool:
