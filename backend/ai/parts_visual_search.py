@@ -558,7 +558,9 @@ def search(part_number, name, manufacturer, candidates, web_results=(), source_u
     if not part_number or not name:
         return []
     started = time.monotonic()
-    cached = old.filter_product_photos(registry.get_gallery(part_number,name,manufacturer), part_number, name, manufacturer)
+    cached = registry.get_gallery(part_number,name,manufacturer)
+    if known:
+        cached = old.filter_product_photos(cached, part_number, name, manufacturer)
     if cached and not force:
         log.info("Parts visual v2: gallery_cache_hit")
         return cached
