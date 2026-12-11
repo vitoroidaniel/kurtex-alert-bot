@@ -54,6 +54,10 @@ jobs:
       - name: Transactional expense write rehearsal
         run: python -m backend.infrastructure.expense_write_rehearsal
 
+
+      - name: Historical media reconciliation safety tests
+        run: python -m unittest discover -s tests -p 'test_historical_media_audit.py' -v
+
       - name: Native workspace HTTP writes and post-import PostgreSQL logical restore
         env:
           KURTEX_CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
@@ -70,6 +74,3 @@ jobs:
 
       - name: Full snapshot preflight safety checks
         run: python -m unittest discover -s tests -p 'test_full_snapshot_rehearsal.py' -v
-
-      - name: Historical media reconciliation safety tests
-        run: python -m unittest discover -s tests -p 'test_historical_media_audit.py' -v

@@ -20,7 +20,9 @@ def inventory(pg,schemas):
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         for schema in schemas:
             tables=conn.execute("SELECT tablename FROM pg_tables WHERE schemaname=%s ORDER BY tablename",(schema,)).fetchall()
-            if not tables:raise RuntimeError("Missing native recovery schema")
+            if not conn.execute("SELECT 1 FROM pg_namespace WHERE nspname=%s",(schema,)).fetchone():raise RuntimeError("Missing native recovery schema")
+            if not tables and not schema.startswith("kurtex_sheets_"):raise RuntimeError("Unexpected empty native recovery schema")
+            result[schema]={"schema_present":True,"table_count":len(tables)}
             for table in tables:
                 name=table["tablename"];ident=sql.Identifier(schema,name)
                 digest=hashlib.sha256();count=0
@@ -72,11 +74,11 @@ def verify(app,services,root):
                 assert reader.get(cid)==original,"Post-import report changed"
             restore_ms=round((time.monotonic()-started)*1000,2)
             assert inventory(pg,schemas)==expected,"Source changed during frozen fixture backup"
-            print("[NATIVE LOGICAL RESTORE] "+json.dumps({"schemas":len(schemas),"tables":sum("rows" in x for x in expected.values()),
+            print("[NATIVE LOGICAL RESTORE] "+json.dumps({"schemas":len(schemas),"empty_fixture_schemas":sum(x.get("table_count")==0 for x in expected.values()),"tables":sum("rows" in x for x in expected.values()),
                 "rows":sum(x.get("rows",0) for x in expected.values()),"sequences":sum("sequence" in x for x in expected.values()),
                 "exact_rows_and_sequences":True,"post_import_report_preserved":True,"source_unchanged":True,
                 "archive_bytes":archive.stat().st_size,"archive_sha256":digest,"backup_ms":backup_ms,"restore_verify_ms":restore_ms,
-                "scope":"frozen synthetic database; logical restore, not live PITR or production RPO"},sort_keys=True),flush=True)
+                "scope":"frozen synthetic database; Sheets schema empty in composed fixture; logical restore, not live PITR or production RPO"},sort_keys=True),flush=True)
         finally:admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(target)))
 
 if __name__=="__main__":
