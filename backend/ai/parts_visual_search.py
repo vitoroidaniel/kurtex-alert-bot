@@ -21,7 +21,7 @@ import urllib.request
 from backend.storage.db import read_conn, write_tx
 
 log = logging.getLogger(__name__)
-VERSION = "visual-v2.4"  # Preserve existing visual verdict cache; model contract unchanged.
+VERSION = "visual-v2.5"  # Preserve existing visual verdict cache; model contract unchanged.
 MODEL = "@cf/moondream/moondream3.1-9B-A2B"
 SUPPLIERS = (
     "haldex.com", "bendix.com", "firestoneip.com", "meritor.com",
@@ -286,8 +286,8 @@ def component_agrees(name,title,manufacturer):
     # Common catalog synonyms for the same component family.
     name=re.sub(r"\b(?:automatic )?brake adjusters?\b|\badjuster[- ]slack\b","slack adjuster",name,flags=re.I)
     title=re.sub(r"\b(?:automatic )?brake adjusters?\b|\badjuster[- ]slack\b","slack adjuster",title,flags=re.I)
-    expected={p for p in old._PHOTO_FAMILIES if re.search(p,name,re.I)}
-    actual={p for p in old._PHOTO_FAMILIES if re.search(p,title,re.I)}
+    expected=old.component_families(name)
+    actual=old.component_families(title)
     if expected:
         return bool(expected & actual)
     tokens={w for w in old._extract_tokens(name)-old._extract_tokens(manufacturer) if len(w)>=3 and not any(c.isdigit() for c in w)}
@@ -342,6 +342,8 @@ def review_candidate(p,part_number,name,manufacturer,exact_query=False):
             return None
         exact=any(old._photo_code_match(part_number,x) for x in (title,urlsplit(source).path,urlsplit(image).path))
         component=component_agrees(name,title,manufacturer)
+        if old.confirmed_identity(part_number, name) and not component:
+            return None
         if not exact and not (exact_query and component):
             return None
         return {"image_url":image,"thumbnail_url":thumb,"source_url":source,
@@ -549,10 +551,14 @@ def image_signature(jpeg):
 def search(part_number, name, manufacturer, candidates, web_results=(), source_urls=(), *, force=False, cross_refs=(), review=None):
     from backend.storage import parts_visual_store as registry
     from backend.ai import parts_ai_lookup as old
+    known = old.confirmed_identity(part_number, name)
+    if known:
+        name = known[0]
+        cross_refs = ()
     if not part_number or not name:
         return []
     started = time.monotonic()
-    cached = registry.get_gallery(part_number,name,manufacturer)
+    cached = old.filter_product_photos(registry.get_gallery(part_number,name,manufacturer), part_number, name, manufacturer)
     if cached and not force:
         log.info("Parts visual v2: gallery_cache_hit")
         return cached
