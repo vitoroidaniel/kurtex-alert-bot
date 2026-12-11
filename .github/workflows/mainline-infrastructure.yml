@@ -87,3 +87,6 @@ jobs:
 
       - name: Candidate media preflight safety tests
         run: python -m unittest discover -s tests -p 'test_candidate_media_preflight.py' -v
+
+      - name: Verified media transfer safety checks
+        run: python -m unittest discover -s tests -p 'test_verified_media_transfer.py' -v

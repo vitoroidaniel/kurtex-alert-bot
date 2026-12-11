@@ -39,7 +39,12 @@ def case_refs(raw,issues=None):
         else:
             reject("unsupported_entry_shape");continue
         if kind not in ("photo","video","document"):
-            reject("unsupported_kind");continue
+            reject("unsupported_kind")
+            if issues is not None:
+                category=kind if isinstance(kind,str) and kind in ("audio","voice","animation","video_note","sticker","text","location","contact","file","image","url") else "other"
+                label="kind_"+category
+                issues[label]=issues.get(label,0)+1
+            continue
         if not isinstance(fid,str) or not FILE_ID.fullmatch(fid):
             reject("invalid_file_id");continue
         yield fid

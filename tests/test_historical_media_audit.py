@@ -44,7 +44,7 @@ class MediaAuditTests(unittest.TestCase):
         issues={}
         raw=json.dumps({"media":[["audio","valid"],["photo","../bad"],None,["photo","valid"]]})
         self.assertEqual(list(case_refs(raw,issues)),["valid"])
-        self.assertEqual(issues,{"unsupported_kind":1,"invalid_file_id":1,"unsupported_entry_shape":1})
+        self.assertEqual(issues,{"unsupported_kind":1,"kind_audio":1,"invalid_file_id":1,"unsupported_entry_shape":1})
         with self.assertRaises(ValueError):list(case_refs(raw))
     def test_manifest_bound_to_candidate(self):
         with tempfile.TemporaryDirectory() as tmp:
