@@ -90,3 +90,6 @@ jobs:
 
       - name: Verified media transfer safety checks
         run: python -m unittest discover -s tests -p 'test_verified_media_transfer.py' -v
+
+      - name: Legacy support bridge safety checks
+        run: python -m unittest discover -s tests -p 'test_legacy_support_bridge.py' -v
