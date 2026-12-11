@@ -1,7 +1,7 @@
 name: Parts Manual regression
 on:
   push:
-    branches: [master, visual-search-v2]
+    branches: [master, visual-search-v2, 'fix/parts-data-preservation-*']
     paths:
       - 'backend/ai/parts_ai_lookup.py'
       - 'backend/ai/parts/**'
