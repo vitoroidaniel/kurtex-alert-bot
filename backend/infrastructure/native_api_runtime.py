@@ -9,13 +9,13 @@ from backend.infrastructure.redis_presence import RedisPresence
 from backend.infrastructure.native_attachment_bucket import NativeAttachmentBucket
 from backend.infrastructure.native_providers import ObjectStore, ChatMedia, SupportFiles, TelegramProvider, private_bot_health
 from backend.ai.workers_ai_client import WorkersAI
-from backend.ai.parts_ai_lookup import search_part_images
+from backend.ai.parts_ai_lookup import search_part_images,search_provider_configured
 from backend.storage import attachment_bucket
 
 def create_app():
     if os.environ.get("KURTEX_RUNTIME")!="native-api-production" or os.environ.get("RAILWAY_SERVICE_NAME")!="kurtex-api":
         raise RuntimeError("Explicit native production API role required")
-    if os.getenv("DATABASE_URL") or not attachment_bucket.enabled() or not os.getenv("SERPER_API_KEY"):
+    if os.getenv("DATABASE_URL") or not attachment_bucket.enabled() or not search_provider_configured():
         raise RuntimeError("Explicit native database and external providers required")
     import_id=os.environ["KURTEX_NATIVE_IMPORT_ID"]
     sha=os.environ["RAILWAY_GIT_COMMIT_SHA"]
@@ -30,6 +30,7 @@ def create_app():
         presence=RedisPresence(os.environ["KURTEX_REDIS_URL"],os.environ["KURTEX_REDIS_NAMESPACE"],private_only=True)
         objects=ObjectStore()
         ai=WorkersAI.from_environment()
+        if not ai.configured():raise RuntimeError('Explicit Workers AI configuration required')
         telegram=TelegramProvider(token)
         bot_url=os.environ["KURTEX_TELEGRAM_PRIVATE_URL"]
         def bot_health():return private_bot_health(bot_url)

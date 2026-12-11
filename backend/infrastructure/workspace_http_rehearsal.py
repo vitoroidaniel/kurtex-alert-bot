@@ -1087,6 +1087,15 @@ def verify_native_telegram(pg,cases_schema,core_schema,security_schema):
     assert client.get(media).status_code==401
     assert browser.get(media).data==b"original bytes"
     assert browser.get("/api/avatar/101").data==b"avatar"
+    # Preserve historical nonstandard media kinds without inline rendering.
+    with pg.transaction() as conn:
+        legacy=services.cases.get(cid)
+        legacy["media"]=[["legacy_file","synthetic_file"]]
+        CasePersistence(cases_schema,core_schema).save(conn,legacy,event="update")
+    generic=browser.get(media)
+    assert generic.status_code==200 and generic.data==b"original bytes"
+    assert "attachment" in generic.headers["Content-Disposition"]
+    before=services.cases.get(cid)
     remove="/api/workspace/cases/"+cid+"/telegram-media/0"
     headers={"X-Workspace-CSRF":csrf}
     require_status(browser.delete(remove,json={"revision":"stale-revision"},headers=headers),409)

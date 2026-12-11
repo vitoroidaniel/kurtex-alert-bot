@@ -128,22 +128,24 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
     smart_lists.register(app,sheet_actor,repository=services.smart_lists,user_lookup=services.roster.get_user)
     fleet_sheets.register(app,sheet_actor,repository=services.fleet_sheets,user_list=services.roster.get_all_user_dicts)
     knowledge_notes.register(app,unavailable,unavailable,chicago_now,document_factory=services.document)
-    parts_catalog.register(app,app.logger,lambda _user:g.native_actor["role"],unavailable,lambda:False,
-                           **services.parts.catalog_dependencies())
-
     if ai_provider is not None and login is None:
         raise RuntimeError("AI provider requires isolated writable validation")
     configured=lambda:ai_provider is not None and ai_provider.configured()
+    def ai_call(*args,**kwargs):
+        if not configured():return unavailable(*args,**kwargs)
+        return ai_provider._cf_ai(*args,**kwargs)
+    parts_catalog.register(app,app.logger,lambda _user:g.native_actor["role"],ai_call,configured,
+                           **services.parts.catalog_dependencies())
     model=lambda:ai_provider.model if configured() else ""
     native_chat.register(app,services.chats,lambda:services.document("ai-maintenance-knowledge",list).read(),configured=configured,model=model)
     native_generation.register(app,services,ai_provider)
-    native_knowledge.register(app,services,unavailable)
+    native_knowledge.register(app,services,ai_call)
     # Native import requests only enqueue durable jobs. External enrichment is
     # performed by a separately configured worker, never by the API process.
     from backend.core.case_snapshot import normalize
     def history_test(case):
         return bool(case.get("is_test") or case.get("is_testing") or normalize(case).get("is_test"))
-    parts_import.register(app,app.logger,lambda _user:g.native_actor["role"],unavailable,lambda:False,
+    parts_import.register(app,app.logger,lambda _user:g.native_actor["role"],ai_call,configured,
         services.cases.report_candidates,history_test,lambda name:str(name).strip().casefold() in ("test","testing"),
         **services.parts.import_dependencies(services.smart_lists,services.fleet_sheets))
 

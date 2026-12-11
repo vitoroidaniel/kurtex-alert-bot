@@ -21,6 +21,7 @@ AI_LIMIT=80*1024*1024
 SUPPORT_LIMIT=10*1024*1024
 
 def case_refs(raw,issues=None):
+    from backend.core.telegram_media_reference import parse
     def reject(reason):
         if issues is None:raise ValueError("Unsupported historical Telegram reference")
         issues[reason]=issues.get(reason,0)+1
@@ -31,22 +32,12 @@ def case_refs(raw,issues=None):
     if not isinstance(media,list):
         reject("non_list_media");return
     for item in media:
-        if isinstance(item,(list,tuple)) and len(item)>=2:
-            kind,fid=item[:2]
-        elif isinstance(item,dict):
-            kind=item.get("type") or item.get("kind")
-            fid=item.get("file_id") or item.get("id")
-        else:
-            reject("unsupported_entry_shape");continue
-        if kind not in ("photo","video","document"):
-            reject("unsupported_kind")
-            if issues is not None:
-                category=kind if isinstance(kind,str) and kind in ("audio","voice","animation","video_note","sticker","text","location","contact","file","image","url") else "other"
-                label="kind_"+category
-                issues[label]=issues.get(label,0)+1
-            continue
-        if not isinstance(fid,str) or not FILE_ID.fullmatch(fid):
-            reject("invalid_file_id");continue
+        try:kind,fid=parse(item)
+        except ValueError as exc:
+            reject(str(exc));continue
+        if kind=="attachment" and issues is not None:
+            issues["generic_download_entries"]=issues.get("generic_download_entries",0)+1
+        # Even unfamiliar labels must pass actual Telegram retrieval.
         yield fid
 
 def collect(pg,import_id,manifest_sha,*,diagnostic_issues=None):

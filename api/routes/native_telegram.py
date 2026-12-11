@@ -1,6 +1,7 @@
 """Native Telegram media and avatar routes. Reports are submitted in bot chat."""
 import io
 import re
+from backend.core.telegram_media_reference import parse
 from flask import g,jsonify,request,send_file
 
 MAX_MEDIA=20*1024*1024
@@ -15,16 +16,15 @@ def register(app,services,*,provider=None):
         if not can_read(case):return jsonify(error="Attachment unavailable."),404
         media=case.get("media") or []
         if not isinstance(media,list) or index>=len(media):return jsonify(error="Attachment unavailable."),404
-        item=media[index]
-        kind,fid=(str(item[0]),str(item[1])) if isinstance(item,(tuple,list)) and len(item)>=2 else (str(item.get("type") or item.get("kind") or ""),str(item.get("file_id") or item.get("id") or "")) if isinstance(item,dict) else ("","")
-        if kind not in ("photo","video","document") or not re.fullmatch(r"[A-Za-z0-9_-]{1,512}",fid):return jsonify(error="Attachment unavailable."),404
+        try:kind,fid=parse(media[index])
+        except ValueError:return jsonify(error="Attachment unavailable."),404
         if provider is None:return jsonify(error="Telegram media provider unavailable."),503
         try:raw,mime,name=provider.download(fid)
         except OverflowError:return jsonify(error="Telegram file exceeds 20 MB.",code="telegram_file_too_large"),413
         except LookupError:return jsonify(error="Telegram file unavailable.",code="telegram_file_unavailable"),404
         except Exception:return jsonify(error="Telegram temporarily unavailable.",code="telegram_upstream"),502
         if not isinstance(raw,bytes) or len(raw)>MAX_MEDIA:return jsonify(error="Telegram file exceeds 20 MB."),413
-        inline=mime in ("image/jpeg","image/png","image/gif","image/webp","video/mp4","video/webm","application/pdf")
+        inline=kind!="attachment" and mime in ("image/jpeg","image/png","image/gif","image/webp","video/mp4","video/webm","application/pdf")
         return send_file(io.BytesIO(raw),mimetype=mime if inline else "application/octet-stream",as_attachment=not inline,download_name=name,conditional=True)
     @app.delete("/api/workspace/cases/<case_id>/telegram-media/<int:index>")
     def api_native_telegram_remove(case_id,index):
