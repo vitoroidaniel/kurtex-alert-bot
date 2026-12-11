@@ -100,22 +100,7 @@ def init() -> None:
                         db.execute("INSERT OR IGNORE INTO parts_verified_identity(part_number_norm,name,category,confirmed_by) VALUES(?,?,?,?)",
                                    (normalize_part_number(item["part_number"]),item["name"],item["category"],"agent-confirmed-hotfix"))
                 db.execute("INSERT INTO parts_identity_migrations(name) VALUES(?)",(migration,))
-            for known in db.execute("SELECT * FROM parts_verified_identity").fetchall():
-                for row in db.execute("SELECT * FROM parts_manual_items WHERE part_number_norm=?", (known["part_number_norm"],)).fetchall():
-                    wrong = not component_identity_agrees(known["name"],row["name"])
-                    if not wrong and row["category"] == known["category"]:
-                        continue
-                    db.execute("INSERT INTO parts_identity_archive(part_id,original_json,reason) VALUES(?,?,?)",
-                               (row["id"],json.dumps(dict(row)),"confirmed identity correction"))
-                    if wrong:
-                        db.execute("""UPDATE parts_manual_items SET name=?,category=?,manufacturer='',
-                            summary='Identity confirmed by an agent. Technical details require revalidation.',
-                            how_it_works='',location='',compatibility='',recommended_action='',
-                            oem_numbers_json='[]',specs_json='[]',symptoms_json='[]',checks_json='[]',
-                            photos_json='[]',price_quotes_json='[]',estimated_price='',keywords='',sources_json='[]',
-                            updated_at=CURRENT_TIMESTAMP WHERE id=?""",(known["name"],known["category"],row["id"]))
-                    else:
-                        db.execute("UPDATE parts_manual_items SET category=? WHERE id=?",(known["category"],row["id"]))
+            # Initialization must never rewrite existing catalog records.
         _INIT_PATHS.add(path)
 
 
@@ -567,9 +552,11 @@ def create_part(body: dict, actor_id: str = "", actor_name: str = "", *, import_
 
 def update_part(part_id: str, body: dict) -> dict | None:
     init()
-    existing = get_part(part_id)
-    if not existing:
+    with read_conn() as db:
+        original = db.execute("SELECT * FROM parts_manual_items WHERE id=?", (part_id,)).fetchone()
+    if not original:
         return None
+    existing = _row_to_dict(original)
     # An incomplete enrichment draft is not an instruction to erase saved fields.
     body = dict(body or {})
     allow_clear = body.pop("allow_clear_fields", False) is True
@@ -584,13 +571,14 @@ def update_part(part_id: str, body: dict) -> dict | None:
     merged = {**existing, **body}
     data = clean_payload(merged)
     if not allow_clear and not data["photos"]:
-        data["photos"] = existing.get("photos") or []
+        # Preserve even legacy photos hidden by the display-time filter.
+        data["photos"] = json.loads(original["photos_json"] or "[]")
     with write_tx() as db:
         current = db.execute("SELECT * FROM parts_manual_items WHERE id=?", (part_id,)).fetchone()
         if not current:
             return None
         # Compare the full row snapshot, not second-resolution updated_at alone.
-        if _row_to_dict(current) != existing:
+        if dict(current) != dict(original):
             raise ValueError("Part changed during editing. Reload before saving.")
         db.execute("INSERT INTO parts_identity_archive(part_id,original_json,reason) VALUES(?,?,?)",
                    (part_id,json.dumps(dict(current)),"manual edit before update"))
@@ -622,6 +610,10 @@ def update_part(part_id: str, body: dict) -> dict | None:
 def delete_part(part_id: str) -> bool:
     init()
     with write_tx() as db:
+        row=db.execute("SELECT * FROM parts_manual_items WHERE id=?", (part_id,)).fetchone()
+        if row:
+            db.execute("INSERT INTO parts_identity_archive(part_id,original_json,reason) VALUES(?,?,?)",
+                       (part_id,json.dumps(dict(row)),"single part deletion backup"))
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parts_manual_photos'").fetchone():
             db.execute("DELETE FROM parts_manual_photos WHERE part_id=?", (part_id,))
         cur = db.execute("DELETE FROM parts_manual_items WHERE id=?", (part_id,))
@@ -783,6 +775,12 @@ def reidentify_part(part_id, expected, draft):
         row = db.execute("SELECT * FROM parts_manual_items WHERE id=?",(part_id,)).fetchone()
         if not row or any(row[k] != expected.get(k) for k in ("part_number","name","manufacturer","updated_at")):
             return None
+        for key in technical:
+            if row[key] != expected.get(key):
+                return None
+        for key in lists:
+            if json.loads(row[key+"_json"] or "[]") != expected.get(key):
+                return None
         db.execute("INSERT INTO parts_identity_archive(part_id,original_json,reason) VALUES(?,?,?)",
                    (part_id,json.dumps(dict(row)),"explicit re-identification"))
         updates = {k:data[k] for k in technical if data[k]}
