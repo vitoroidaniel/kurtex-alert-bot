@@ -3461,7 +3461,7 @@ def api_parts_manual_refresh_ai(part_id):
         changes={}
         web, provider=lookup.search_part_web(pn,name,mfg)
         from backend.ai import parts_engine_v3
-        if mode != "photos" or not parts_engine_v3.enabled():
+        if not parts_engine_v3.enabled():
             web=lookup.exact_identity_evidence(pn,web,name)
         image_provider = None
         review_candidates = []
@@ -6274,6 +6274,8 @@ def run_api_server():
     Thread(target=_learning_sync_worker, daemon=True, name="maintenance-learning-sync").start()
     from backend.storage import parts_import_jobs
     parts_import_jobs.start_worker(_parts_manual_ai_call if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN else None)
+    from backend.storage.parts_catalog_maintenance import run_worker as run_parts_maintenance
+    Thread(target=run_parts_maintenance,daemon=True,name="parts-catalog-maintenance").start()
     if os.getenv("KURTEX_API_SERVER", "gunicorn").lower() == "werkzeug":
         logging.getLogger("werkzeug").setLevel(logging.ERROR)
         app.run(host="0.0.0.0", port=API_PORT, debug=False, use_reloader=False, threaded=True)

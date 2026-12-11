@@ -718,7 +718,7 @@ def search_part_web(
     if parts_engine_v3.enabled() and parts_providers.cloudflare_configured():
         query = (str(part_number or "") + " " + str(manufacturer or "") + " truck part product catalog").strip() if part_number else (str(name or "") + " " + str(manufacturer or "") + " truck part").strip()
         rows, status = parts_providers.cloudflare_web(query)
-        if rows:
+        if rows and (not part_number or exact_identity_evidence(part_number,rows,name)):
             return rows, "cloudflare_web"
         logger.info("Parts v3 Cloudflare search fallback: %s", status)
     api_key = os.getenv("SERPER_API_KEY", "").strip()
@@ -782,6 +782,8 @@ def search_part_web(
 
     results.sort(key=lambda r: (not (_photo_code_match(pn,r.get("title","")) or _photo_code_match(pn,urlparse(r.get("url") or "").path)), 0 if _is_distributor_url(r.get("url") or "") else (1 if r.get("_trusted") else 2)))
     clean_res = [{k: v for k, v in r.items() if k != "_trusted"} for r in results[:16]]
+    if parts_engine_v3.enabled() and parts_providers.cloudflare_configured() and not clean_res and rows:
+        return rows, "cloudflare_web"
     if responses and all(d.get("_provider_error") for d in responses):
         return [], "provider_" + str(responses[0]["_provider_error"])
     return clean_res, "serper"
@@ -1614,7 +1616,7 @@ def enrich_part_with_ai(
         }
         ai_used = False
     if strict_v3 and identity and not known:
-        if conflict or (proposed_families and component_families(identity["name"]) and proposed_families.isdisjoint(component_families(identity["name"]))):
+        if identity.get("confidence")=="corroborated" or conflict or (proposed_families and component_families(identity["name"]) and proposed_families.isdisjoint(component_families(identity["name"]))):
             draft={"part_number":pn,"summary":"Product identity supported by supplier evidence. Technical details require independent verification."}
             ai_used=False
         draft["name"]=identity["name"]

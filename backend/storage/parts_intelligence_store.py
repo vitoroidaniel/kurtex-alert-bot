@@ -117,7 +117,7 @@ def rejected(pn,name,manufacturer):
 
 
 def diagnostics():
-    result={"events":[],"daily_requests":0,"cache_entries":0,"feedback":[]}
+    result={"events":[],"daily_requests":0,"cache_entries":0,"feedback":[],"maintenance":[]}
     try:
         with read_conn() as db:
             tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -130,6 +130,8 @@ def diagnostics():
                 result["cache_entries"]=db.execute("SELECT COUNT(*) FROM parts_search_cache WHERE expires>?",(int(time.time()),)).fetchone()[0]
             if "parts_image_feedback" in tables:
                 result["feedback"]=[dict(r) for r in db.execute("SELECT decision,COUNT(*) AS count FROM parts_image_feedback GROUP BY decision")]
+            if "parts_maintenance_state" in tables:
+                result["maintenance"]=[dict(r) for r in db.execute("SELECT status,COUNT(*) AS count FROM parts_maintenance_state GROUP BY status")]
     except Exception:
         log.warning("Parts diagnostics read unavailable")
     return result

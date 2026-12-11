@@ -134,7 +134,8 @@ def page_images(url,pn,name,manufacturer):
     if not providers.public_https(url) or not visual.eligible_source(url) or old._is_category_or_search_url(url):
         return []
     try:
-        raw,final=visual._download(url,2_000_000,("text/html","application/xhtml+xml"))
+        from backend.ai.parts_page_cache import fetch
+        raw,final=fetch(url)
         if not visual.eligible_source(final):
             return []
         found=extract_product_images(raw.decode("utf-8",errors="replace"),final,pn,name,manufacturer)

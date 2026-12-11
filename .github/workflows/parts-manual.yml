@@ -7,6 +7,8 @@ on:
       - 'backend/ai/parts_engine_v3.py'
       - 'backend/ai/parts_providers.py'
       - 'backend/ai/parts_intelligence.py'
+      - 'backend/ai/parts_page_cache.py'
+      - 'backend/storage/parts_catalog_maintenance.py'
       - 'backend/storage/parts_intelligence_store.py'
       - 'tests/test_parts_intelligence.py'
       - 'tests/test_parts_engine_v3.py'

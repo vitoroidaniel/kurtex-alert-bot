@@ -74,3 +74,17 @@ class IntelligenceTests(unittest.TestCase):
         with patch.dict(os.environ,{"BRAVE_SEARCH_API_KEY":"test","PARTS_BRAVE_SEARCH":"1"},clear=True),patch.object(parts_providers,"_extra_request",return_value=data):
             result=parts_providers.extra_search("images",{"q":"TEST-123"})
         self.assertEqual(result["images"][0]["imageUrl"],"https://cdn.example/image.jpg")
+
+    def test_page_cache_deduplicates_fetch(self):
+        from backend.ai import parts_page_cache,parts_visual_search
+        with patch.object(parts_visual_search,"_download",return_value=(b"<html/>","https://finditparts.com/test-cache")) as dl:
+            parts_page_cache.fetch("https://finditparts.com/test-cache",supplier_only=True)
+            parts_page_cache.fetch("https://finditparts.com/test-cache",supplier_only=True)
+        dl.assert_called_once()
+
+    def test_maintenance_disabled_does_not_claim(self):
+        import os
+        from backend.storage import parts_catalog_maintenance as maintenance
+        with patch.dict(os.environ,{"PARTS_ENGINE_MAINTENANCE":"0"}),patch.object(maintenance,"claim") as claim:
+            maintenance.run_worker()
+        claim.assert_not_called()

@@ -48,7 +48,8 @@ def collect(pn,name,manufacturer,web_results=(),source_urls=()):
     urls.sort(key=lambda u:not old._photo_code_match(pn,urlsplit(u).path))
     def load(url):
         try:
-            raw,final=visual._download(url,2_000_000,("text/html","application/xhtml+xml"),supplier_only=True)
+            from backend.ai.parts_page_cache import fetch
+            raw,final=fetch(url,supplier_only=True)
             return matching_products(raw.decode("utf-8",errors="replace"),final,pn,name,manufacturer)
         except (OSError,ValueError,TypeError):
             return []
