@@ -41,6 +41,18 @@ def matching_products(html,url,pn,name="",manufacturer=""):
             continue
         if not old.component_families(title) and not name and not mpn:
             continue
+        # Product-level metadata can supply a missing structured offer only
+        # when the page has one product and the page title identifies it.
+        if len(products)==1 and not p.get("offers"):
+            meta=parser.meta
+            page_title=meta.get("og:title") or parser.title
+            price=meta.get("product:price:amount") or meta.get("og:price:amount")
+            currency=meta.get("product:price:currency") or meta.get("og:price:currency")
+            if (price and currency and old._photo_code_match(pn,page_title)
+                and meta.get("og:type","").lower() in ("product","product.item")
+                and engine._compatible(title,page_title,brand)):
+                p={**p,"offers":{"@type":"Offer","price":price,"priceCurrency":currency,
+                    "availability":meta.get("product:availability",""),"itemCondition":meta.get("product:condition","")}}
         rows.append({"url":url,"title":title[:160],"manufacturer":brand[:80],"mpn":mpn,"product":p})
     # Product-specific OpenGraph metadata is a valid independent source when
     # JSON-LD is absent, not when an explicit conflicting Product node exists.
