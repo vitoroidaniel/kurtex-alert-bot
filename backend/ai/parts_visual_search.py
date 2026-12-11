@@ -46,7 +46,8 @@ _SEARCH_SLOTS = BoundedSemaphore(2)
 
 
 def enabled():
-    return os.getenv("PARTS_VISUAL_V2", "").strip().lower() in ("1", "true", "yes", "on")
+    from backend.ai import parts_engine_v3
+    return parts_engine_v3.enabled() or os.getenv("PARTS_VISUAL_V2", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def supplier_host(url):
@@ -549,6 +550,9 @@ def image_signature(jpeg):
 
 
 def search(part_number, name, manufacturer, candidates, web_results=(), source_urls=(), *, force=False, cross_refs=(), review=None):
+    from backend.ai import parts_engine_v3
+    if parts_engine_v3.enabled():
+        return parts_engine_v3.search(part_number,name,manufacturer,candidates,web_results,source_urls,force=force,cross_refs=cross_refs,review=review)
     from backend.storage import parts_visual_store as registry
     from backend.ai import parts_ai_lookup as old
     known = old.confirmed_identity(part_number, name)

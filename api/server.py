@@ -3453,7 +3453,9 @@ def api_parts_manual_refresh_ai(part_id):
     try:
         changes={}
         web, provider=lookup.search_part_web(pn,name,mfg)
-        web=lookup.exact_identity_evidence(pn,web,name)
+        from backend.ai import parts_engine_v3
+        if mode != "photos" or not parts_engine_v3.enabled():
+            web=lookup.exact_identity_evidence(pn,web,name)
         image_provider = None
         review_candidates = []
         if mode=="photos":

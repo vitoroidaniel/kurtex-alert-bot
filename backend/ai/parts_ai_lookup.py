@@ -557,6 +557,13 @@ def search_part_images(
     limit: int = 8,
 ) -> tuple[list[dict], str]:
     """Multi-query Serper Google Images lookup tuned for high-precision heavy-duty part product photos."""
+    from backend.ai import parts_providers, parts_engine_v3
+    if parts_engine_v3.enabled() and parts_providers.cloudflare_configured():
+        query = (str(part_number or "") + " " + str(manufacturer or "") + " truck part product catalog").strip() if part_number else (str(name or "") + " " + str(manufacturer or "") + " truck part").strip()
+        rows, status = parts_providers.cloudflare_web(query)
+        if rows:
+            return rows, "cloudflare_web"
+        logger.info("Parts v3 Cloudflare search fallback: %s", status)
     api_key = os.getenv("SERPER_API_KEY", "").strip()
     if not api_key and not search_provider_configured():
         return [], "serper_not_configured"
@@ -1453,6 +1460,8 @@ def enrich_part_with_ai(
         if img_fut:
             photos, img_provider = img_fut.result()
 
+    # Keep discovery separate from identity evidence; a listing may omit the SKU in the snippet.
+    discovery_web_results = list(web_results)
     # Identity precedes technical descriptions, prices and image validation.
     if pn:
         parsed_user_pages = exact_identity_evidence(pn, parsed_user_pages, nm)
@@ -1839,9 +1848,10 @@ def enrich_part_with_ai(
             _add_final_photo(ep)
 
     photos = final_photos[:8]
-    if visual_v2 and (known or all_web_evidence or not pn):
+    from backend.ai import parts_engine_v3
+    if visual_v2 and (known or all_web_evidence or not pn or parts_engine_v3.enabled()):
         try:
-            photos = parts_visual_search.search(target_pn, str(draft.get("name") or nm)[:160], str(draft.get("manufacturer") or mfg)[:80], photos + [{"image_url":q["image_url"],"source_url":q.get("url",""),"title":q.get("title",""),"source":q.get("source","")} for q in shopping_results if q.get("image_url")], web_results + [{"url":q.get("url","")} for q in shopping_results], user_urls, force=force_visual)
+            photos = parts_visual_search.search(target_pn, str(draft.get("name") or nm)[:160], str(draft.get("manufacturer") or mfg)[:80], photos + [{"image_url":q["image_url"],"source_url":q.get("url",""),"title":q.get("title",""),"source":q.get("source","")} for q in shopping_results if q.get("image_url")], (discovery_web_results if parts_engine_v3.enabled() else web_results) + [{"url":q.get("url","")} for q in shopping_results], user_urls, force=force_visual)
         except Exception:
             logger.exception("Visual v2 lookup failed")
             photos = []
