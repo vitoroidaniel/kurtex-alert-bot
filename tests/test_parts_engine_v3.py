@@ -81,3 +81,21 @@ class PartsEngineV3Tests(unittest.TestCase):
         self.assertEqual(result,previous)
         self.assertEqual(review[0]["verification"],"unverified")
         save.assert_not_called()
+
+    def test_product_metadata_exact_page_path_without_code_in_title(self):
+        html='<title>Height Control Valve</title><meta property="og:type" content="product"><meta property="og:image" content="https://shop.example/valve.jpg">'
+        self.assertEqual(len(engine.extract_product_images(html,"https://shop.example/product/test-001","TEST-001","Leveling Valve")),1)
+        self.assertEqual(engine.extract_product_images(html,"https://shop.example/product/test-002","TEST-001","Leveling Valve"),[])
+
+    def test_image_search_recovers_supplier_page_before_review(self):
+        from backend.ai import parts_ai_lookup as old, parts_visual_search as visual
+        from backend.storage import parts_visual_store as registry
+        p={"image_url":"https://shop.example/valve.jpg","source_url":"https://shop.example/product/test-001","title":"TEST-001 Leveling Valve","verification":"source_matched","_evidence":"mpn"}
+        def load(url,*args):
+            return [p] if url==p["source_url"] else []
+        review=[]
+        with patch.object(old,"confirmed_identity",return_value=None),patch.object(registry,"get_gallery",return_value=None),patch.object(registry,"save_gallery") as save,patch.object(engine,"page_images",side_effect=load),patch.object(engine,"image_previews",return_value=[p]),patch.object(visual,"prepare_image",return_value=(b"jpeg","digest",300,300)):
+            result=engine.search("TEST-001","Leveling Valve","",[],[{"url":"https://shop.example/other"}],review=review)
+        self.assertEqual(len(result),1)
+        self.assertEqual(review,[])
+        save.assert_called_once()

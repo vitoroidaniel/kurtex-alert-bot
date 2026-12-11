@@ -103,12 +103,13 @@ def extract_product_images(html,url,pn,name,manufacturer=""):
     # title and component; do not treat arbitrary page/gallery images as exact.
     if not products and not out:
         title=parser.meta.get("og:title") or parser.title
+        page_code=old._photo_code_match(pn,title) or old._photo_code_match(pn,urlsplit(url).path)
         if (parser.meta.get("og:type","").lower()=="product" and
-                old._photo_code_match(pn,title) and component_agrees(name,title,manufacturer) and
+                page_code and component_agrees(name,title,manufacturer) and
                 _compatible(name,title,manufacturer) and parser.meta.get("og:image")):
             out.append(_candidate(urljoin(url,parser.meta["og:image"]),url,pn,title,"product_meta"))
         for image,alt in parser.images:
-            if (old._photo_code_match(pn,title) and old._photo_code_match(pn,alt) and
+            if (page_code and old._photo_code_match(pn,alt) and
                     component_agrees(name,title,manufacturer) and component_agrees(name,alt,manufacturer) and
                     _compatible(name,alt,manufacturer)):
                 out.append(_candidate(image,url,pn,alt,"image_alt"))
@@ -220,11 +221,38 @@ def search(pn,name,manufacturer,candidates,web_results=(),source_urls=(),*,force
         with ThreadPoolExecutor(max_workers=4) as pool:
             checked=[r for r in pool.map(check,unique[:16]) if r]
         accepted=list({digest:p for digest,p in checked}.values())[:6]
+        previews=[]
+        recovery_urls=[]
+        if not accepted:
+            # Image search can discover product pages that organic search missed.
+            # Re-open those pages and establish product-level evidence instead of
+            # treating all image search hits as permanently unverified.
+            previews=list(candidates or [])+list(web_results or [])+image_previews(pn,name,manufacturer)
+            ranked=[]
+            seen_urls=set(urls[:6])
+            for raw in previews:
+                u=str(raw.get("source_url") or raw.get("url") or "")
+                title=str(raw.get("title") or "")
+                if (u in seen_urls or not providers.public_https(u) or not visual.eligible_source(u)
+                        or old._is_category_or_search_url(u) or not _compatible(name,title,manufacturer)):
+                    continue
+                exact=old._photo_code_match(pn,title) or old._photo_code_match(pn,urlsplit(u).path)
+                if not exact and not visual.component_agrees(name,title,manufacturer):
+                    continue
+                seen_urls.add(u)
+                ranked.append((not exact,not visual.supplier_host(u),u))
+            recovery_urls=[u for _,__,u in sorted(ranked)[:4]]
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                recovered=[p for group in pool.map(lambda u:page_images(u,pn,name,manufacturer),recovery_urls) for p in group]
+            recovery_unique=list({p["image_url"]:p for p in recovered}.values())
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                checked=[r for r in pool.map(check,recovery_unique[:12]) if r]
+            accepted=list({digest:p for digest,p in checked}.values())[:6]
+            log.info("Parts v3 image recovery: pages=%d bound=%d accepted=%d",len(recovery_urls),len(recovery_unique),len(accepted))
         if accepted:
             registry.save_gallery(pn,name,manufacturer,accepted)
         elif review is not None:
             # Never persist preview hits, even if their title looks exact.
-            previews=list(candidates or [])+list(web_results or [])+image_previews(pn,name,manufacturer)
             seen=set()
             for raw in previews:
                 p=_review(raw,pn,name,manufacturer)
@@ -233,7 +261,7 @@ def search(pn,name,manufacturer,candidates,web_results=(),source_urls=(),*,force
                     if len(review)>=12:
                         break
         log.info("Parts v3: pages=%d bound=%d accepted=%d review=%d elapsed_ms=%d",
-                 min(len(urls),6),len(unique),len(accepted),len(review or []),int((time.monotonic()-started)*1000))
+                 min(len(urls),6)+len(recovery_urls),len(unique),len(accepted),len(review or []),int((time.monotonic()-started)*1000))
         return accepted or cached
     finally:
         _SLOTS.release()
