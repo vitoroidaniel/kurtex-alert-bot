@@ -29,6 +29,8 @@ on:
       - 'tests/test_parts_import_jobs.py'
       - 'api/server.py'
       - 'tests/test_parts_manual.py'
+      - 'scripts/audit_parts_recovery.py'
+      - 'tests/test_parts_recovery_audit.py'
       - '.github/workflows/parts-manual.yml'
   workflow_dispatch:
 jobs:
