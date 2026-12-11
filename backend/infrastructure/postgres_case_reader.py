@@ -110,6 +110,13 @@ class PostgresCaseReader:
             rows=conn.execute(sql.SQL("SELECT data_json FROM {} WHERE {} ORDER BY opened_at DESC NULLS LAST,id LIMIT %s").format(self.cases,where),[*args,limit]).fetchall()
         return [normalize(json.loads(r["data_json"])) for r in rows]
 
+    def team_case_candidates(self, agent_id):
+        """Use the indexed assignee projection; do not hydrate other agents' histories."""
+        if type(agent_id) is not int or not 0<agent_id<2**63:raise ValueError("Invalid agent query")
+        with self.pg.transaction(read_only=True) as conn:
+            rows=conn.execute(sql.SQL("SELECT data_json FROM {} WHERE agent_id=%s ORDER BY opened_at DESC NULLS LAST,id").format(self.cases),(agent_id,)).fetchall()
+        return [normalize(json.loads(row["data_json"])) for row in rows]
+
     def export_cases(self):
         """Canonical records for lossless CSV export, not display projections."""
         with self.pg.transaction(read_only=True) as conn:

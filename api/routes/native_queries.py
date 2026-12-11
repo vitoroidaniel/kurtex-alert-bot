@@ -75,7 +75,7 @@ def register(app,services,ai):
         if actor["role"] not in ("developer","super_admin"):return jsonify(error="forbidden"),403
         from backend.infrastructure.postgres_case_reader import PostgresCaseReader
         active=[];done=[]
-        for c in load():
+        for c in services.cases.team_case_candidates(user_id):
             if str(c.get("agent_id") or "")!=str(user_id) or not is_maintenance_report(c) or c.get("board_hidden"):continue
             if actor["role"]!="developer" and (testing(c) or history_test(c)):continue
             if PostgresCaseReader.active_board_case(c):active.append(c)

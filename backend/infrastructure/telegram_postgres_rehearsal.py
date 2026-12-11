@@ -48,7 +48,7 @@ class OfflineTelegram(BaseRequest):
         return 200, json.dumps({"ok": True, "result": result}).encode()
 
 
-async def exercise(pg, import_id, root):
+async def exercise(pg, import_id, root, *, case_id='synthetic-case-1', standalone=True):
     from bot_app.handlers.report_handler import CONFIRM
     from bot_app.postgres_persistence import PostgresPersistence
     from bot_app.postgres_runtime import build_postgres_application, postgres_services
@@ -56,7 +56,6 @@ async def exercise(pg, import_id, root):
 
     services = postgres_services(pg, import_id)
     assert services.roster.add_user(101, "Fixture Agent", "fixture_agent", "agent")
-    case_id = "synthetic-case-1"
     handler = "kurtex_telegram_report_v1"
     draft = {"report_case_id": case_id, "report": {"vehicle_type": "truck", "unit_number": "QA-100",
                                                   "driver": "Fixture Driver", "issue": "Fixture repair"}}
@@ -104,8 +103,9 @@ async def exercise(pg, import_id, root):
     assert services.tokens.consume_code(code, 101) is None
     track_message(root / "unused-path", 101, 42)
     assert due_messages(root / "unused-path") == []
-    assert get_on_shift_state()["using_fallback"] is True
-    assert [admin["id"] for admin in get_all_admins()] == [101]
+    if standalone:
+        assert get_on_shift_state()["using_fallback"] is True
+        assert [admin["id"] for admin in get_all_admins()] == [101]
     assert not (root / "unused-path").exists()
 
 

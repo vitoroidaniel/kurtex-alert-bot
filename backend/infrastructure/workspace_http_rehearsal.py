@@ -984,7 +984,11 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     summary=require_status(developer.get("/api/case-summary?id=synthetic-case-1"),200)
     assert summary["ai"] is False and isinstance(summary["summary"],str)
     require_status(developer.get("/api/parts-manual/similar-cases?part_number=NOT-A-REAL-PART"),200)
-    team=require_status(developer.get("/api/developer/users/101/cases"),200)
+    from unittest.mock import patch
+    expected=[c for c in services.cases.report_candidates() if str(c.get("agent_id") or "")=="101"]
+    assert services.cases.team_case_candidates(101)==expected
+    with patch.object(services.cases,"report_candidates",side_effect=AssertionError("Unexpected full history scan")):
+        team=require_status(developer.get("/api/developer/users/101/cases"),200)
     assert team["ok"] and isinstance(team["active_cases"],list)
     assert require_status(client.get("/"),200)["application_ready"] is False
     shops=require_status(client.get("/api/workspace/shops"),200)
@@ -997,6 +1001,7 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     print("[NATIVE API ROUTE INVENTORY] "+json.dumps(report,sort_keys=True))
     require_status(client.get("/logout"),302)
     require_status(client.get("/api/cases"),401)
+    return app,services
 
 
 def verify_board_management(pg,cases_schema,core_schema):
@@ -1149,10 +1154,12 @@ def run():
             verify_support(pg,core_schema,security_schema)
             verify_realtime(pg,cases_schema,core_schema,security_schema,redis_url,private_only)
             verify_knowledge_worker(pg,cases_schema,core_schema)
-            verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema)
+            app,services=verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema)
             verify_board_management(pg,cases_schema,core_schema)
             verify_native_telegram(pg,cases_schema,core_schema,security_schema)
             verify_recovery(pg,cases_schema,core_schema)
+            from backend.infrastructure.cross_service_rehearsal import verify as verify_cross_service
+            verify_cross_service(pg,services,app,Path(directory),redis_url,private_only)
         finally:
             with pg.transaction() as conn:
                 for schema in ("kurtex_sheets_"+suffix,"kurtex_ai_"+suffix,aux_schema, security_schema, cases_schema, core_schema):
