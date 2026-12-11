@@ -550,7 +550,17 @@ def verify_native_attachments(pg,cases_schema,core_schema):
 
 
 def verify_support(pg,core_schema,security_schema):
-    from api.routes import native_support,notifications
+    from api.routes import native_support,native_remaining,notifications
+    import io
+    class FixtureFiles:
+        def __init__(self):self.items={}
+        def put(self,raw,mime):
+            key=secrets.token_hex(20)+'.pdf';self.items[key]=raw;return key
+        def read(self,key,limit):
+            raw=self.items[key]
+            if len(raw)>limit:raise OverflowError()
+            return raw
+    files=FixtureFiles()
     services=SimpleNamespace(roster=PostgresRoster(pg,core_schema),
         accounts=PostgresBoardPreferences(pg,core_schema),
         security=PostgresWebSecurity(pg,security_schema),
@@ -563,7 +573,8 @@ def verify_support(pg,core_schema,security_schema):
         ("DELETE","api_native_support_item"),("POST","api_native_support_messages"),
         ("POST","api_native_support_releases"),("POST","api_notification_seen"),("POST","api_notifications_seen_all"),
         ("POST","api_native_support_private_notes"),("PATCH","api_native_support_private_note_item")))
-    native_support.register(app,services)
+    native_support.register(app,services,support_files=files)
+    native_remaining.register(app,services,support_files=files)
     notifications.register(app,None,lambda:str(g.native_actor["id"]),lambda:g.native_actor["role"]=="developer",repository=services.accounts)
     def signed(uid):
         client=app.test_client()
@@ -588,6 +599,14 @@ def verify_support(pg,core_schema,security_schema):
     require_status(manager.post(url+"/messages",json={"message":"Checking the issue"},headers=mh),200)
     require_status(agent.post(url+"/messages",json={"message":"More details"},headers=ah),200)
     assert len(require_status(agent.get(url+"/messages"),200)["items"])==2
+    pdf=b"%PDF-1.7\nfixture"
+    require_status(other.post(url+"/messages",data={"file":(io.BytesIO(pdf),"fixture.pdf")},headers=oh),404)
+    assert not files.items
+    require_status(agent.post(url+"/messages",data={"file":(io.BytesIO(b"invalid"),"fixture.pdf")},headers=ah),415)
+    attachment=require_status(agent.post(url+"/messages",data={"file":(io.BytesIO(pdf),"fixture.pdf")},headers=ah),200)["item"]
+    media=url+"/media/"+str(attachment["id"])
+    assert agent.get(media).data==pdf
+    require_status(other.get(media),404)
     notes="/api/dashboard/support/"+fid+"/private-notes"
     require_status(agent.get(notes),403)
     nid=require_status(developer.post(notes,json={"body":"Private diagnostic note"},headers=dh),201)["id"]
@@ -595,6 +614,9 @@ def verify_support(pg,core_schema,security_schema):
     updated=require_status(manager.patch(notes+"/"+str(nid),json={"pinned":True,"vote":1},headers=mh),200)["items"][0]
     assert updated["pinned"]==1 and updated["likes"]==1 and updated["my_vote"]==1
     assert require_status(developer.patch(notes+"/"+str(nid),json={"body":"Updated diagnostic note"},headers=dh),200)["items"][0]["body"]=="Updated diagnostic note"
+    note_file=require_status(developer.post(notes,data={"file":(io.BytesIO(pdf),"private.pdf")},headers=dh),201)["id"]
+    assert developer.get(notes+"/"+str(note_file)+"/file").data==pdf
+    require_status(agent.get(notes+"/"+str(note_file)+"/file"),403)
     require_status(agent.get(notes),403)
     assert all("Private diagnostic" not in x["message"] for x in require_status(agent.get(url+"/messages"),200)["items"])
     require_status(manager.patch(url,json={"status":"resolved"},headers=mh),400)
