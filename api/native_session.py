@@ -10,7 +10,7 @@ import re
 from flask import g, jsonify, request, session
 
 SAFE_METHODS = frozenset(("GET", "HEAD", "OPTIONS"))
-PUBLIC_HEALTH = frozenset(("health", "preview_infrastructure", "preview_not_ready", "native_index", "native_production_ready"))
+PUBLIC_HEALTH = frozenset(("health", "preview_infrastructure", "preview_not_ready", "native_index", "native_production_ready", "static"))
 
 
 AUTH_REHEARSAL = frozenset((

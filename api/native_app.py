@@ -6,6 +6,7 @@ or fake authentication. Production serving and writes remain prohibited until
 all existing endpoint contracts are connected.
 """
 from flask import Flask, g, jsonify, redirect
+from pathlib import Path
 from api.native_session import register_session_guard
 from api.routes import native_attachments, native_team, parts_import, native_support
 from api import native_chat
@@ -90,7 +91,8 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
     if not isinstance(services,NativeServices):
         raise TypeError("Native application services required")
     # Independent of legacy application startup. No generated signing keys.
-    app=Flask(__name__,static_folder=None)
+    root=Path(__file__).resolve().parents[1]
+    app=Flask(__name__,static_folder=str(root/'static') if production else None,template_folder=str(root/'templates'))
     if session_secret is not None:
         if not isinstance(session_secret,str) or len(session_secret)<32:
             raise ValueError("Existing session signing key required")

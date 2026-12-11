@@ -49,6 +49,9 @@ class RedisPresence:
         self.index = self.cache.key("presence:index")
         self.sequence = self.cache.key("presence:sequence")
 
+    def key(self, key):
+        return self.cache.key(key)
+
     def heartbeat(self, session_id, record):
         now = time.time()
         item = dict(record, updated_at=now)
