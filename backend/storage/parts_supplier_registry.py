@@ -29,6 +29,8 @@ def init(db):
     db.execute("CREATE TABLE IF NOT EXISTS parts_supplier_migrations (id TEXT PRIMARY KEY)")
     if db.execute("INSERT OR IGNORE INTO parts_supplier_migrations VALUES ('initial-v1')").rowcount:
         db.executemany("INSERT OR IGNORE INTO parts_suppliers(domain,adapter) VALUES (?,?)",[(d,"generic") for d in INITIAL_DOMAINS])
+    if db.execute("INSERT OR IGNORE INTO parts_supplier_migrations VALUES ('reviewed-air-spring-sources-v2')").rowcount:
+        db.executemany("INSERT OR IGNORE INTO parts_suppliers(domain,adapter) VALUES (?,?)",[(d,"generic") for d in ("truckspring.com","firestoneairide.com")])
 
 def policies():
     global _CACHE

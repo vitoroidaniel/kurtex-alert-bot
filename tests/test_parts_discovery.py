@@ -50,3 +50,11 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertIsNone(registry.domain_for(b["url"]))
             finally:
                 db.close_all_connections()
+
+    def test_corroboration_uses_labeled_mpn_not_arbitrary_mentions(self):
+        from backend.ai import parts_intelligence as intel
+        a={"title":"TEST-123 Air Spring","url":"https://truckspring.com/products/test-123.aspx"}
+        b={"title":"Air Spring","url":"https://fleetpride.com/parts/opaque","snippet":"Brand: Example | MPN #: TEST-123"}
+        self.assertIsNotNone(intel.corroborate_identity("TEST-123",[a,b]))
+        self.assertIsNone(intel.corroborate_identity("TEST-123",[a,{**b,"snippet":"Compatible with TEST-123"}]))
+        self.assertFalse(intel.listing_matches("TEST-123",{**a,"snippet":"MPN: TEST-1234"}))

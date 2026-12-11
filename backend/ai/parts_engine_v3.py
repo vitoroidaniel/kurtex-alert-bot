@@ -217,7 +217,11 @@ def select_supplier_previews(pn,name,manufacturer,previews,*,persist=True,reject
             continue
         if not visual.supplier_host(url) or not visual.eligible_source(url) or old._is_category_or_search_url(url):
             continue
-        if not old._photo_code_match(pn,title) or not visual.component_agrees(name,title,manufacturer) or not _compatible(name,title,manufacturer):
+        from backend.ai.parts_intelligence import listing_matches
+        exact_title=old._photo_code_match(pn,title)
+        exact_image=old._photo_code_match(pn,urlsplit(image).path)
+        exact_listing=listing_matches(pn,{**raw,"url":url})
+        if not (exact_listing and (exact_title or exact_image)) or not visual.component_agrees(name,title,manufacturer) or not _compatible(name,title,manufacturer):
             continue
         if re.search(r"\b(?:fits|compatible with|replacement for|for use with)\b",title,re.I):
             continue

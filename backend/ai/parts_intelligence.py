@@ -106,6 +106,26 @@ def resolve_identity(pn,rows):
             "sources":[{"title":r["title"],"url":r["url"],"source":urlsplit(r["url"]).hostname} for r in rows[:8]]}
 
 
+def listing_matches(pn,row):
+    """Exact listing identity from title, product URL or an explicitly labelled MPN.
+
+    A number mentioned in arbitrary description text is not a product identifier.
+    Reject conflicting explicit MPNs even if a title contains the requested code.
+    """
+    from backend.ai import parts_ai_lookup as old
+    title=str(row.get("title") or "")
+    url=str(row.get("url") or row.get("source_url") or "")
+    snippet=str(row.get("snippet") or "")
+    attrs=row.get("attributes") or {}
+    codes=[]
+    if isinstance(attrs,dict):
+        codes.extend(str(v).strip() for k,v in attrs.items() if str(k).lower().strip() in ("mpn","manufacturer part number"))
+    codes.extend(re.findall(r"\b(?:MPN|manufacturer part number)\s*(?:#|:|=)\s*([A-Za-z0-9][A-Za-z0-9._/-]{3,40})(?![A-Za-z0-9._/-])",snippet,re.I))
+    if codes:
+        return all(old.normalize_part_number(c)==old.normalize_part_number(pn) for c in codes)
+    return old._photo_code_match(pn,title) or old._photo_code_match(pn,urlsplit(url).path)
+
+
 def corroborate_identity(pn,rows):
     """Fallback for catalogs without accessible Product markup: two independent
     recognized supplier titles, an exact identifier and the same component family.
@@ -116,7 +136,7 @@ def corroborate_identity(pn,rows):
     for r in rows:
         title=str(r.get("title") or "")
         url=str(r.get("url") or "")
-        if not visual.supplier_host(url) or old._is_category_or_search_url(url) or not old._photo_code_match(pn,title):
+        if not visual.supplier_host(url) or old._is_category_or_search_url(url) or not listing_matches(pn,r):
             continue
         family=old.component_families(title)
         if len(family)!=1 or not engine._compatible("",title) or re.search(r"\b(?:fits|compatible with|replacement for|for use with)\b",title,re.I):
@@ -130,8 +150,19 @@ def corroborate_identity(pn,rows):
     hits=list(next(iter(groups.values())).values())
     if len(hits)<2:
         return None
-    title=hits[0]["title"][:160]
-    return {"name":title,"manufacturer":"","category":old._guess_category(title),
+    title=next((r["title"] for r in hits if old._photo_code_match(pn,r["title"])),hits[0]["title"])[:160]
+    # Only expose a brand when two independent listings explicitly label the same one.
+    brands=[]
+    for r in hits:
+        attrs=r.get("attributes") or {}
+        brand=next((str(v).strip() for k,v in attrs.items() if str(k).lower().strip() in ("brand","manufacturer")), "") if isinstance(attrs,dict) else ""
+        if not brand:
+            match=re.search(r"\bBrand\s*:\s*([A-Za-z0-9][A-Za-z0-9 .&-]{0,40})(?=\s*(?:\||;|\n|$))",str(r.get("snippet") or ""),re.I)
+            brand=match.group(1).strip() if match else ""
+        if brand:
+            brands.append(brand)
+    manufacturer=brands[0] if len(brands)>=2 and len({b.casefold() for b in brands})==1 else ""
+    return {"name":title,"manufacturer":manufacturer,"category":old._guess_category(title),
             "sources":[{"title":r["title"],"url":r["url"],"source":urlsplit(r["url"]).hostname} for r in hits[:8]],
             "confidence":"corroborated"}
 

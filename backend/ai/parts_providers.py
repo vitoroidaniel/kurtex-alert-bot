@@ -28,7 +28,7 @@ def cloudflare_configured():
 
 def browser_configured():
     return bool(enabled("PARTS_CF_BROWSER") and os.getenv("CLOUDFLARE_ACCOUNT_ID") and
-                os.getenv("CLOUDFLARE_API_TOKEN"))
+                (os.getenv("PARTS_CF_BROWSER_TOKEN") or os.getenv("CLOUDFLARE_API_TOKEN")))
 
 
 def public_https(url):
@@ -48,7 +48,7 @@ def public_https(url):
 def _request(path, payload, service, timeout=8, cap=2_000_000):
     # Never expose tokens or provider response bodies in logs.
     account = os.getenv("CLOUDFLARE_ACCOUNT_ID","").strip()
-    token = os.getenv("CLOUDFLARE_API_TOKEN","").strip()
+    token = (os.getenv("PARTS_CF_BROWSER_TOKEN","").strip() if service=="cloudflare_browser" else "") or os.getenv("CLOUDFLARE_API_TOKEN","").strip()
     if not re.fullmatch(r"[a-fA-F0-9]{32}", account) or not token:
         return None, "not_configured"
     with _LOCK:
@@ -172,7 +172,7 @@ def browser_content(url):
     # This intentionally sacrifices some third-party widgets for safe extraction.
     pattern=r"^https://(?:[a-zA-Z0-9-]+\.)*"+re.escape(domain)+r"(?::443)?(?:/|$)"
     payload={"url":url,"allowRequestPattern":[pattern],"rejectResourceTypes":["image","media","font"],"gotoOptions":{"waitUntil":"domcontentloaded","timeout":10000}}
-    data,status=_request("/browser-run/content",payload,"cloudflare_browser",timeout=15,cap=2_000_000)
+    data,status=_request("/browser-rendering/content",payload,"cloudflare_browser",timeout=15,cap=2_000_000)
     intelligence.event("cloudflare_browser",status,int((time.monotonic()-started)*1000))
     html=data.get("result") if data else None
     return html if isinstance(html,str) and len(html)<=2_000_000 else None
