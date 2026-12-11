@@ -43,7 +43,50 @@ def create_validation_app(services, *, session_secret, bot_token, render_login, 
                        test_writes=test_writes,login=(bot_token,render_login),ai_provider=ai_provider,telegram_provider=telegram_provider,telegram_queue=telegram_queue,support_files=support_files,part_search=part_search,bot_health=bot_health)
 
 
-def _create_app(services, *, session_secret=None, attachment_storage=None, presence=None, test_writes=(), login=None, ai_provider=None, telegram_provider=None, telegram_queue=None, support_files=None, part_search=None, bot_health=None):
+def create_production_app(pg, *, import_id, manifest, release_sha, session_secret, bot_token, render_login,
+                          media, attachment_storage, presence, ai_provider, telegram_provider,
+                          support_files, part_search, bot_health, readiness_probe):
+    """Construct the writable WSGI application only after final acceptance.
+    
+    No test-mode authentication, fallback database, implicit provider, or automatic
+    promotion. The release runner must supply verified external adapters.
+    """
+    from backend.core.role_policy import ROLE_PERMISSION_DEFAULTS,ROLE_PERMISSION_PAGES
+    from backend.infrastructure.native_release_gate import verify_release,verify_route_contracts
+    import os
+    if os.environ.get("KURTEX_RUNTIME")!="native-api-production" or os.environ.get("RAILWAY_SERVICE_NAME")!="kurtex-api":
+        raise RuntimeError("Explicit independent production API role required.")
+    if not isinstance(session_secret,str) or len(session_secret)<32 or not isinstance(bot_token,str) or not bot_token:
+        raise RuntimeError("Existing session signing key and Telegram verification token required.")
+    required=((media,("put_blob","read_blob")),(attachment_storage,("put_verified","signed_read","signed_upload","staged_bytes","direct_enabled")),
+              (presence,("heartbeat","issue_ticket","consume_ticket","cursor")),(ai_provider,("configured","_cf_ai")),
+              (telegram_provider,("download","avatar","get_me")),(support_files,("read",)))
+    if any(obj is None or any(not callable(getattr(obj,k,None)) for k in methods) for obj,methods in required):
+        raise RuntimeError("Native production providers are incomplete.")
+    if not all(callable(x) for x in (render_login,part_search,bot_health,readiness_probe)) or not ai_provider.configured():
+        raise RuntimeError("Native production provider configuration is incomplete.")
+    writes=verify_release(pg,import_id,manifest,release_sha)
+    services=NativeServices._compose(pg,import_id,media,ROLE_PERMISSION_DEFAULTS,ROLE_PERMISSION_PAGES,presence)
+    app=_create_app(services,session_secret=session_secret,attachment_storage=attachment_storage,presence=presence,
+        test_writes=writes,login=(bot_token,render_login),ai_provider=ai_provider,telegram_provider=telegram_provider,
+        support_files=support_files,part_search=part_search,bot_health=bot_health,production=True)
+    verify_route_contracts(app,writes)
+    def ready():
+        try:
+            with pg.transaction(read_only=True) as conn:
+                conn.execute("SELECT 1").fetchone()
+            return readiness_probe() is True
+        except Exception:
+            return False
+    if not ready():
+        raise RuntimeError("Production dependency readiness failed.")
+    app.add_url_rule("/health/ready","native_production_ready",
+        lambda: (jsonify(application_ready=ok,role="native-api-production"),200 if ok else 503)
+        if (ok:=ready()) is not None else (jsonify(application_ready=False),503),methods=["GET"])
+    return app
+
+
+def _create_app(services, *, session_secret=None, attachment_storage=None, presence=None, test_writes=(), login=None, ai_provider=None, telegram_provider=None, telegram_queue=None, support_files=None, part_search=None, bot_health=None, production=False):
     if not isinstance(services,NativeServices):
         raise TypeError("Native application services required")
     # Independent of legacy application startup. No generated signing keys.
@@ -56,7 +99,10 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
                       SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE="Lax")
     app.extensions["kurtex_native_services"]=services
 
-    if login is not None:app.config['TESTING']=True
+    if production and (login is None or isinstance(services.cases.pg,ReadOnlyTransactions)):
+        raise RuntimeError('Production requires writable native services and real login.')
+    app.config['NATIVE_PRODUCTION']=production
+    if login is not None and not production:app.config['TESTING']=True
     register_session_guard(app, services,test_writes=test_writes,test_auth=login is not None)
     if login is not None:register_native_login(app,services,bot_token=login[0],render_login=login[1])
 
@@ -138,7 +184,7 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
 
     @app.get("/health/live")
     def health():
-        return jsonify(role="native-read-rehearsal",application_ready=False)
+        return jsonify(role="native-api-production" if production else "native-read-rehearsal",application_ready=False)
 
     @app.after_request
     def private_response(response):

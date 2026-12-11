@@ -10,7 +10,7 @@ import re
 from flask import g, jsonify, request, session
 
 SAFE_METHODS = frozenset(("GET", "HEAD", "OPTIONS"))
-PUBLIC_HEALTH = frozenset(("health", "preview_infrastructure", "preview_not_ready", "native_index"))
+PUBLIC_HEALTH = frozenset(("health", "preview_infrastructure", "preview_not_ready", "native_index", "native_production_ready"))
 
 
 AUTH_REHEARSAL = frozenset((
@@ -23,7 +23,7 @@ AUTH_REHEARSAL = frozenset((
 
 def register_session_guard(app, services, *, test_writes=(), test_auth=False):
     allowed = frozenset(test_writes)
-    if (allowed or test_auth) and not app.testing:
+    if (allowed or test_auth) and not (app.testing or app.config.get('NATIVE_PRODUCTION') is True):
         raise RuntimeError("Native write rehearsal requires a testing application")
 
     if test_auth:
@@ -40,7 +40,7 @@ def register_session_guard(app, services, *, test_writes=(), test_auth=False):
         endpoint = request.endpoint or ""
         if endpoint in PUBLIC_HEALTH:
             return None
-        if endpoint=="native_workspace_socket" and app.testing:
+        if endpoint=="native_workspace_socket" and (app.testing or app.config.get("NATIVE_PRODUCTION") is True):
             # Socket performs one-time ticket and session verification itself.
             return None
         if test_auth and (request.method, endpoint) in AUTH_REHEARSAL:
@@ -49,7 +49,7 @@ def register_session_guard(app, services, *, test_writes=(), test_auth=False):
             return None
         writing = request.method not in SAFE_METHODS
         if writing and (request.method, endpoint) not in allowed and not (test_auth and endpoint=="mobile_logout"):
-            return jsonify(error="Native rehearsal is read-only"), 503
+            return jsonify(error="Native write contract not enabled"), 503
         if not app.secret_key:
             return jsonify(error="Native rehearsal is not configured to accept sessions"), 503
         authorization=request.headers.get("Authorization","")

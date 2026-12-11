@@ -119,7 +119,7 @@ def register(app,services,presence,slots):
         return frozenset(values) if isinstance(values,(tuple,list,set)) else frozenset()
     @app.post("/api/workspace/realtime-ticket")
     def api_native_workspace_realtime_ticket():
-        if not app.testing or presence is None:return jsonify(error="WebSocket transport not enabled."),503
+        if not (app.testing or app.config.get('NATIVE_PRODUCTION') is True) or presence is None:return jsonify(error="WebSocket transport not enabled."),503
         data=request.get_json(silent=True)
         if not isinstance(data,dict) or not valid_origin(data.get("origin"),origins()):
             return jsonify(error="Invalid realtime origin."),400
@@ -133,7 +133,7 @@ def register(app,services,presence,slots):
         return jsonify(ticket=ticket,expires_in=45)
     @sock.route("/ws/workspace")
     def native_workspace_socket(ws):
-        if not app.testing:
+        if not (app.testing or app.config.get('NATIVE_PRODUCTION') is True):
             ws.close()
             return
         serve(ws,services,presence,request.headers.get("Origin",""),origins(),slots)

@@ -43,7 +43,7 @@ def verify_telegram(data, bot_token):
 
 
 def register_native_login(app, services, *, bot_token, render_login):
-    if not app.testing or not isinstance(app.secret_key, str) or len(app.secret_key) < 32:
+    if not (app.testing or app.config.get('NATIVE_PRODUCTION') is True) or not isinstance(app.secret_key, str) or len(app.secret_key) < 32:
         raise RuntimeError("Isolated native authentication rehearsal required")
     def lookup(uid):
         stored = services.roster.get_user(uid)
