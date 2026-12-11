@@ -313,6 +313,9 @@ _PHOTO_OFF_TOPIC = re.compile(
     r"trailer for sale|truck for sale|dealership)\b", re.I)
 _PHOTO_FAMILIES = (
     r"\bslack adjusters?\b", r"\b(?:air springs?|air bags?)\b",
+    r"\bpurge valves?\b", r"\b(?:air brake|relay|quick release|check|governor) valves?\b",
+    r"\b(?:air compressors?|turbochargers?|water pumps?|fuel pumps?)\b",
+    r"\b(?:shock absorbers?|brake calipers?|brake drums?|brake rotors?)\b",
     r"\bbrake chambers?\b", r"\b(?:air dryers?|desiccant cartridges?)\b",
     r"\b(?:oil|fuel|hydraulic|air|coolant) filters?\b",
     r"\bthermostats?\b", r"\b(?:pressure|temperature|speed) sensors?\b",
@@ -339,6 +342,8 @@ def component_families(text):
     text = re.sub(r"\b(?:fitting|connector)\s+(?:for\s+)?(?:the\s+)?brake chamber\b",
                   "brake chamber fitting", text, flags=re.I)
     families = {p for p in _PHOTO_FAMILIES if re.search(p, text, re.I)}
+    if r"\bpurge valves?\b" in families:
+        families.discard(r"\b(?:air dryers?|desiccant cartridges?)\b")
     if any("fittings?" in p for p in families):
         families.discard(r"\bbrake chambers?\b")
     return families
@@ -381,7 +386,7 @@ def exact_identity_evidence(part_number, rows, name=""):
         actual = component_families(title)
         if expected and actual and expected.isdisjoint(actual):
             continue
-        if name and _is_mismatched_accessory(name, title):
+        if name and normalize_part_number(name) != normalize_part_number(part_number) and _is_mismatched_accessory(name, title):
             continue
         if not name and re.search(r"\b(?:fits|compatible with|replacement for|for use with)\b", title, re.I):
             continue
