@@ -528,7 +528,7 @@ def photo_matches_product(photo: dict, part_number: str, name: str = "", manufac
         return False
     expected = component_families(context)
     actual = component_families(title)
-    if known and (not actual or not expected.intersection(actual)):
+    if known and expected and (not actual or not expected.intersection(actual)):
         return False
     if expected and actual and not expected.intersection(actual):
         return False
@@ -753,7 +753,7 @@ def search_part_web(
                 "_trusted": trusted,
             })
 
-    results.sort(key=lambda r: (0 if _is_distributor_url(r.get("url") or "") else (1 if r.get("_trusted") else 2)))
+    results.sort(key=lambda r: (not (_photo_code_match(pn,r.get("title","")) or _photo_code_match(pn,urlparse(r.get("url") or "").path)), 0 if _is_distributor_url(r.get("url") or "") else (1 if r.get("_trusted") else 2)))
     clean_res = [{k: v for k, v in r.items() if k != "_trusted"} for r in results[:16]]
     if responses and all(d.get("_provider_error") for d in responses):
         return [], "provider_" + str(responses[0]["_provider_error"])
