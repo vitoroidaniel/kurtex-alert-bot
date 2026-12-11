@@ -52,7 +52,7 @@ def verify(pg,services,app,root,redis_url,private):
             response=client.get("/api/workspace/board")
             assert response.status_code==200,(kind,response.status_code)
             payload=response.get_json()
-            assert any(c["id"]==cid for c in payload["cases"]),kind
+            assert any(c.get("full_id")==cid for c in payload["cases"]),kind
             return round((time.perf_counter()-started)*1000,2)
         with ThreadPoolExecutor(max_workers=3) as pool:
             latency=list(pool.map(observe,clients.items()))
