@@ -32,7 +32,7 @@
     <div class="login-card">
       <div class="card-kicker">YOUR OPERATIONS WORKSPACE</div>
       <div class="kurtex-account-flow" data-view="{{ view }}">
-      {% if view == 'choose' or method == 'code' %}<a class="back-link" href="{{ url_for('login', method='telegram') }}"><i class="ph ph-arrow-left"></i> Telegram sign-in</a>{% endif %}
+      {% if view == 'choose' or method == 'code' %}<a class="back-link" href="{{ url_for(login_endpoint|default('login'), method='telegram') }}"><i class="ph ph-arrow-left"></i> Telegram sign-in</a>{% endif %}
       {% if view == 'choose' %}
         <header class="auth-heading"><h2>Choose an account</h2><p>Select a profile to continue to Kurtex.</p></header>
         {% if error %}<div class="auth-error" role="alert"><i class="ph ph-warning-circle"></i><span>We couldn't complete sign-in. Please choose an account and try again.</span></div>{% endif %}
@@ -47,7 +47,7 @@
                 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="account" value="{{ account.id }}">
                 <button type="submit" class="account-link">
               {% else %}
-              <a class="account-link" href="{{ url_for('login', account=account.id) }}">
+              <a class="account-link" href="{{ url_for(login_endpoint|default('login'), account=account.id) }}">
               {% endif %}
                 <span class="avatar" aria-hidden="true">{{ account.name[:1]|upper }}</span>
                 <span class="account-info"><strong>{{ account.name }}</strong><small>{% if account.username %}@{{ account.username.lstrip('@') }}{% else %}Telegram account{% endif %}</small></span>
@@ -59,7 +59,7 @@
               </form>
             </div>
             {% endfor %}
-            <a class="account-add" href="{{ url_for('login', account='new', method='code') }}"><span class="avatar add-avatar"><i class="ph ph-plus"></i></span><span class="account-info"><strong>Use another account</strong><small>Add a different Telegram profile</small></span><i class="ph ph-caret-right account-arrow"></i></a>
+            <a class="account-add" href="{{ url_for(login_endpoint|default('login'), account='new', method='code') }}"><span class="avatar add-avatar"><i class="ph ph-plus"></i></span><span class="account-info"><strong>Use another account</strong><small>Add a different Telegram profile</small></span><i class="ph ph-caret-right account-arrow"></i></a>
           </div>
         </div>
         {% if accounts %}<form action="/auth/forget-accounts" method="post" class="forget-all"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit"><i class="ph ph-trash"></i> Remove all saved accounts</button></form>{% endif %}
@@ -75,8 +75,8 @@
             <div class="telegram-widget" id="telegramLogin"><span id="telegramStatus" role="status">Loading Telegram sign-in…</span><div id="telegramNative" class="telegram-frame"><script async src="https://telegram.org/js/telegram-widget.js?22" data-telegram-login="{{ bot_username }}" data-size="large" data-radius="10" data-userpic="false" data-lang="en" data-onauth="kurtexTelegramAuth(user)" data-request-access="write"></script></div></div>
             <button type="button" id="telegramRetry" class="text-button" hidden><i class="ph ph-arrow-clockwise"></i> Retry Telegram sign-in</button>
             <label class="remember-option"><input id="remember-me" type="checkbox"><span class="remember-copy"><strong>Remember me</strong><small>Keep this account on this browser.</small></span></label>
-            <a class="secondary-action" href="{{ url_for('login', switch=1) }}"><i class="ph ph-users"></i><span>Use another account{% if accounts %} · {{ accounts|length }} saved{% endif %}</span><i class="ph ph-caret-right"></i></a>
-            <a class="text-button" href="{{ url_for('login', account='new', method='code') }}"><i class="ph ph-key"></i> Sign in with a code instead</a>
+            <a class="secondary-action" href="{{ url_for(login_endpoint|default('login'), switch=1) }}"><i class="ph ph-users"></i><span>Use another account{% if accounts %} · {{ accounts|length }} saved{% endif %}</span><i class="ph ph-caret-right"></i></a>
+            <a class="text-button" href="{{ url_for(login_endpoint|default('login'), account='new', method='code') }}"><i class="ph ph-key"></i> Sign in with a code instead</a>
           </div>
           {% else %}
           <form method="post" action="/auth/account-code" class="code-form">
@@ -88,7 +88,7 @@
             <label class="remember-option"><input id="remember-me" name="remember" value="1" type="checkbox" {% if selected %}checked{% endif %}><span class="remember-copy"><strong>Remember me</strong><small>Keep this account on this browser.</small></span></label>
             <button class="primary-action" type="submit">Continue <i class="ph ph-arrow-right"></i></button>
           </form>
-          {% if accounts %}<a class="text-button" href="{{ url_for('login', switch=1) }}">Back to saved accounts</a>{% endif %}
+          {% if accounts %}<a class="text-button" href="{{ url_for(login_endpoint|default('login'), switch=1) }}">Back to saved accounts</a>{% endif %}
           {% endif %}
         {% else %}<div class="auth-error" role="alert">Telegram sign-in is not configured. Contact your administrator.</div>{% endif %}
       {% endif %}

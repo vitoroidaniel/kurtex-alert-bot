@@ -42,7 +42,9 @@ def load(directory,manifest):
     core=next(x for x in inventory(root,manifest)["databases"] if x["name"]=="kurtex.sqlite3")
     source={t["name"]:t for t in core["tables"]}
     from backend.infrastructure.case_domain_migration import TABLES as CASE_TABLES
-    unmapped=set(source)-set(TABLES)-set(CASE_TABLES)-EPHEMERAL
+    from backend.infrastructure.sheets_migration import FLEET, EPHEMERAL as SHEET_EPHEMERAL
+    from backend.infrastructure.auxiliary_domain_migration import PARTS
+    unmapped=set(source)-set(TABLES)-set(CASE_TABLES)-set(FLEET)-set(PARTS)-EPHEMERAL-SHEET_EPHEMERAL
     # Future schema additions must be reviewed, rather than silently excluded.
     if unmapped:raise ValueError("Unmapped core tables: "+",".join(sorted(unmapped)))
     result={}

@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Isolate CI storage
+        run: echo "DATA_DIR=$RUNNER_TEMP/kurtex-ci-data" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -39,3 +41,28 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_document_state.py' -v
 
       - run: python -m unittest discover -s tests -p 'test_bot_instance_lock.py' -v
+      - run: python -m unittest discover -s tests -p 'test_telegram_reliability.py' -v
+      - run: python -m unittest discover -s tests -p 'test_telegram_session_snapshot.py' -v
+      - run: python -m unittest discover -s tests -p 'test_maintenance_report.py' -v
+
+      - run: python -m unittest discover -s tests -p 'test_extracted_operations_routes.py' -v
+      - run: python -m unittest discover -s tests -p 'test_feedback_thread_endpoints.py' -v
+      - run: python -m unittest discover -s tests -p 'test_dashboard_issue_center.py' -v
+      - run: python -m unittest discover -s tests -p 'test_dashboard_release_storage.py' -v
+      - run: python -m unittest discover -s tests -p 'test_support_note_edit.py' -v
+
+      - run: python -m unittest discover -s tests -p 'test_parts_manual.py' -v
+      - run: python -m unittest discover -s tests -p 'test_parts_manual_photos.py' -v
+      - run: python -m unittest discover -s tests -p 'test_parts_import_jobs.py' -v
+      - run: python -m unittest discover -s tests -p 'test_parts_visual_search.py' -v
+      - run: python -m unittest discover -s tests -p 'test_ai_knowledge_documents.py' -v
+      - run: python -m unittest discover -s tests -p 'test_knowledge_index.py' -v
+      - run: python -m unittest discover -s tests -p 'test_report_routes.py' -v
+      - run: python -m unittest discover -s tests -p 'test_case_detail_contract.py' -v
+      - run: python -m unittest discover -s tests -p 'test_home_routes.py' -v
+      - run: python -m unittest discover -s tests -p 'test_ai_chat_lifecycle.py' -v
+      - run: python -m unittest discover -s tests -p 'test_ai_chat_streaming_and_intent.py' -v
+      - run: python -m unittest discover -s tests -p 'test_chat_storage_concurrency.py' -v
+      - run: python -m unittest discover -s tests -p 'test_workspace_configuration.py' -v
+      - run: python -m unittest discover -s tests -p 'test_issue_summary_storage.py' -v
+      - run: python -m unittest discover -s tests -p 'test_sqlite_case_queries.py' -v

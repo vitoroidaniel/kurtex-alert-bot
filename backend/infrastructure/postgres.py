@@ -1,11 +1,20 @@
 """Explicit PostgreSQL connection and transaction boundaries; not a SQLite adapter."""
 from contextlib import contextmanager
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit,parse_qsl
+from psycopg.conninfo import conninfo_to_dict
 
 def validate_url(url, private_only=False):
     parsed=urlsplit(url)
     if parsed.scheme not in ("postgres","postgresql") or not parsed.hostname or not parsed.path.strip("/"):
         raise ValueError("A PostgreSQL connection URL is required")
+    # libpq URI parameters must not override the inspected destination.
+    options=conninfo_to_dict(url)
+    allowed={"sslmode","sslrootcert","sslcert","sslkey","application_name"}
+    keys=[k for k,_ in parse_qsl(parsed.query,keep_blank_values=True,strict_parsing=True)]
+    if parsed.fragment or len(keys)!=len(set(keys)) or any(k not in allowed for k in keys) or any(k in options for k in ("hostaddr","service","options")):
+        raise ValueError("Unexpected PostgreSQL connection override")
+    if options.get("host")!=parsed.hostname or "," in parsed.hostname or options.get("dbname")!=parsed.path.lstrip("/"):
+        raise ValueError("PostgreSQL target mismatch")
     if private_only and not parsed.hostname.endswith(".railway.internal"):
         raise ValueError("Validation requires Railway private networking")
     return url

@@ -4,9 +4,13 @@ import io
 import zipfile
 from datetime import date, datetime
 from flask import Blueprint, jsonify, request, send_file
-from backend.storage import fleet_sheets_store as store
 
-def register(app, actor):
+def register(app, actor, repository=None, user_list=None):
+    if repository is None:
+        from backend.storage import fleet_sheets_store as repository
+    if user_list is None:
+        from backend.storage.user_store import get_all_user_dicts as user_list
+    store = repository
     bp=Blueprint("fleet_sheets",__name__)
 
     def _require_access(sid,user,need="read"):
@@ -115,10 +119,9 @@ def register(app, actor):
                 if user["manager"]:
                     out["access"]=store.get_access(sid)["access"]
                     try:
-                        from backend.storage.user_store import get_all_user_dicts
                         out["users"]=[
                             {"id":str(u["id"]),"name":u.get("name") or f"User {u['id']}","username":u.get("username") or "","role":u.get("role") or "agent"}
-                            for u in sorted(get_all_user_dicts(),key=lambda x:((x.get("name") or "").lower(),str(x.get("id"))))
+                            for u in sorted(user_list(),key=lambda x:((x.get("name") or "").lower(),str(x.get("id"))))
                         ]
                     except Exception:
                         out["users"]=[]

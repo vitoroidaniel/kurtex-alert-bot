@@ -13,7 +13,7 @@ import time
 from urllib.parse import urljoin, urlparse
 import urllib.request
 
-from backend.storage.parts_manual_store import CATEGORIES, clean_payload, normalize_part_number
+from backend.core.parts_manual_rules import CATEGORIES, clean_payload, normalize_part_number
 
 logger = logging.getLogger(__name__)
 
@@ -1192,21 +1192,17 @@ def parse_reference_url(url: str, timeout: float = 5.0) -> dict | None:
     if not _safe_public_url(url):
         return None
     host = (urlparse(url).hostname or "").lower().removeprefix("www.")
-    opener = urllib.request.build_opener(_SafeRedirectHandler())
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-        },
-    )
+    # Use the same address-pinned TLS transport as verified product images.
+    # HTTP links are not fetched; no automatic downgrade or proxy environment.
+    from backend.ai.parts_visual_search import _download
     try:
-        with opener.open(req, timeout=timeout) as resp:
-            ctype = (resp.headers.get("Content-Type") or "").lower()
-            raw = resp.read(600_001)
+        raw, final_url, ctype = _download(url,600000,
+            ("text/html","application/xhtml+xml","application/xml","text/xml","text/plain","application/pdf"),
+            include_content_type=True)
+        url=final_url
+        host=(urlparse(url).hostname or "").lower().removeprefix("www.")
     except Exception as exc:
-        logger.info("User part URL fetch skipped for %s: %s", url, exc)
+        logger.info("User part URL fetch skipped: %s",type(exc).__name__)
         return {
             "url": url,
             "source": host[:80],
@@ -1339,6 +1335,7 @@ def enrich_part_with_ai(
     notes: str = "",
     source_urls=None,
     ai_fn=None,
+    visual_registry=None,
     force_visual=False,
 ) -> dict:
     """Run parallel user-link parsing + web search + Google Images search + AI structured extraction."""
@@ -1740,7 +1737,7 @@ def enrich_part_with_ai(
     photos = final_photos[:8]
     if visual_v2:
         try:
-            photos = parts_visual_search.search(target_pn, str(draft.get("name") or nm)[:160], str(draft.get("manufacturer") or mfg)[:80], photos + [{"image_url":q["image_url"],"source_url":q.get("url",""),"title":q.get("title",""),"source":q.get("source","")} for q in shopping_results if q.get("image_url")], web_results + [{"url":q.get("url","")} for q in shopping_results], user_urls, force=force_visual)
+            photos = parts_visual_search.search(target_pn, str(draft.get("name") or nm)[:160], str(draft.get("manufacturer") or mfg)[:80], photos + [{"image_url":q["image_url"],"source_url":q.get("url",""),"title":q.get("title",""),"source":q.get("source","")} for q in shopping_results if q.get("image_url")], web_results + [{"url":q.get("url","")} for q in shopping_results], user_urls, force=force_visual, registry=visual_registry)
         except Exception:
             logger.exception("Visual v2 lookup failed")
             photos = []
@@ -1780,8 +1777,9 @@ def enrich_part_with_ai(
     })
 
     if visual_v2:
-        from backend.storage.parts_visual_store import present
-        cleaned = present(cleaned)
+        if visual_registry is None:
+            from backend.storage import parts_visual_store as visual_registry
+        cleaned = visual_registry.present(cleaned)
     return {
         "draft": cleaned,
         "ai_used": ai_used,

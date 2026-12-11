@@ -24,7 +24,7 @@ def source_type(url):
     if host=='reddit.com' or host.endswith('.reddit.com') or any(x in host for x in ('forum','truckersreport','truckersnetwork')):return 'community discussion - unverified'
     return 'independent technical source - verify applicability'
 
-def search_research(query,limit=5):
+def search_research(query,limit=5,*,fetch_official=True):
     key=os.getenv('SERPER_API_KEY','').strip();q=technical_query(query)
     if not key:return {'status':'not_configured','results':[]}
     if not q:return {'status':'needs_specific_symptom','results':[]}
@@ -39,14 +39,18 @@ def search_research(query,limit=5):
     for group,ok in responses:
         for item in group:
             url=str(item.get('link') or '')
-            if not url.startswith('https://') or url in seen:continue
+            try:
+                parsed=urlparse(url)
+                valid=parsed.scheme=='https' and bool(parsed.hostname) and not parsed.username and not parsed.password and parsed.port in (None,443) and len(url)<=2000 and not any(ord(c)<32 for c in url)
+            except ValueError:valid=False
+            if not valid or url in seen:continue
             seen.add(url);results.append({'url':url,'title':str(item.get('title') or '')[:180],
                 'snippet':str(item.get('snippet') or '')[:900],'source_type':source_type(url),
                 'evidence_level':'search snippet only; full page not verified'})
     results.sort(key=lambda item:0 if item['source_type']=='manufacturer / official' else 2 if item['source_type'].startswith('community') else 1)
     selected=results[:limit]
     official_indices=[i for i,item in enumerate(selected) if item['source_type']=='manufacturer / official' and len(item.get('snippet') or '')<220][:1]
-    if official_indices:
+    if fetch_official and official_indices:
         selected[official_indices[0]]=official_excerpt(selected[official_indices[0]],q)
     for i,item in enumerate(selected):item['citation']=i+1
     successes=sum(ok for _,ok in responses)

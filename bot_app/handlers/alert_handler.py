@@ -16,8 +16,8 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from backend.core.app_time import parse_timestamp, utc_now
-from backend.core.shift_manager import get_all_admins, get_on_shift_admins
-from backend.storage.case_store import (
+from bot_app.storage import get_all_admins, get_on_shift_admins
+from bot_app.storage import (
     async_assign_case,
     async_create_case,
     async_delete_active_alert,
@@ -26,7 +26,7 @@ from backend.storage.case_store import (
     async_upsert_active_alert,
     load_active_alerts,
 )
-from backend.storage.user_store import is_authorized
+from bot_app.storage import is_authorized
 from bot_app.network import background_telegram
 from bot_app.telegram_utils import (
     concurrent_ack,
@@ -241,7 +241,8 @@ class AlertHandler:
         self._driver_last_alert[driver_id] = alert_id
 
         kb = self._make_kb(self._register_alert(alert_id))
-        recipients = await asyncio.to_thread(lambda: get_on_shift_admins() or get_all_admins())
+        on_duty = await asyncio.to_thread(get_on_shift_admins)
+        recipients = on_duty or await asyncio.to_thread(get_all_admins)
         dm_text = (
             f"🔔 You have been mentioned in <b>{esc_html(chat_title)}</b>\n\n"
             f"👤 <b>Reported by:</b> {esc_html(driver_name)}\n"
@@ -275,6 +276,13 @@ class AlertHandler:
         notified = 0
         if recipients:
             results = await asyncio.gather(*(notify_admin(a) for a in recipients), return_exceptions=True)
+            notified = sum(result is True for result in results)
+
+        if notified == 0 and on_duty:
+            attempted = {admin["id"] for admin in recipients}
+            admins = await asyncio.to_thread(get_all_admins)
+            fallback = [admin for admin in admins if admin["id"] not in attempted]
+            results = await asyncio.gather(*(notify_admin(admin) for admin in fallback), return_exceptions=True)
             notified = sum(result is True for result in results)
 
         await async_upsert_active_alert(alert_id, record)

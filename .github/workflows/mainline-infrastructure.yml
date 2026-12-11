@@ -1,7 +1,7 @@
 name: Mainline infrastructure rehearsal
 on:
   push:
-    branches: [mainline-runtime-validation, mainline-case-domain-rehearsal, mainline-durable-worker, mainline-core-domain-rehearsal, master]
+    branches: [mainline-runtime-validation, mainline-case-domain-rehearsal, mainline-durable-worker, mainline-core-domain-rehearsal, modernization-integration, master]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -r requirements-validation.txt pip-audit
+      - run: python -m pip install -r requirements-validation.txt Flask==3.1.3 "python-telegram-bot[job-queue]==21.7" openpyxl==3.1.5 qrcode==8.2 "Pillow>=13.0,<14" reportlab==4.2.5 flask-sock==0.7.0 pip-audit
       - run: python -m pip_audit -r requirements-validation.txt
       - run: python -m backend.infrastructure.validation_probe
 
@@ -45,3 +45,72 @@ jobs:
       - run: python -m backend.infrastructure.job_rehearsal
 
       - run: python -m backend.infrastructure.core_domain_rehearsal
+
+      - run: python -m backend.infrastructure.document_worker_rehearsal
+
+      - name: Synthetic 50k-case reader benchmark
+        run: python -m backend.infrastructure.synthetic_read_benchmark
+
+      - name: Transactional expense write rehearsal
+        run: python -m backend.infrastructure.expense_write_rehearsal
+
+
+      - name: Historical media reconciliation safety tests
+        run: python -m unittest discover -s tests -p 'test_historical_media_audit.py' -v
+
+      - name: Native workspace HTTP writes and post-import PostgreSQL logical restore
+        env:
+          KURTEX_CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: python -m backend.infrastructure.postgres_restore_rehearsal
+
+      - name: Standalone Telegram PostgreSQL rehearsal
+        run: python -m backend.infrastructure.telegram_postgres_rehearsal
+
+      - name: Verified Smart Lists and Fleet Sheets migration and populated restore rehearsal
+        env:
+          KURTEX_CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: python -m backend.infrastructure.sheets_rehearsal
+
+      - name: AI databases and referenced media rehearsal
+        run: python -m backend.infrastructure.ai_domain_rehearsal
+
+      - name: Full snapshot preflight safety checks
+        run: python -m unittest discover -s tests -p 'test_full_snapshot_rehearsal.py' -v
+
+      - name: Release provider and restored-media manifest tests
+        run: |
+          python -m unittest discover -s tests -p 'test_provider_release_probe.py' -v
+          python -m unittest discover -s tests -p 'test_media_copy_manifest.py' -v
+
+      - name: Maintenance gate and write-freeze safety tests
+        run: python -m unittest discover -s tests -p 'test_release_maintenance.py' -v
+
+      - name: Candidate media preflight safety tests
+        run: python -m unittest discover -s tests -p 'test_candidate_media_preflight.py' -v
+
+      - name: Verified media transfer safety checks
+        run: python -m unittest discover -s tests -p 'test_verified_media_transfer.py' -v
+
+      - name: Legacy support bridge safety checks
+        run: python -m unittest discover -s tests -p 'test_legacy_support_bridge.py' -v
+
+      - name: Final import coordinator bundle and target isolation tests
+        run: python -m unittest discover -s tests -p 'test_final_import_coordinator.py' -v
+
+      - name: Restricted runtime role provisioning and real permission denial tests
+        run: python -m unittest discover -s tests -p 'test_release_roles.py' -v
+
+      - name: Defensive security regression tests (isolated, no network attacks)
+        run: python -m unittest discover -s tests -p 'test_release_security_hardening.py' -v
+
+      - name: Complete synthetic frozen backend bundle coordinator rehearsal
+        run: python -m backend.infrastructure.final_bundle_rehearsal
+
+      - name: Advanced provider probe acceptance contract
+        run: python -m unittest discover -s tests -p 'test_advanced_provider_probe.py' -v
+
+      - name: Native authentication replay and expensive request protection tests
+        run: python -m unittest discover -s tests -p 'test_native_security_policy.py' -v
+
+      - name: Native chat bounded attachment and context contract tests
+        run: python -m unittest discover -s tests -p 'test_native_chat_context.py' -v

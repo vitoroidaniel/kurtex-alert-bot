@@ -6,7 +6,7 @@ from pathlib import Path
 from backend.storage import db
 
 logger=logging.getLogger(__name__)
-ACTIONS={"backup now","backup verify","restore apply","restore preview","access denied","csrf rejected","authenticator enrollment","authenticator verification","session revoke","login throttled","login rejected"}
+ACTIONS={"backup now","backup verify","restore apply","restore preview","access denied","csrf rejected","authenticator enrollment","authenticator verification","session revoke","login throttled","login rejected","telegram assertion replay"}
 
 def record(data_dir, actor_id, action, outcome, case_id=""):
     if action not in ACTIONS or outcome not in ("success","failure","denied"):

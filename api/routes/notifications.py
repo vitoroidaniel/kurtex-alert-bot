@@ -3,11 +3,13 @@ import json
 from flask import jsonify, session
 from backend.storage import db as kurtex_db
 
-def register(app, DATA_DIR, _ai_user_key, _ai_is_trainer):
+def register(app, DATA_DIR, _ai_user_key, _ai_is_trainer, repository=None):
     @app.route("/api/notifications")
     def api_notifications():
         if not session.get("user"):return jsonify({"error":"unauthorized"}),401
         key=_ai_user_key()
+        if repository is not None:
+            return jsonify(repository.list_notifications(key,include_restricted=_ai_is_trainer()))
         with kurtex_db.read_conn(DATA_DIR) as conn:
             rows=conn.execute("SELECT data_json FROM notifications WHERE user_key=? ORDER BY created_at DESC LIMIT 200",(key,)).fetchall()
         items=[json.loads(r["data_json"]) for r in rows]
@@ -19,6 +21,8 @@ def register(app, DATA_DIR, _ai_user_key, _ai_is_trainer):
     def api_notification_seen(nid):
         if not session.get("user"):return jsonify({"error":"unauthorized"}),401
         key=_ai_user_key()
+        if repository is not None:
+            return jsonify(repository.mark_seen(key,nid))
         with kurtex_db.write_tx(DATA_DIR) as conn:
             row=conn.execute("SELECT data_json FROM notifications WHERE id=? AND user_key=?",(nid,key)).fetchone()
             if row:
@@ -30,6 +34,8 @@ def register(app, DATA_DIR, _ai_user_key, _ai_is_trainer):
     def api_notifications_seen_all():
         if not session.get("user"):return jsonify({"error":"unauthorized"}),401
         key=_ai_user_key()
+        if repository is not None:
+            return jsonify(repository.mark_seen(key))
         with kurtex_db.write_tx(DATA_DIR) as conn:
             rows=conn.execute("SELECT id,data_json FROM notifications WHERE user_key=? AND seen=0",(key,)).fetchall()
             for r in rows:

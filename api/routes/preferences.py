@@ -5,15 +5,16 @@ from flask import jsonify, request, session
 def _list(value):
     return value if isinstance(value,list) else []
 
-def register(app):
+def register(app, repository=None):
+    if repository is None:
+        from backend.storage import preference_store as repository
     @app.route("/api/preferences/overview", methods=["GET", "PUT"])
     def api_overview_preferences():
         if not session.get("user"):
             return jsonify({"error": "unauthorized"}), 401
-        from backend.storage.preference_store import get_overview, save_overview
         user_id = session["user"].get("id")
         if request.method == "GET":
-            return jsonify({"overview": get_overview(user_id)})
+            return jsonify({"overview": repository.get_overview(user_id)})
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return jsonify({"error": "Invalid settings payload."}), 400
@@ -31,7 +32,7 @@ def register(app):
             hidden = [x for x in _list(src.get("hidden")) if isinstance(x,str) and x in allowed_widgets]
             metrics = [x for x in _list(src.get("metrics")) if isinstance(x, int) and 0 <= x <= 20]
             clean[device] = {"order": order, "hidden": hidden, "metrics": metrics}
-        save_overview(user_id, clean)
+        repository.save_overview(user_id, clean)
         return jsonify({"ok": True, "overview": clean})
 
 
@@ -52,10 +53,9 @@ def register(app):
     def api_interface_preferences():
         if not session.get("user"):
             return jsonify({"error": "unauthorized"}), 401
-        from backend.storage.preference_store import get_interface, save_interface
         user_id = session["user"].get("id")
         if request.method == "GET":
-            return jsonify({"interface": get_interface(user_id)})
+            return jsonify({"interface": repository.get_interface(user_id)})
         if request.content_length is not None and request.content_length > 8192:
             return jsonify({"error": "Settings payload too large."}), 413
         payload = request.get_json(silent=True)
@@ -79,7 +79,7 @@ def register(app):
                     return jsonify({"error": "Invalid setting: " + field}), 400
                 clean[field] = values[field]
         # The store merges under one cross-process lock, avoiding lost writes.
-        merged = save_interface(user_id, clean)
+        merged = repository.save_interface(user_id, clean)
         return jsonify({"ok": True, "interface": merged})
 
 
@@ -87,10 +87,9 @@ def register(app):
     def api_home_grid_preferences():
         if not session.get("user"):
             return jsonify({"error": "unauthorized"}), 401
-        from backend.storage.preference_store import get_home_grid, save_home_grid
         user_id = session["user"].get("id")
         if request.method == "GET":
-            return jsonify({"layout": get_home_grid(user_id)})
+            return jsonify({"layout": repository.get_home_grid(user_id)})
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return jsonify({"error": "Invalid settings payload."}), 400
@@ -107,7 +106,7 @@ def register(app):
             sizes = {k: int(v) for k, v in item.get("sizes", {}).items() if k in allowed and isinstance(v, int) and 1 <= v <= 6} if isinstance(item.get("sizes"), dict) else {}
             hidden_metrics = [int(x) for x in _list(item.get("hiddenMetrics")) if isinstance(x, int) and 0 <= x < 12][:12]
             clean[device] = {"order": order, "hidden": hidden, "sizes": sizes, "hiddenMetrics": hidden_metrics, "density": "compact" if item.get("density") == "compact" else "comfortable"}
-        save_home_grid(user_id, clean)
+        repository.save_home_grid(user_id, clean)
         return jsonify({"ok": True, "layout": clean})
 
 
@@ -116,9 +115,8 @@ def register(app):
     def api_home_notes():
         """Account-specific reminders; saved using the existing persistent preference store."""
         if not session.get("user"): return jsonify({"error":"unauthorized"}),401
-        from backend.storage.preference_store import get_home_notes, save_home_notes
         uid = session["user"].get("id")
-        if request.method == "GET": return jsonify({"notes":get_home_notes(uid)})
+        if request.method == "GET": return jsonify({"notes":repository.get_home_notes(uid)})
         body = request.get_json(silent=True)
         if not isinstance(body, dict):
             return jsonify({"error":"Invalid notes"}),400
@@ -130,7 +128,7 @@ def register(app):
             txt = str(note.get("text") or "").strip()
             if not txt or len(txt)>1500: return jsonify({"error":"Note text must be 1-1500 characters"}),400
             clean.append({"id":str(note.get("id") or "")[:80],"text":txt,"done":bool(note.get("done"))})
-        save_home_notes(uid,clean)
+        repository.save_home_notes(uid,clean)
         return jsonify({"ok":True,"notes":clean})
 
 

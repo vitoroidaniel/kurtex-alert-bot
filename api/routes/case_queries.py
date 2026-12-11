@@ -1,7 +1,9 @@
 """Case list, search and pagination API. Preserve the current filter contract."""
 from flask import jsonify, request, session
 
-def register(app, logger, DataUnavailable, _current_allowed_pages, valid_date, load_cases, chicago_date_str, is_testing, chicago_now, _home_case_attention, case_local_date, today_str, week_start_str, is_history_test_case, _cached_case_intelligence_tags, serialize_case, _ki_case_id):
+def register(app, logger, DataUnavailable, _current_allowed_pages, valid_date, load_cases, chicago_date_str, is_testing, chicago_now, _home_case_attention, case_local_date, today_str, week_start_str, is_history_test_case, _cached_case_intelligence_tags, serialize_case, _ki_case_id, *, maintenance_report=None, history_page=None):
+    if maintenance_report is None:
+        from backend.storage.case_store import is_maintenance_report as maintenance_report
     @app.route("/api/cases")
     def api_cases():
         if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
@@ -20,14 +22,22 @@ def register(app, logger, DataUnavailable, _current_allowed_pages, valid_date, l
                 limit = max(1, min(int(request.args.get("limit", 100)), 500))
             except (TypeError, ValueError):
                 limit = 100
+            # Fast path for plain Case History and the Done lane. Other filters
+            # preserve the complete shared Python behavior.
+            if history_page is not None and f in ("all","active","missed","workspace_closed","testing") and not any(request.args.get(k) for k in ("search","date","start","end","agent","source","equipment","exclude_test")):
+                result=history_page(kind=f,status=request.args.get("status","").strip().lower(),include_test=request.args.get("include_test")=="1",offset=offset,limit=limit)
+                rows=[]
+                for c in result["cases"]:
+                    row=serialize_case(c);row["ki_tags"]=[];rows.append(row)
+                return jsonify(cases=rows,total=result["total"],offset=offset,limit=limit,has_more=offset+limit<result["total"],
+                    mobile_filters={"start":"","end":"","equipment":""})
             cases = load_cases()
             if f == "workspace":
                 if "cases" not in _current_allowed_pages():
                     return jsonify({"error": "You do not have access to cases."}), 403
-                from backend.storage.case_store import is_maintenance_report
                 # New board starts on Oct 12 Chicago time. Older reports remain in
                 # the normal Cases history; editing them must not import them here.
-                cases = [c for c in cases if is_maintenance_report(c) and not c.get("board_hidden") and not c.get("closed_at")
+                cases = [c for c in cases if maintenance_report(c) and not c.get("board_hidden") and not c.get("closed_at")
                          and c.get("status") == "reported"
                          and (chicago_date_str(c.get("reported_at")) or "") >= "2026-10-12"]
             include_test = request.args.get("include_test") == "1"
@@ -36,12 +46,11 @@ def register(app, logger, DataUnavailable, _current_allowed_pages, valid_date, l
             if f in {"home_reported", "home_resolved", "home_attention"}:
                 if "cases" not in _current_allowed_pages():
                     return jsonify({"error": "You do not have access to cases."}), 403
-                from backend.storage.case_store import is_maintenance_report
                 now = chicago_now()
                 if f == "home_attention":
                     cases = [c for c in cases if _home_case_attention(c, now)]
                 elif f == "home_reported":
-                    cases = [c for c in cases if is_maintenance_report(c) and
+                    cases = [c for c in cases if maintenance_report(c) and
                              chicago_date_str(c.get("reported_at") or c.get("opened_at")) == now.date().isoformat()]
                 else:
                     cases = [c for c in cases if str(c.get("status") or "").lower() in {"done", "resolved", "closed"}

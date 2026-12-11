@@ -10,9 +10,7 @@ import hmac
 import os
 import re
 import secrets
-import sqlite3
 import time
-from pathlib import Path
 from urllib.parse import urlencode
 from flask import jsonify, redirect, request, session
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
@@ -22,14 +20,18 @@ CLIENTS = {"desktop": "DESKTOP_PUBLIC_URL", "mobile": "MOBILE_PUBLIC_URL", "live
 def _challenge(verifier):
     return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode('ascii')).digest()).decode('ascii').rstrip('=')
 
-def register_web_sso(app, data_dir, allowed_pages):
+def register_web_sso(app, data_dir, allowed_pages, *, tokens=None, user_lookup=None, issue_session=None):
+    if tokens is None:
+        from backend.storage.legacy_auth_tokens import LegacyAuthTokens
+        tokens=LegacyAuthTokens(data_dir,sso=True)
+    if user_lookup is None:
+        def user_lookup(uid):
+            from backend.storage.user_store import get_user
+            return get_user(uid)
+    if issue_session is None:
+        from backend.storage import web_security
+        issue_session=lambda uid,client:web_security.issue(data_dir,uid,client)
     signer = URLSafeTimedSerializer(app.secret_key, salt='kurtex-web-sso-v1')
-    path = Path(data_dir) / 'web_sso_codes.sqlite3'
-    path.parent.mkdir(parents=True, exist_ok=True)
-    from contextlib import closing
-    with closing(sqlite3.connect(path)) as con:
-        with con:
-            con.execute('CREATE TABLE IF NOT EXISTS codes (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL)')
 
     def client_url(name):
         if name not in CLIENTS: return None
@@ -53,6 +55,7 @@ def register_web_sso(app, data_dir, allowed_pages):
         force = request.args.get('prompt') == 'login'
         if force:
             session.clear()
+        session.pop('mobile_oauth',None)
         session['web_sso_pending'] = {'client': client, 'state': state, 'challenge': challenge, 'created': time.time()}
         return redirect('/login')
 
@@ -67,11 +70,7 @@ def register_web_sso(app, data_dir, allowed_pages):
                    'challenge': pending['challenge'], 'jti': jti, 'remember_me': bool(session.permanent)}
         code = signer.dumps(payload)
         digest = hashlib.sha256(jti.encode()).hexdigest()
-        from contextlib import closing
-        with closing(sqlite3.connect(path, timeout=10)) as con:
-            with con:
-                con.execute('DELETE FROM codes WHERE expires < ?', (int(time.time()),))
-                con.execute('INSERT INTO codes (digest, expires) VALUES (?,?)', (digest, int(time.time())+120))
+        tokens.issue_sso(digest,int(time.time())+120)
         response = redirect(origin+'/auth/complete?'+urlencode({'code':code,'state':pending['state']}))
         response.headers['Referrer-Policy'] = 'no-referrer'
         response.headers['Cache-Control'] = 'no-store'
@@ -94,22 +93,17 @@ def register_web_sso(app, data_dir, allowed_pages):
             return jsonify(error='Sign-in verification failed'),403
         digest=hashlib.sha256(str(payload.get('jti','')).encode()).hexdigest()
         # Atomic one-use consumption. Expired/replayed codes are rejected.
-        from contextlib import closing
-        with closing(sqlite3.connect(path,timeout=10)) as con:
-            with con:
-                cur=con.execute('DELETE FROM codes WHERE digest=? AND expires>=?', (digest,int(time.time())))
-                if cur.rowcount!=1: return jsonify(error='Sign-in code already used or expired'),401
-        from backend.storage.user_store import get_user
-        stored=get_user(int(payload['uid']))
+        if not tokens.consume_sso(digest):
+            return jsonify(error='Sign-in code already used or expired'),401
+        stored=user_lookup(int(payload['uid']))
         if not stored: return jsonify(error='Account no longer authorized'),403
         user={'id':int(payload['uid']),'first_name':stored.get('name') or stored.get('first_name') or '',
               'username':stored.get('username') or '', 'photo_url':'','role':stored.get('role') or 'agent'}
         # The existing backend remains the authority for sessions and permissions.
         # SSO-created cookies must be permanent just like direct Telegram login.
         # Flask checks the signature age against PERMANENT_SESSION_LIFETIME.
-        from backend.storage import web_security
         values={'_permanent':bool(payload.get('remember_me', True)),'user':user,'workspace_csrf':secrets.token_urlsafe(32),
-                'web_session_id':web_security.issue(data_dir,user['id'],client)}
+                'web_session_id':issue_session(user['id'],client)}
         serializer=app.session_interface.get_signing_serializer(app)
         if not serializer: return jsonify(error='Backend session signing unavailable'),503
         return jsonify({'session_cookie':serializer.dumps(values), 'remember_me':values['_permanent']})
@@ -118,8 +112,7 @@ def register_web_sso(app, data_dir, allowed_pages):
     def frontend_bootstrap():
         user=session.get('user')
         if not user: return jsonify(error='unauthorized'),401
-        from backend.storage.user_store import get_user
-        stored=get_user(int(user.get('id',0)))
+        stored=user_lookup(int(user.get('id',0)))
         if not stored: return jsonify(error='Account no longer authorized'),403
         # Refresh role from backend, not a stale browser cookie.
         role=stored.get('role') or 'agent'
