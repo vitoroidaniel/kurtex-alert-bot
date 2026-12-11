@@ -77,6 +77,7 @@ class _PartPageParser(HTMLParser):
                 "description", "og:title", "og:description", "og:image", "og:site_name", "og:type",
                 "twitter:image", "twitter:title", "product:price:amount", "og:price:amount",
                 "product:price:currency", "og:price:currency", "price", "pricecurrency",
+                "product:retailer_item_id", "product:mpn", "mpn", "product:brand", "product:availability", "product:condition",
             ) and content:
                 self.meta.setdefault(key, content[:600])
         elif self._skip_depth == 0:

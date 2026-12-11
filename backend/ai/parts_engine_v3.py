@@ -185,8 +185,12 @@ def image_previews(pn,name,manufacturer):
     import os
     if not (os.getenv("SERPER_API_KEY") or os.getenv("SERPAPI_API_KEY") or providers.extra_configured()):
         return []
-    q=pn+" "+name if name and name!=pn else pn
+    # Search the exact identifier without over-constraining the component name.
+    q=f'"{pn}"' if pn else name
     data=old._serper_post("images",{"q":q[:180]},os.getenv("SERPER_API_KEY","").strip(),timeout=6)
+    hits=data.get("images") or []
+    if not hits and name and name!=pn:
+        data=old._serper_post("images",{"q":(pn+" "+name)[:180]},os.getenv("SERPER_API_KEY","").strip(),timeout=6)
     return [{"title":r.get("title",""),"source_url":r.get("link",""),"image_url":r.get("imageUrl",""),
              "thumbnail_url":r.get("thumbnailUrl","")} for r in (data.get("images") or [])[:30] if isinstance(r,dict)]
 

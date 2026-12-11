@@ -36,10 +36,9 @@ def run():
                 web,status=providers.cloudflare_web(pn+" truck part product catalog",force=True)
                 result["cloudflare_status"]=status
                 result["cloudflare_results"]=len(web)
-                if not web:
-                    web,provider=lookup.search_part_web(pn,name,"")
-                else:
-                    provider="cloudflare_web"
+                from backend.ai.parts.discovery import merge_results
+                extra,provider=lookup.search_part_web(pn,"","")
+                web=merge_results(pn,"",web+extra)
                 result["provider"]=provider
                 result["web_results"]=len(web)
                 products=intelligence.collect(pn,"","",web,())

@@ -153,7 +153,8 @@ def browser_content(url):
     from backend.ai.parts_visual_search import _public_address
     host=urlsplit(url).hostname.lower()
     domains=[x.strip().lower() for x in os.getenv("PARTS_CF_BROWSER_DOMAINS","").split(",") if x.strip()]
-    if not any(host==d or host.endswith("."+d) for d in domains):
+    from backend.storage.parts_supplier_registry import domain_for
+    if not domain_for(url) or not any(host==d or host.endswith("."+d) for d in domains):
         return None
     try:
         _public_address(host,443)

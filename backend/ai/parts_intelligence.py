@@ -20,7 +20,8 @@ def matching_products(html,url,pn,name="",manufacturer=""):
     parser=old._PartPageParser(url)
     parser.feed(html)
     rows=[]
-    for p in engine._products(parser.json_ld_raw):
+    products=list(engine._products(parser.json_ld_raw))
+    for p in products:
         title=str(p.get("name") or "").strip()
         mpn=str(p.get("mpn") or "").strip()
         brand=p.get("brand") or ""
@@ -38,6 +39,26 @@ def matching_products(html,url,pn,name="",manufacturer=""):
         if not old.component_families(title) and not name and not mpn:
             continue
         rows.append({"url":url,"title":title[:160],"manufacturer":brand[:80],"mpn":mpn,"product":p})
+    # Product-specific OpenGraph metadata is a valid independent source when
+    # JSON-LD is absent, not when an explicit conflicting Product node exists.
+    if not products:
+        meta=parser.meta
+        title=str(meta.get("og:title") or parser.title or "").strip()
+        mpn=str(meta.get("product:mpn") or meta.get("mpn") or "").strip()
+        exact=(old.normalize_part_number(mpn)==old.normalize_part_number(pn)) if mpn else old._photo_code_match(pn,title)
+        if (meta.get("og:type","").lower() in ("product","product.item") and title and exact
+            and old.component_families(title) and engine._compatible(name,title,manufacturer)
+            and not re.search(r"\b(?:fits|compatible with|replacement for|for use with)\b",title,re.I)
+            and (not name or name==pn or visual.component_agrees(name,title,manufacturer))):
+            brand=meta.get("product:brand","")
+            if manufacturer and brand and not old._extract_tokens(manufacturer)<=old._extract_tokens(brand+" "+title):
+                return rows
+            p={"@type":"Product","name":title,"mpn":mpn,"brand":brand}
+            price=meta.get("product:price:amount") or meta.get("og:price:amount")
+            currency=meta.get("product:price:currency") or meta.get("og:price:currency")
+            if price and currency:
+                p["offers"]={"@type":"Offer","price":price,"priceCurrency":currency,"availability":meta.get("product:availability",""),"itemCondition":meta.get("product:condition","")}
+            rows.append({"url":url,"title":title[:160],"manufacturer":brand[:80],"mpn":mpn,"product":p,"evidence":"product_meta"})
     return rows
 
 
@@ -161,7 +182,7 @@ def offers(rows):
         if re.search(r"\b(?:used|remanufactured|rebuilt|core charge|refurbished)\b",row["title"],re.I):
             continue
         condition=str(raw.get("itemCondition") or p.get("itemCondition") or "").rsplit("/",1)[-1]
-        if condition and condition.lower()!="newcondition":
+        if condition and condition.lower() not in ("newcondition","new"):
             continue
         amount=raw.get("price")
         if isinstance(amount,bool) or not re.fullmatch(r"\d{1,5}(?:\.\d{1,2})?",str(amount)):

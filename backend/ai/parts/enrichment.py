@@ -40,6 +40,8 @@ def enrich_part_with_ai(
     user_urls = extract_urls(source_urls)
     from backend.ai import parts_visual_search
     visual_v2 = parts_visual_search.enabled()
+    from backend.ai import parts_engine_v3
+    exact_mode=parts_engine_v3.enabled() and bool(pn)
 
     if not pn and not nm and not extra and not rel_ctx and not user_urls:
         raise ValueError("Enter a part number, name, details, or at least one reference link")
@@ -58,7 +60,7 @@ def enrich_part_with_ai(
     with ThreadPoolExecutor(max_workers=max(3, 3 + len(user_urls))) as pool:
         url_futs = [pool.submit(parse_reference_url, u) for u in user_urls]
         web_fut = pool.submit(search_part_web, pn, nm or search_hint, mfg, f"{rel_ctx} {extra}".strip()) if (pn or nm or search_hint) else None
-        shop_fut = pool.submit(search_part_shopping, pn, nm, mfg, 12) if (pn or nm) and not identity_only else None
+        shop_fut = pool.submit(search_part_shopping, pn, nm, mfg, 12) if (pn or nm) and not identity_only and not exact_mode else None
         # NEVER pass related_context (e.g. "Trailer" or "Unit 1204") as part name to image search!
         img_fut = pool.submit(search_part_images, pn, nm, mfg, cat, 8) if (pn or nm) and not visual_v2 and not identity_only else None
 

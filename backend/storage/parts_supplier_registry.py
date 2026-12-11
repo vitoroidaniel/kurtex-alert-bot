@@ -3,7 +3,7 @@ import re
 import time
 from threading import Lock
 from urllib.parse import urlsplit
-from backend.storage.db import read_conn,write_tx
+from backend.storage.db import read_conn,write_tx,db_path_for
 
 INITIAL_DOMAINS = (
     "haldex.com", "bendix.com", "firestoneip.com", "meritor.com",
@@ -21,7 +21,7 @@ INITIAL_DOMAINS = (
 
 INITIAL_DOMAINS += ("anythingtruck.com","customtruck.com","vanhorntruckparts.com","allprodiesel.net")
 _LOCK=Lock()
-_CACHE=(0,())
+_CACHE={}
 
 def init(db):
     db.execute("CREATE TABLE IF NOT EXISTS parts_suppliers (domain TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, priority INTEGER NOT NULL DEFAULT 50, browser_enabled INTEGER NOT NULL DEFAULT 0, adapter TEXT NOT NULL DEFAULT 'generic')")
@@ -32,12 +32,16 @@ def init(db):
 def domains():
     global _CACHE
     with _LOCK:
-        if _CACHE[0]>time.monotonic():
-            return _CACHE[1]
+        key=str(db_path_for())
+        hit=_CACHE.get(key)
+        if hit and hit[0]>time.monotonic():
+            return hit[1]
         with write_tx() as db:
             init(db)
             rows=tuple(r[0] for r in db.execute("SELECT domain FROM parts_suppliers WHERE enabled=1 ORDER BY priority DESC,domain"))
-        _CACHE=(time.monotonic()+30,rows)
+        if len(_CACHE)>=16:
+            _CACHE.clear()
+        _CACHE[key]=(time.monotonic()+30,rows)
         return rows
 
 def domain_for(url):

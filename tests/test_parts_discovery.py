@@ -14,3 +14,14 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(domain_for("https://www.anythingtruck.com/product"),"anythingtruck.com")
         self.assertIsNone(domain_for("https://anythingtruck.com.evil.example/product"))
         self.assertEqual(canonical_url("https://example.com/p?id=123&utm_source=x"),"https://example.com/p?id=123")
+
+    def test_product_metadata_offer_exact_only(self):
+        from backend.ai import parts_intelligence as intel
+        url="https://finditparts.com/products/test-123"
+        html='<meta property="og:type" content="product"><meta property="og:title" content="TEST-123 Leveling Valve"><meta property="product:price:amount" content="149.00"><meta property="product:price:currency" content="USD">'
+        rows=intel.matching_products(html,url,"TEST-123")
+        self.assertEqual(intel.offers(rows)[0]["price_num"],149)
+        self.assertEqual(intel.matching_products(html,url,"TEST-1234"),[])
+        self.assertEqual(intel.matching_products(html.replace('content="product"','content="website"'),url,"TEST-123"),[])
+        conflict=html+'<script type="application/ld+json">{"@type":"Product","mpn":"OTHER-123","name":"Other Valve"}</script>'
+        self.assertEqual(intel.matching_products(conflict,url,"TEST-123"),[])
