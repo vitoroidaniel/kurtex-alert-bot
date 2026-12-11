@@ -34,7 +34,28 @@ def case_refs(raw,issues=None):
     for item in media:
         try:kind,fid=parse(item)
         except ValueError as exc:
-            reject(str(exc));continue
+            reason=str(exc)
+            reject(reason)
+            if issues is not None and reason=="invalid_file_id":
+                # Aggregate only structural information; never log IDs, URLs,
+                # paths, filenames, content or case identifiers.
+                if isinstance(item,(list,tuple)) and len(item)>=2:
+                    label,value=item[:2]
+                elif isinstance(item,dict):
+                    label=item.get("type") or item.get("kind")
+                    value=item.get("file_id") or item.get("id")
+                else:label=value=None
+                known=("photo","video","document","local","workspace","attachment","file","image","url","link","audio","voice","text","none")
+                tag=label.lower() if isinstance(label,str) and label.lower() in known else "other"
+                if value is None or value=="":shape="empty"
+                elif not isinstance(value,str):shape="non_string"
+                elif value.startswith(("https://","http://")):shape="url"
+                elif "/" in value or "\\" in value:shape="path_like"
+                elif len(value)>512:shape="oversized"
+                else:shape="non_token"
+                key="invalid_"+tag+"_"+shape
+                issues[key]=issues.get(key,0)+1
+            continue
         if kind=="attachment" and issues is not None:
             issues["generic_download_entries"]=issues.get("generic_download_entries",0)+1
         # Even unfamiliar labels must pass actual Telegram retrieval.
