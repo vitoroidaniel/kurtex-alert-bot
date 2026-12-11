@@ -557,13 +557,6 @@ def search_part_images(
     limit: int = 8,
 ) -> tuple[list[dict], str]:
     """Multi-query Serper Google Images lookup tuned for high-precision heavy-duty part product photos."""
-    from backend.ai import parts_providers, parts_engine_v3
-    if parts_engine_v3.enabled() and parts_providers.cloudflare_configured():
-        query = (str(part_number or "") + " " + str(manufacturer or "") + " truck part product catalog").strip() if part_number else (str(name or "") + " " + str(manufacturer or "") + " truck part").strip()
-        rows, status = parts_providers.cloudflare_web(query)
-        if rows:
-            return rows, "cloudflare_web"
-        logger.info("Parts v3 Cloudflare search fallback: %s", status)
     api_key = os.getenv("SERPER_API_KEY", "").strip()
     if not api_key and not search_provider_configured():
         return [], "serper_not_configured"
@@ -698,6 +691,13 @@ def search_part_web(
     notes: str = "",
 ) -> tuple[list[dict], str]:
     """Multi-query Serper organic Google Search for part specs, OEM cross-references, and diagnostics."""
+    from backend.ai import parts_providers, parts_engine_v3
+    if parts_engine_v3.enabled() and parts_providers.cloudflare_configured():
+        query = (str(part_number or "") + " " + str(manufacturer or "") + " truck part product catalog").strip() if part_number else (str(name or "") + " " + str(manufacturer or "") + " truck part").strip()
+        rows, status = parts_providers.cloudflare_web(query)
+        if rows:
+            return rows, "cloudflare_web"
+        logger.info("Parts v3 Cloudflare search fallback: %s", status)
     api_key = os.getenv("SERPER_API_KEY", "").strip()
     if not api_key and not search_provider_configured():
         return [], "serper_not_configured"
