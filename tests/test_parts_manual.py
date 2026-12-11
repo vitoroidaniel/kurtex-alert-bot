@@ -80,17 +80,42 @@ class PartsManualTests(unittest.TestCase):
         self.assertFalse(result["identity_resolved"])
         self.assertEqual(result["draft"]["name"],"XUNKNOWN123")
 
-    def test_confirmed_correction_archives_existing_row(self):
+    def test_startup_preserves_conflicting_historical_identity(self):
         pm_store.init()
         with kurtex_db.write_tx() as db:
             db.execute("INSERT INTO parts_manual_items(id,part_number,part_number_norm,name,summary) VALUES(?,?,?,?,?)",
-                       ("legacy-identity","S-25395","s25395","Oil Filter","Incorrect historical text"))
+                       ("legacy-identity","S-25395","s25395","Oil Filter","Historical text"))
         pm_store._INIT_PATHS.clear()
         item=pm_store.get_part("legacy-identity")
-        self.assertEqual(item["name"],"Leveling Valve")
+        self.assertEqual(item["name"],"Oil Filter")
+        self.assertEqual(item["summary"],"Historical text")
+
+    def test_empty_ai_draft_cannot_erase_existing_fields(self):
+        item=pm_store.create_part({"part_number":"800405","name":"Bendix Purge Valve","manufacturer":"Bendix",
+            "category":"air","summary":"Existing catalog description","estimated_price":"$249",
+            "specs":[{"label":"Voltage","value":"12V"}]})
+        result=pm_store.update_part(item["id"],{"name":"800405","manufacturer":"","category":"other",
+            "summary":"Exact product identity not yet verified. Confirm against the manufacturer or supplier catalog.",
+            "estimated_price":"","specs":[]})
+        for key in ("name","manufacturer","category","summary","estimated_price","specs"):
+            self.assertEqual(result[key],item[key])
         with kurtex_db.read_conn() as db:
-            row=db.execute("SELECT original_json FROM parts_identity_archive WHERE part_id=?",("legacy-identity",)).fetchone()
-        self.assertEqual(json.loads(row["original_json"])["summary"],"Incorrect historical text")
+            self.assertIsNotNone(db.execute("SELECT 1 FROM parts_identity_archive WHERE part_id=?",(item["id"],)).fetchone())
+
+    def test_identity_refresh_preserves_missing_technical_fields(self):
+        item=pm_store.create_part({"part_number":"800405","name":"Bendix Purge Valve","manufacturer":"Bendix",
+            "category":"air","summary":"Existing description","estimated_price":"$249",
+            "specs":[{"label":"Voltage","value":"12V"}]})
+        result=pm_store.reidentify_part(item["id"],item,{"name":"Bendix AD-9 Purge Valve Kit","manufacturer":"Bendix"})
+        self.assertIsNotNone(result)
+        for key in ("summary","estimated_price","specs","category"):
+            self.assertEqual(result[key],item[key])
+
+    def test_rejected_photo_refresh_preserves_raw_saved_gallery(self):
+        photo={"image_url":"https://example.com/valve.jpg","source_url":"https://finditparts.com/800405","title":"800405 Purge Valve"}
+        item=pm_store.create_part({"part_number":"800405","name":"Purge Valve","photos":[photo]})
+        updated=pm_store.refresh_dynamic_fields(item["id"],item,{"photos":[{"image_url":"https://example.com/filter.jpg","source_url":"https://finditparts.com/filter","title":"Other filter"}]})
+        self.assertEqual(updated["photos"],item["photos"])
 
     def test_starts_empty_and_supports_crud_and_fuzzy_search(self):
         self._login("101", "super_admin", "Manager Dan")
