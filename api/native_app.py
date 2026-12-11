@@ -124,7 +124,7 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
     native_security.register(app,services)
     native_support.register(app,services)
     native_developer.register(app,services)
-    native_telegram.register(app,services,bot_token=login[0] if login else None,provider=telegram_provider,queue=telegram_queue)
+    native_telegram.register(app,services,provider=telegram_provider)
 
     def attachment_actor(*,write=False):
         actor=g.native_actor

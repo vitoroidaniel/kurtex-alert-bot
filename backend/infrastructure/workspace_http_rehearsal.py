@@ -1019,72 +1019,45 @@ def verify_board_management(pg,cases_schema,core_schema):
 
 def verify_native_telegram(pg,cases_schema,core_schema,security_schema):
     from api.routes import native_telegram
-    from backend.infrastructure.durable_jobs import JobQueue
     from backend.infrastructure.postgres_case_persistence import CasePersistence
     from backend.infrastructure.postgres_workspace import workspace_revision
-    import hashlib,hmac,time,io,copy
-    from urllib.parse import urlencode
-    token="123456:OFFLINE_FIXTURE"
-    queue=JobQueue(pg,"kurtex_jobs_"+uuid.uuid4().hex)
-    queue.initialize()
-    try:
-        services=SimpleNamespace(cases=PostgresCaseReader(pg,cases_schema),roster=PostgresRoster(pg,core_schema),
-            permissions=PostgresPermissions(pg,core_schema,ROLE_PERMISSION_DEFAULTS,ROLE_PERMISSION_PAGES),
-            lifecycle=PostgresCaseLifecycle(pg,cases_schema,core_schema,is_maintenance_report=is_maintenance_report),
-            security=PostgresWebSecurity(pg,security_schema))
-        cid="qa-telegram-miniapp"
-        case=copy.deepcopy(services.cases.get("synthetic-case-1"))
-        case.update(id=cid,status="assigned",closed_at=None,board_hidden=False,is_test=False,is_testing=False,agent_id=101,
-            workspace_request_id=None,media=[["photo","synthetic_file"]])
-        case["workspace_attachments"]=[];case["workspace_notes"]=[]
-        with pg.transaction() as conn:CasePersistence(cases_schema,core_schema).save(conn,case,create=True,event="create")
-        class Provider:
-            def download(self,fid):
-                assert fid=="synthetic_file"
-                return b"original bytes","image/jpeg","fixture.jpg"
-            def avatar(self,uid):return b"avatar","image/jpeg","avatar.jpg"
-        app=Flask(__name__)
-        app.config.update(TESTING=True,SECRET_KEY=secrets.token_urlsafe(32))
-        register_session_guard(app,services,test_auth=True,test_writes=(("POST","native_telegram_submit"),("DELETE","api_native_telegram_remove")))
-        native_telegram.register(app,services,bot_token=token,provider=Provider(),queue=queue)
-        def signed(uid,age=0):
-            pairs={"auth_date":str(int(time.time())-age),"user":json.dumps({"id":uid})}
-            secret=hmac.new(b"WebAppData",token.encode(),hashlib.sha256).digest()
-            pairs["hash"]=hmac.new(secret,"\n".join(f"{k}={v}" for k,v in sorted(pairs.items())).encode(),hashlib.sha256).hexdigest()
-            return {"X-Telegram-Init-Data":urlencode(pairs)}
-        client=app.test_client();url="/api/telegram-report/case?case_id="+cid
-        require_status(client.get(url),401)
-        require_status(client.get(url,headers=signed(101,1000)),401)
-        require_status(client.get(url,headers=signed(102)),404)
-        assert require_status(client.get(url,headers=signed(101)),200)["id"]==cid
-        assert b"Report queued" in client.get("/telegram/report").data
-        post="/api/telegram-report/submit"
-        data={"case_id":cid,"vehicle_type":"truck","unit_number":"QA-TG","issue":"Brake inspection","priority":"high"}
-        require_status(client.post(post,data=data,headers=signed(102)),404)
-        require_status(client.post(post,data={**data,"attachments":(io.BytesIO(b"x"),"qa.jpg")},headers=signed(101)),503)
-        before=services.cases.get(cid)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            results=list(pool.map(lambda _:app.test_client().post(post,data=data,headers=signed(101)),range(2)))
-        assert all(r.status_code==202 for r in results)
-        assert sorted(r.get_json()["duplicate"] for r in results)==[False,True]
-        assert queue.stats()["pending"]==1
-        after=services.cases.get(cid)
-        assert after["media"]==before["media"] and after["amount"]==before["amount"] and after["status"]=="reported"
-        browser=app.test_client();csrf=secrets.token_urlsafe(32)
-        with browser.session_transaction() as state:
-            state.update(user={"id":101},web_session_id=services.security.issue(101,"fixture"),workspace_csrf=csrf)
-        media="/api/cases/"+cid+"/media/0"
-        assert client.get(media).status_code==401
-        assert browser.get(media).data==b"original bytes"
-        assert browser.get("/api/avatar/101").data==b"avatar"
-        remove="/api/workspace/cases/"+cid+"/telegram-media/0"
-        headers={"X-Workspace-CSRF":csrf}
-        require_status(browser.delete(remove,json={"revision":workspace_revision(before)},headers=headers),409)
-        require_status(browser.delete(remove,json={"revision":workspace_revision(after)},headers=headers),200)
-        assert services.cases.get(cid)["media"]==[]
-        require_status(browser.get(media),404)
-    finally:
-        with pg.transaction() as conn:conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(queue.schema))
+    import copy
+    services=SimpleNamespace(cases=PostgresCaseReader(pg,cases_schema),roster=PostgresRoster(pg,core_schema),
+        permissions=PostgresPermissions(pg,core_schema,ROLE_PERMISSION_DEFAULTS,ROLE_PERMISSION_PAGES),
+        lifecycle=PostgresCaseLifecycle(pg,cases_schema,core_schema,is_maintenance_report=is_maintenance_report),
+        security=PostgresWebSecurity(pg,security_schema))
+    cid="qa-telegram-media"
+    case=copy.deepcopy(services.cases.get("synthetic-case-1"))
+    case.update(id=cid,status="assigned",closed_at=None,board_hidden=False,is_test=False,is_testing=False,agent_id=101,
+        workspace_request_id=None,media=[["photo","synthetic_file"]])
+    case["workspace_attachments"]=[];case["workspace_notes"]=[]
+    with pg.transaction() as conn:CasePersistence(cases_schema,core_schema).save(conn,case,create=True,event="create")
+    class Provider:
+        def download(self,fid):
+            assert fid=="synthetic_file"
+            return b"original bytes","image/jpeg","fixture.jpg"
+        def avatar(self,uid):return b"avatar","image/jpeg","avatar.jpg"
+    app=Flask(__name__)
+    app.config.update(TESTING=True,SECRET_KEY=secrets.token_urlsafe(32))
+    register_session_guard(app,services,test_auth=True,test_writes=(("DELETE","api_native_telegram_remove"),))
+    native_telegram.register(app,services,provider=Provider())
+    routes={rule.rule for rule in app.url_map.iter_rules()}
+    assert not routes.intersection({"/telegram/report","/api/telegram-report/case","/api/telegram-report/submit"})
+    client=app.test_client()
+    before=services.cases.get(cid)
+    browser=app.test_client();csrf=secrets.token_urlsafe(32)
+    with browser.session_transaction() as state:
+        state.update(user={"id":101},web_session_id=services.security.issue(101,"fixture"),workspace_csrf=csrf)
+    media="/api/cases/"+cid+"/media/0"
+    assert client.get(media).status_code==401
+    assert browser.get(media).data==b"original bytes"
+    assert browser.get("/api/avatar/101").data==b"avatar"
+    remove="/api/workspace/cases/"+cid+"/telegram-media/0"
+    headers={"X-Workspace-CSRF":csrf}
+    require_status(browser.delete(remove,json={"revision":"stale-revision"},headers=headers),409)
+    require_status(browser.delete(remove,json={"revision":workspace_revision(before)},headers=headers),200)
+    assert services.cases.get(cid)["media"]==[]
+    require_status(browser.get(media),404)
 
 
 def verify_recovery(pg,cases_schema,core_schema):
