@@ -1,6 +1,6 @@
 """Normalize and rank discovery evidence without promoting search snippets to facts."""
 from urllib.parse import urlsplit,urlunsplit,parse_qsl,urlencode
-from backend.storage.parts_supplier_registry import domain_for
+from backend.storage.parts_supplier_registry import domain_for,priority_for
 from .identity import _photo_code_match,exact_identity_evidence,_is_category_or_search_url
 
 def canonical_url(url):
@@ -34,5 +34,5 @@ def merge_results(pn,name,rows):
             unique[url]=item
     def rank(r):
         exact=_photo_code_match(pn,r.get("title","")) or _photo_code_match(pn,urlsplit(r["url"]).path)
-        return (not exact,not bool(domain_for(r["url"])),not bool(r.get("image_url")))
+        return (not exact,not bool(domain_for(r["url"])),-priority_for(r["url"]),not bool(r.get("image_url")))
     return sorted(unique.values(),key=rank)[:24]

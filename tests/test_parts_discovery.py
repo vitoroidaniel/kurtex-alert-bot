@@ -33,3 +33,20 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(store.confirmed_details("REVIEW-123","Valve","Example"),{"specs":item["specs"]})
         with self.assertRaises(ValueError):
             store.confirm_details(item,"manager",["price_quotes"])
+
+    def test_registry_priority_and_disable(self):
+        import tempfile
+        from unittest.mock import patch
+        from backend.storage import db,parts_supplier_registry as registry
+        with tempfile.TemporaryDirectory() as root,patch.dict("os.environ",{"DATA_DIR":root}):
+            db.close_all_connections()
+            try:
+                registry.configure("finditparts.com",True,99,"developer")
+                registry.configure("fleetpride.com",True,10,"developer")
+                a={"title":"TEST-123 Valve","url":"https://fleetpride.com/p/test-123"}
+                b={"title":"TEST-123 Valve","url":"https://finditparts.com/p/test-123"}
+                self.assertEqual(merge_results("TEST-123","Valve",[a,b])[0]["url"],b["url"])
+                registry.configure("finditparts.com",False,99,"developer")
+                self.assertIsNone(registry.domain_for(b["url"]))
+            finally:
+                db.close_all_connections()

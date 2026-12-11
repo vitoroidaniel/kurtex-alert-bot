@@ -32,7 +32,7 @@ def run():
             pn,name=row["part_number"],row["name"]
             result={"part_number":pn,"expected":name}
             try:
-                # Force a fresh Ceramic request; the same global daily quota applies.
+                # Exercise the adaptive discovery path using the same daily caps.
                 web,status=providers.cloudflare_web(pn+" truck part product catalog",force=True)
                 result["cloudflare_status"]=status
                 result["cloudflare_results"]=len(web)

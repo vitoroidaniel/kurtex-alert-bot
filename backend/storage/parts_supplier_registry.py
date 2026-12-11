@@ -30,7 +30,7 @@ def init(db):
     if db.execute("INSERT OR IGNORE INTO parts_supplier_migrations VALUES ('initial-v1')").rowcount:
         db.executemany("INSERT OR IGNORE INTO parts_suppliers(domain,adapter) VALUES (?,?)",[(d,"generic") for d in INITIAL_DOMAINS])
 
-def domains():
+def policies():
     global _CACHE
     with _LOCK:
         key=str(db_path_for())
@@ -39,11 +39,20 @@ def domains():
             return hit[1]
         with write_tx() as db:
             init(db)
-            rows=tuple(r[0] for r in db.execute("SELECT domain FROM parts_suppliers WHERE enabled=1 ORDER BY priority DESC,domain"))
+            rows=tuple((r[0],r[1]) for r in db.execute("SELECT domain,priority FROM parts_suppliers WHERE enabled=1 ORDER BY priority DESC,domain"))
         if len(_CACHE)>=16:
             _CACHE.clear()
         _CACHE[key]=(time.monotonic()+30,rows)
         return rows
+
+def domains():
+    return tuple(d for d,_ in policies())
+
+
+def priority_for(url):
+    d=domain_for(url)
+    return next((p for host,p in policies() if host==d),0) if d else 0
+
 
 def domain_for(url):
     try:

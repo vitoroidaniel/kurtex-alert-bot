@@ -167,7 +167,12 @@ def browser_content(url):
     if not intelligence.reserve_optional("browser"):
         return None
     started=time.monotonic()
-    data,status=_request("/browser-run/content",{"url":url},"cloudflare_browser",timeout=12,cap=2_000_000)
+    domain=domain_for(url)
+    # Limit all browser requests to the reviewed supplier's HTTPS origin family.
+    # This intentionally sacrifices some third-party widgets for safe extraction.
+    pattern=r"^https://(?:[a-zA-Z0-9-]+\.)*"+re.escape(domain)+r"(?::443)?(?:/|$)"
+    payload={"url":url,"allowRequestPattern":[pattern],"rejectResourceTypes":["image","media","font"],"gotoOptions":{"waitUntil":"domcontentloaded","timeout":10000}}
+    data,status=_request("/browser-run/content",payload,"cloudflare_browser",timeout=15,cap=2_000_000)
     intelligence.event("cloudflare_browser",status,int((time.monotonic()-started)*1000))
     html=data.get("result") if data else None
     return html if isinstance(html,str) and len(html)<=2_000_000 else None
