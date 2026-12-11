@@ -39,6 +39,17 @@ class PartsEngineV3Tests(unittest.TestCase):
         self.assertEqual(req.call_args.args[1]["options"]["gateway"]["id"],"default")
         self.assertEqual(req.call_args.args[1]["provider"],"ceramic")
 
+    def test_reject_private_preview_urls(self):
+        self.assertFalse(providers.public_https("https://127.0.0.1/image.png"))
+        self.assertFalse(providers.public_https("https://metadata.internal/image.png"))
+        self.assertFalse(providers.public_https("https://[::1]/image.png"))
+
+    def test_web_provider_contract_is_used_by_web_not_image_search(self):
+        from backend.ai import parts_ai_lookup as old
+        rows=[{"url":"https://shop.example/product/valve","title":"TEST-001 valve"}]
+        with patch.object(engine,"enabled",return_value=True),patch.object(providers,"cloudflare_configured",return_value=True),patch.object(providers,"cloudflare_web",return_value=(rows,"ok")):
+            self.assertEqual(old.search_part_web("TEST-001"),(rows,"cloudflare_web"))
+
     def test_billable_provider_disabled_without_explicit_opt_in(self):
         with patch.dict(os.environ,{"CLOUDFLARE_ACCOUNT_ID":"a"*32,"CLOUDFLARE_API_TOKEN":"test"},clear=True),patch.object(providers,"_request") as req:
             self.assertEqual(providers.cloudflare_web("TEST-001"),([],"not_configured"))
@@ -60,7 +71,7 @@ class PartsEngineV3Tests(unittest.TestCase):
         previous=[{"image_url":"https://shop.example/old.jpg"}]
         preview={"image_url":"https://shop.example/new.jpg","source_url":"https://shop.example/product/valve","title":"TEST-001 Leveling Valve"}
         review=[]
-        with patch.object(old,"confirmed_identity",return_value=None),patch.object(registry,"get_gallery",return_value=previous),patch.object(registry,"save_gallery") as save,patch.object(engine,"page_images",return_value=[]),patch.object(engine,"image_previews",return_value=[preview]):
+        with patch.object(old,"confirmed_identity",return_value=None),patch.object(registry,"get_gallery",return_value=previous),patch.object(registry,"save_gallery") as save,patch.object(engine,"page_images",return_value=[]),patch.object(engine,"image_previews",return_value=[preview]),patch("backend.ai.parts_visual_search._public_address",return_value="8.8.8.8"):
             result=engine.search("TEST-001","Leveling Valve","",[],force=True,review=review)
         self.assertEqual(result,previous)
         self.assertEqual(review[0]["verification"],"unverified")

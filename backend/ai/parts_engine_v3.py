@@ -160,6 +160,14 @@ def _review(p,pn,name,manufacturer):
     exact=any(old._photo_code_match(pn,x) for x in (title,urlsplit(url).path,urlsplit(image).path))
     if not exact and not component_agrees(name,title,manufacturer):
         return None
+    # Do not put private or unresolved endpoints into browser-visible review URLs.
+    from backend.ai.parts_visual_search import _public_address
+    try:
+        for u in (url,image,thumb):
+            if providers.public_https(u):
+                _public_address(urlsplit(u).hostname,443)
+    except (OSError,ValueError):
+        return None
     return {"title":title,"source_url":url,"image_url":image,
             "thumbnail_url":thumb if providers.public_https(thumb) else image,
             "source":urlsplit(url).hostname,"verification":"unverified"}

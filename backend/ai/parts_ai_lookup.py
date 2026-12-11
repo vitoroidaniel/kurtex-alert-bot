@@ -718,6 +718,9 @@ def search_part_web(
         queries.append(f'{mfg} {nm} semi truck failure symptoms diagnostic checks'.strip())
 
     unique_queries = list(dict.fromkeys(q for q in queries if q))
+    # v3 starts with the smallest exact-number query; only broaden when empty.
+    if parts_engine_v3.enabled() and pn:
+        unique_queries = unique_queries[:2]
     with ThreadPoolExecutor(max_workers=len(unique_queries)) as pool:
         responses = list(pool.map(
             lambda q: _serper_post("search", {"q": q, "gl": "us", "hl": "en", "num": 8}, api_key, timeout=6.5),
@@ -1855,8 +1858,8 @@ def enrich_part_with_ai(
         except Exception:
             logger.exception("Visual v2 lookup failed")
             photos = []
-        img_provider = "kurtex_visual_v2"
-    if pn and not known and not all_web_evidence and not nm:
+        img_provider = "kurtex_visual_v3" if parts_engine_v3.enabled() else "kurtex_visual_v2"
+    if pn and not known and not all_web_evidence and not nm and not parts_engine_v3.enabled():
         photos = []
 
     # Always preserve user-submitted links first in sources, followed by top web references

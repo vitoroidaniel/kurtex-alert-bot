@@ -1,6 +1,7 @@
 """Parts Engine 3 provider adapters. Optional billable services require explicit opt-in."""
 from __future__ import annotations
 import json
+from ipaddress import ip_address
 import logging
 import os
 import re
@@ -33,8 +34,13 @@ def browser_configured():
 def public_https(url):
     try:
         p = urlsplit(url)
-        return bool(len(url) <= 2048 and p.scheme == "https" and p.hostname and
-                    not p.username and not p.password and p.port in (None,443))
+        if not (len(url) <= 2048 and p.scheme == "https" and p.hostname and not p.username and not p.password and p.port in (None,443)):
+            return False
+        host=p.hostname.rstrip(".").lower()
+        try:
+            return ip_address(host).is_global
+        except ValueError:
+            return "." in host and not host.endswith((".localhost",".local",".internal",".home.arpa")) and not re.fullmatch(r"[0-9.]+",host)
     except (TypeError, ValueError):
         return False
 
