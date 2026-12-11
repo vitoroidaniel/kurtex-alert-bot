@@ -111,3 +111,6 @@ jobs:
 
       - name: Native authentication replay and expensive request protection tests
         run: python -m unittest discover -s tests -p 'test_native_security_policy.py' -v
+
+      - name: Native chat bounded attachment and context contract tests
+        run: python -m unittest discover -s tests -p 'test_native_chat_context.py' -v

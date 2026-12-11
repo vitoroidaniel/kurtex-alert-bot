@@ -180,7 +180,14 @@ def verify_knowledge_http(pg,schema):
         req("POST",base,uid="101",status=503,json={"message":"Truck brake maintenance","chat_id":result["chat_id"]})
         assert services.chats.read("101")==saved
         provider.fail=False
-        req("POST",base,uid="101",status=503,json={**payload,"web_search":True})
+        req("POST",base,uid="101",status=409,json={**payload,"web_search":True})
+        req("POST",base,uid="101",status=404,json={"message":"Inspect truck brakes","chat_id":result["chat_id"],"attachment_ids":["not-owned"]})
+        with patch("api.routes.native_generation.search_research",return_value={"status":"available","results":[{"citation":1,"title":"Fixture source","snippet":"Inspect brake wear","url":"https://example.test/brakes","source_type":"unverified","evidence_level":"snippet"}]}) as search:
+            web=req("POST",base,uid="101",json={"message":"Truck brake maintenance","chat_id":result["chat_id"],"request_id":"qa-research","web_search":True,"action_context":"Unverified action notes"})
+            assert web["research_status"]=="available" and len(web["sources"])==1
+            search.assert_called_once_with("Truck brake maintenance",limit=5,fetch_official=False)
+            assert req("POST",base,uid="101",json={"message":"Truck brake maintenance","chat_id":result["chat_id"],"request_id":"qa-research","web_search":True,"action_context":"Unverified action notes"})["replayed"]
+            assert search.call_count==1
         response=app.test_client().post(base,json={**payload,"stream":True},headers={"X-Fixture-UID":"101"})
         assert b"event: done" in response.data and b"event: delta" in response.data
     finally:
