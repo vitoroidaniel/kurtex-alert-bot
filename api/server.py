@@ -1523,20 +1523,18 @@ def _try_fast_case_query_answer(message, history):
 
 
 
+# General mechanical troubleshooting reference, separate from exact part identities.
+# The bundled legacy source is imported once. SQLite is authoritative thereafter.
 AI_PARTS_FILE = Path(__file__).resolve().parents[1] / "data" / "parts_manual_ai.json"
-_AI_PARTS_CACHE={"mtime":None,"items":[]}
+
 def _read_ai_parts_manual():
+    from backend.storage.document_state import DocumentState
     try:
-        st=AI_PARTS_FILE.stat()
-        if _AI_PARTS_CACHE["mtime"]==st.st_mtime:
-            return _AI_PARTS_CACHE["items"]
-        data=json.loads(AI_PARTS_FILE.read_text(encoding="utf-8"))
-        items=data if isinstance(data,list) else []
-        _AI_PARTS_CACHE["mtime"]=st.st_mtime
-        _AI_PARTS_CACHE["items"]=items
-        return items
-    except Exception as e:
-        logger.warning("AI parts manual read failed: %s",e); return []
+        return DocumentState(DATA_DIR, "mechanical-reference", AI_PARTS_FILE, list, required_source=True).read()
+    except Exception:
+        logger.exception("Mechanical reference database unavailable")
+        return []
+
 
 def _ai_parts_matches(query,limit=8):
     terms=_maintenance_tokens(query) if "_maintenance_tokens" in globals() else set(re.findall(r"[a-z0-9_-]{3,}",str(query).lower()))

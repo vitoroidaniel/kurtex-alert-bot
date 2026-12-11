@@ -13,12 +13,13 @@ class StateImportError(RuntimeError):
     pass
 
 class DocumentState:
-    def __init__(self,data_dir,key,legacy_path,kind):
+    def __init__(self,data_dir,key,legacy_path,kind,*,required_source=False):
         if kind not in (dict,list):raise ValueError("Unsupported document type")
         self.data_dir=Path(data_dir)
         self.key="document:"+key
         self.path=Path(legacy_path)
         self.kind=kind
+        self.required_source=required_source
 
     def _decode(self,raw):
         try:
@@ -34,7 +35,9 @@ class DocumentState:
         if row is not None:return self._decode(row["data_json"])
         try:
             raw=self.path.read_text(encoding="utf-8")
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
+            if self.required_source:
+                raise StateImportError("Required legacy document is missing: "+self.key) from exc
             value=self.kind()
         except (OSError,UnicodeError) as exc:
             raise StateImportError("Cannot read legacy document: "+self.key) from exc

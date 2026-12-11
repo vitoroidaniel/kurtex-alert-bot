@@ -32,6 +32,24 @@ class PartsManualTests(unittest.TestCase):
         with self.client.session_transaction() as sess:
             sess["user"] = {"id": int(uid), "name": name, "role": role, "username": "dan"}
 
+    def test_mechanical_reference_import_is_database_authoritative(self):
+        from pathlib import Path
+        from backend.storage.document_state import DocumentState, StateImportError
+        root=Path(self.tmp.name)
+        seed=root/"mechanical-reference.json"
+        items=[{"id":"air-1","name":"Air spring","cat":"air","what":"Suspension component"}]
+        seed.write_text(json.dumps(items),encoding="utf-8")
+        with patch.object(api_server,"DATA_DIR",root), patch.object(api_server,"AI_PARTS_FILE",seed):
+            self.assertEqual(api_server._read_ai_parts_manual(),items)
+            seed.unlink()
+            self.assertEqual(api_server._read_ai_parts_manual(),items)
+            store=DocumentState(root,"mechanical-reference",seed,list,required_source=True)
+            with store.edit() as rows:
+                rows[0]["name"]="Air suspension spring"
+            self.assertEqual(api_server._read_ai_parts_manual()[0]["name"],"Air suspension spring")
+            with self.assertRaises(StateImportError):
+                DocumentState(root,"missing-reference",seed,list,required_source=True).read()
+
     def test_confirmed_part_identity_and_wrong_photo_rejection(self):
         from backend.ai import parts_ai_lookup as lookup
         cases = {
