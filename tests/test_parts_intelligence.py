@@ -88,3 +88,33 @@ class IntelligenceTests(unittest.TestCase):
         with patch.dict(os.environ,{"PARTS_ENGINE_MAINTENANCE":"0"}),patch.object(maintenance,"claim") as claim:
             maintenance.run_worker()
         claim.assert_not_called()
+
+
+class MaintenanceLeaseTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from backend.storage import db
+        self.temp=tempfile.TemporaryDirectory()
+        self.env=patch.dict("os.environ",{"DATA_DIR":self.temp.name,"PARTS_MAINTENANCE_DAILY_LIMIT":"2"})
+        self.env.start()
+        db.close_all_connections()
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(self.env.stop)
+        self.addCleanup(db.close_all_connections)
+
+    def test_lease_daily_cap_and_preservation(self):
+        from backend.storage import parts_catalog_maintenance as maintenance,parts_manual_store as parts,db
+        one=parts.create_part({"part_number":"LEASE-001","name":"Leveling Valve"})
+        two=parts.create_part({"part_number":"LEASE-002","name":"Leveling Valve"})
+        first=maintenance.claim()
+        self.assertIsNotNone(first)
+        self.assertIsNone(maintenance.claim())
+        db.close_all_connections()
+        self.assertIsNone(maintenance.claim())
+        maintenance.finish(first[0],first[1],"needs_photo")
+        second=maintenance.claim()
+        self.assertNotEqual(first[0],second[0])
+        maintenance.finish(second[0],second[1],"ok")
+        self.assertIsNone(maintenance.claim())
+        self.assertIsNotNone(parts.get_part(one["id"]))
+        self.assertIsNotNone(parts.get_part(two["id"]))

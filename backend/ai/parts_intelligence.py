@@ -109,6 +109,8 @@ def corroborate_identity(pn,rows):
 def cross_references(pn,rows):
     from backend.ai import parts_ai_lookup as old
     result={}
+    if rows and not resolve_identity(pn,rows):
+        return []
     for row in rows:
         props=row["product"].get("additionalProperty") or []
         if isinstance(props,dict):
@@ -135,6 +137,8 @@ def cross_references(pn,rows):
 def offers(rows):
     from backend.ai import parts_ai_lookup as old
     out={}
+    if rows and not resolve_identity("",rows):
+        return []
     stamp=datetime.now(timezone.utc).isoformat()
     for row in rows:
         p=row["product"]

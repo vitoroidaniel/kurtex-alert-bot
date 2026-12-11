@@ -31,6 +31,7 @@ def claim():
     with write_tx() as db:
         for stmt in SCHEMA:
             db.execute(stmt)
+        db.execute("DELETE FROM parts_maintenance_daily WHERE day<?",((datetime.now(timezone.utc).date()).isoformat(),))
         db.execute("INSERT OR IGNORE INTO parts_maintenance_daily VALUES(?,0)",(day,))
         if db.execute("SELECT jobs FROM parts_maintenance_daily WHERE day=?",(day,)).fetchone()[0]>=cap:
             return None
