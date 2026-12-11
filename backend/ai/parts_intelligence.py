@@ -120,7 +120,7 @@ def listing_matches(pn,row):
     codes=[]
     if isinstance(attrs,dict):
         codes.extend(str(v).strip() for k,v in attrs.items() if str(k).lower().strip() in ("mpn","manufacturer part number"))
-    codes.extend(re.findall(r"\b(?:MPN|manufacturer part number)\s*(?:#|:|=)\s*([A-Za-z0-9][A-Za-z0-9._/-]{3,40})(?![A-Za-z0-9._/-])",snippet,re.I))
+    codes.extend(re.findall(r"\b(?:MPN|manufacturer part number)\s*(?:#\s*:?\s*|:|=)\s*([A-Za-z0-9][A-Za-z0-9._/-]{3,40})(?![A-Za-z0-9._/-])",snippet,re.I))
     if codes:
         return all(old.normalize_part_number(c)==old.normalize_part_number(pn) for c in codes)
     return old._photo_code_match(pn,title) or old._photo_code_match(pn,urlsplit(url).path)
