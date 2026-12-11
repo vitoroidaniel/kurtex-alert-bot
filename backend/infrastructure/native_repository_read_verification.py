@@ -16,9 +16,10 @@ from backend.infrastructure.fleet_sheet_runtime_schema import prepare as prepare
 from backend.infrastructure.postgres_case_reader import PostgresCaseReader
 from backend.infrastructure.postgres_smart_lists import PostgresSmartLists
 from backend.infrastructure.postgres_fleet_sheets import PostgresFleetSheets
+from backend.infrastructure.media_layout import ai_directory
 
 
-def verify(pg, root, suffix, *, final_import=False):
+def verify(pg, root, suffix, *, final_import=False, ci=False):
     domain="kurtex_domain_"+suffix
     sheets="kurtex_sheets_"+suffix
     prepare_cases(pg,domain,root)
@@ -113,7 +114,7 @@ def verify(pg, root, suffix, *, final_import=False):
             import hashlib,re
             if not re.fullmatch(r"[a-f0-9]{64}",digest):
                 raise ValueError("Invalid media digest")
-            path=root/"ai-media"/digest
+            path=ai_directory(root)/digest
             if not path.is_file() or path.is_symlink():
                 raise FileNotFoundError("Verified media object is unavailable")
             raw=path.read_bytes()
@@ -122,8 +123,9 @@ def verify(pg, root, suffix, *, final_import=False):
             return raw
 
     compose=NativeServices.from_final_import if final_import else NativeServices.from_rehearsal
+    extra={"ci":ci} if final_import else {}
     services=compose(pg,suffix,media=ReadOnlyMedia(),
-        permission_defaults=ROLE_PERMISSION_DEFAULTS,pages=ROLE_PERMISSION_PAGES)
+        permission_defaults=ROLE_PERMISSION_DEFAULTS,pages=ROLE_PERMISSION_PAGES,**extra)
     app=create_rehearsal_app(services)
     result["native_route_composition"]={
         "registered_routes":len(list(app.url_map.iter_rules())),

@@ -90,7 +90,7 @@ class NativeServices:
         return cls._compose(ReadOnlyTransactions(pg),import_id,media,permission_defaults,pages,presence)
 
     @classmethod
-    def from_final_import(cls,pg,import_id,*,media,permission_defaults,pages):
+    def from_final_import(cls,pg,import_id,*,media,permission_defaults,pages,ci=False):
         """Read-only route composition inside the newly imported, unrouted target.
         Never grants the production write gate and never accepts a preview URL.
         """
@@ -99,8 +99,10 @@ class NativeServices:
             raise RuntimeError("Dedicated frozen importer required")
         if not isinstance(import_id,str) or not re.fullmatch(r"[a-f0-9]{32}",import_id):
             raise ValueError("Exact import identifier required")
+        if ci and os.getenv("GITHUB_ACTIONS")!="true":raise RuntimeError("CI only")
+        expected=("kurtex_cutover_test_" if ci else "kurtex_live_")+import_id
         with pg.transaction(read_only=True) as conn:
-            if conn.execute("SELECT current_database() AS name").fetchone()["name"]!="kurtex_live_"+import_id:
+            if conn.execute("SELECT current_database() AS name").fetchone()["name"]!=expected:
                 raise RuntimeError("Final import target identity mismatch")
             if conn.execute("SELECT to_regclass('public.kurtex_candidate_evidence') AS evidence").fetchone()["evidence"] is not None:
                 raise RuntimeError("Final import composition only before receipt creation")

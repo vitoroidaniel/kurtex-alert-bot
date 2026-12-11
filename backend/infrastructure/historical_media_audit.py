@@ -15,6 +15,7 @@ from psycopg import sql
 from backend.infrastructure.ai_domain_migration import references
 from backend.infrastructure.native_providers import ObjectStore, TelegramProvider, SUPPORT_KEY, DIGEST
 from backend.infrastructure.postgres import Postgres
+from backend.infrastructure.media_layout import ai_directory
 
 FILE_ID=re.compile(r"[A-Za-z0-9_-]{1,512}")
 AI_LIMIT=80*1024*1024
@@ -106,7 +107,7 @@ def load_manifest(path,expected_sha,snapshot_sha):
 
 def local_bytes(root,key,receipt,limit):
     folder,name=key.split("/")
-    path=root/folder/name
+    path=(ai_directory(root) if folder=='ai-media' else root/folder)/name
     if root.is_symlink() or path.parent.is_symlink() or path.is_symlink() or not path.is_file():raise FileNotFoundError("Original missing")
     if receipt is None:raise LookupError("Original receipt missing")
     if receipt["size"]>limit or path.stat().st_size!=receipt["size"]:raise ValueError("Original size mismatch")

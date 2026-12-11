@@ -30,6 +30,7 @@ from backend.infrastructure import ai_domain_migration as ai
 from backend.infrastructure.native_repository_read_verification import verify
 from backend.storage.backup_ops import client,download
 from backend.storage.migration_inventory import inventory
+from backend.infrastructure.media_layout import ai_directory
 
 
 def run():
@@ -65,7 +66,7 @@ def run():
                     ("sheets",lambda:sheets.copy_and_verify(pg,root,manifest,schema("sheets"))),
                     ("security",lambda:security.migrate(pg,root,manifest,schema("security"))),
                     ("auxiliary",lambda:auxiliary.migrate(pg,root,manifest,schema("aux"))),
-                    ("ai",lambda:ai.migrate(pg,root,manifest,root/"ai-media",schema("ai"))),
+                    ("ai",lambda:ai.migrate(pg,root,manifest,ai_directory(root),schema("ai"))),
                 ):
                     print('[NATIVE CANDIDATE] domain '+name+' started',flush=True)
                     result=operation()

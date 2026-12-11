@@ -24,6 +24,7 @@ from backend.infrastructure import sheets_migration as sheets,security_domain_mi
 from backend.infrastructure import auxiliary_domain_migration as aux,ai_domain_migration as ai
 from backend.infrastructure.native_repository_read_verification import verify
 from backend.infrastructure.postgres_telegram_sessions import PostgresTelegramSessions
+from backend.infrastructure.media_layout import ai_directory
 
 HEX32=re.compile(r"[a-f0-9]{32}")
 HEX64=re.compile(r"[a-f0-9]{64}")
@@ -85,14 +86,15 @@ def fresh_database(admin_url,ident,*,ci=False):
             if created and (ci or not complete):
                 admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
 
-def run(admin_url,root,bundle_sha):
+def run(admin_url,root,bundle_sha,*,ci=False):
     root=Path(root)
     bundle,paths,before=inspect_bundle(root,bundle_sha)
     ident=bundle["import_id"];manifest=paths["database-manifest.json"]
     # Copies must be immutable during the operation. No active volume is allowed.
-    if not (os.statvfs(root).f_flag & os.ST_RDONLY):raise RuntimeError("Mount the frozen bundle read-only")
+    if ci and os.getenv("GITHUB_ACTIONS")!="true":raise RuntimeError("CI only")
+    if not ci and not (os.statvfs(root).f_flag & os.ST_RDONLY):raise RuntimeError("Mount the frozen bundle read-only")
     schema=lambda domain:"kurtex_"+domain+"_"+ident
-    with fresh_database(admin_url,ident) as (database,conn):
+    with fresh_database(admin_url,ident,ci=ci) as (database,conn):
         archive=transfer(root,before,conn)
         pg=SingleConnection(conn)
         reports={}
@@ -102,19 +104,19 @@ def run(admin_url,root,bundle_sha):
             ("sheets",lambda:sheets.copy_and_verify(pg,root,manifest,schema("sheets"))),
             ("security",lambda:security.migrate(pg,root,manifest,schema("security"))),
             ("auxiliary",lambda:aux.migrate(pg,root,manifest,schema("aux"))),
-            ("ai",lambda:ai.migrate(pg,root,manifest,root/"ai-media",schema("ai"))),
+            ("ai",lambda:ai.migrate(pg,root,manifest,ai_directory(root),schema("ai"))),
         ):
             result=operation()
             if result.get("exact_rows_verified") is not True:raise RuntimeError("Domain reconciliation failed: "+name)
             reports[name]={k:v.get("count") if isinstance(v,dict) else v for k,v in result["tables"].items()}
-        reads=verify(pg,root,ident,final_import=True)
+        reads=verify(pg,root,ident,final_import=True,ci=ci)
         from backend.infrastructure.durable_jobs import JobQueue
         JobQueue(pg,'kurtex_runtime_jobs_v1',runtime=True).initialize()
         sessions=PostgresTelegramSessions(pg,schema("aux")).import_snapshot(paths["telegram_report_sessions.pickle"],bundle["members"]["telegram_report_sessions.pickle"])
         if reads["case_reader"]["cases"]!=archive["cases"] or inspect_bundle(root,bundle_sha)[2]!=before:raise RuntimeError("Source changed or case counts mismatch")
         report={"database":database,"import_id":ident,"manifest_sha256":bundle_sha,"release_sha":bundle["release_sha"],
                 "exact_rows_verified":True,"financial_cents_match":archive["financial_cents_match"],"source_unchanged":True,
-                "write_frozen":True,"freeze_evidence":"operator-attested; verify shutdown independently",
+                "write_frozen":not ci,"freeze_evidence":"synthetic CI only" if ci else "operator-attested; verify shutdown independently",
                 "database_count":archive["database_count"],"record_count":archive["record_count"],"cases":archive["cases"],
                 "native_domains":reports,"native_read_verification":reads,"telegram_sessions":dict(sessions),
                 "mobile_push_snapshot_sha256":bundle["members"]["mobile/kurtex_push.sqlite3"],

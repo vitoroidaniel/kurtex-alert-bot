@@ -17,3 +17,13 @@ class ManifestTests(unittest.TestCase):
             self.assertEqual(result["snapshot_manifest_sha256"],"b"*64)
             (root/"ai-media"/sha).write_bytes(b"corrupt")
             with self.assertRaises(ValueError):inventory(root,"b"*64)
+
+    def test_legacy_folder_alias_and_ambiguity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"ai_media").mkdir();(root/"feedback_uploads").mkdir()
+            data=b"legacy";digest=hashlib.sha256(data).hexdigest()
+            (root/"ai_media"/digest).write_bytes(data)
+            self.assertEqual(inventory(root,"a"*64)["files"][0]["path"],"ai-media/"+digest)
+            (root/"ai-media").mkdir()
+            with self.assertRaises(ValueError):inventory(root,"a"*64)
