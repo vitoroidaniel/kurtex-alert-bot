@@ -570,9 +570,30 @@ def update_part(part_id: str, body: dict) -> dict | None:
     existing = get_part(part_id)
     if not existing:
         return None
-    merged = {**existing, **(body or {})}
+    # An incomplete enrichment draft is not an instruction to erase saved fields.
+    body = dict(body or {})
+    allow_clear = body.pop("allow_clear_fields", False) is True
+    if not allow_clear:
+        body = {k:v for k,v in body.items() if v not in (None, "", [], {})}
+        if body.get("name") == existing.get("part_number") and existing.get("name") != existing.get("part_number"):
+            body.pop("name", None)
+        if body.get("category") == "other" and existing.get("category") != "other":
+            body.pop("category", None)
+        if str(body.get("summary") or "").startswith(("Exact product identity not yet verified", "No reliable exact-part evidence", "Product identity supported by supplier evidence. Technical details require", "Identity confirmed by an agent")):
+            body.pop("summary", None)
+    merged = {**existing, **body}
     data = clean_payload(merged)
+    if not allow_clear and not data["photos"]:
+        data["photos"] = existing.get("photos") or []
     with write_tx() as db:
+        current = db.execute("SELECT * FROM parts_manual_items WHERE id=?", (part_id,)).fetchone()
+        if not current:
+            return None
+        # Compare the full row snapshot, not second-resolution updated_at alone.
+        if _row_to_dict(current) != existing:
+            raise ValueError("Part changed during editing. Reload before saving.")
+        db.execute("INSERT INTO parts_identity_archive(part_id,original_json,reason) VALUES(?,?,?)",
+                   (part_id,json.dumps(dict(current)),"manual edit before update"))
         db.execute(
             """UPDATE parts_manual_items SET
                 part_number=?, part_number_norm=?, name=?, manufacturer=?, category=?,
@@ -733,7 +754,9 @@ def refresh_dynamic_fields(part_id, expected, changes):
         updates={}
         if changes.get("photos"):
             from backend.ai.parts_ai_lookup import filter_product_photos
-            updates["photos_json"]=json.dumps(filter_product_photos(_clean_photos(changes["photos"]),row["part_number"],row["name"],row["manufacturer"]))
+            incoming=filter_product_photos(_clean_photos(changes["photos"]),row["part_number"],row["name"],row["manufacturer"])
+            if incoming:
+                updates["photos_json"]=json.dumps(incoming)
         if changes.get("price_quotes"):
             quotes=_clean_price_quotes(changes["price_quotes"])
             if quotes:
@@ -741,6 +764,8 @@ def refresh_dynamic_fields(part_id, expected, changes):
                 if changes.get("estimated_price"):
                     updates["estimated_price"]=_clean_text(changes["estimated_price"],60)
         if updates:
+            db.execute("INSERT INTO parts_identity_archive(part_id,original_json,reason) VALUES(?,?,?)",
+                       (part_id,json.dumps(dict(row)),"dynamic refresh before update"))
             db.execute("UPDATE parts_manual_items SET "+",".join(k+"=?" for k in updates)+",updated_at=CURRENT_TIMESTAMP WHERE id=?",(*updates.values(),part_id))
     return get_part(part_id)
 
@@ -760,13 +785,22 @@ def reidentify_part(part_id, expected, draft):
             return None
         db.execute("INSERT INTO parts_identity_archive(part_id,original_json,reason) VALUES(?,?,?)",
                    (part_id,json.dumps(dict(row)),"explicit re-identification"))
-        updates = {k:data[k] for k in technical}
-        updates.update({k+"_json":json.dumps(data[k]) for k in lists})
+        updates = {k:data[k] for k in technical if data[k]}
+        if data["category"] == "other" and row["category"] != "other":
+            updates.pop("category",None)
+        if data["name"] == row["part_number"] and row["name"] != row["part_number"]:
+            updates.pop("name",None)
+        if row["summary"] and str(data["summary"]).startswith(("Exact product identity not yet verified", "No reliable exact-part evidence", "Product identity supported by supplier evidence. Technical details require", "Identity confirmed by an agent")):
+            updates.pop("summary",None)
+        updates.update({k+"_json":json.dumps(data[k]) for k in lists if data[k]})
         from backend.ai.parts_ai_lookup import component_families
         old_family = component_families(row["name"])
         new_family = component_families(data["name"])
-        if old_family != new_family or (not old_family and row["name"].casefold() != data["name"].casefold()) or row["manufacturer"] != data["manufacturer"]:
-            updates.update(photos_json="[]",price_quotes_json="[]",estimated_price="")
+        if (old_family and new_family and old_family.isdisjoint(new_family)) or (row["manufacturer"] and data["manufacturer"] and row["manufacturer"].casefold() != data["manufacturer"].casefold()):
+            # Conflicting identity needs a deliberate manual correction, never a destructive AI refresh.
+            return None
+        if not updates:
+            return None
         db.execute("UPDATE parts_manual_items SET "+",".join(k+"=?" for k in updates)+",updated_at=CURRENT_TIMESTAMP WHERE id=?",
                    (*updates.values(),part_id))
     return get_part(part_id)
@@ -782,6 +816,9 @@ def delete_all_parts(expected_count):
         count=db.execute("SELECT COUNT(*) FROM parts_manual_items").fetchone()[0]
         if count!=expected_count:
             raise ValueError("Catalog changed. Reopen the menu and confirm again.")
+        # Preserve raw catalog rows before the explicitly confirmed destructive operation.
+        db.executemany("INSERT INTO parts_identity_archive(part_id,original_json,reason) VALUES(?,?,?)",
+                       [(r["id"],json.dumps(dict(r)),"catalog deletion backup") for r in db.execute("SELECT * FROM parts_manual_items")])
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parts_manual_photos'").fetchone():
             db.execute("DELETE FROM parts_manual_photos")
         db.execute("DELETE FROM parts_manual_items")
