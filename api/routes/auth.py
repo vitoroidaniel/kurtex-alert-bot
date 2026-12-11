@@ -29,6 +29,7 @@ def register(app, DATA_DIR, logger, verify_telegram_login, _web_login_csrf_valid
 
     @app.route("/auth/telegram", methods=["GET", "POST"])
     def telegram_auth():
+        if security is not None and request.method != "POST":return "Use the Telegram sign-in form.",405
         if not attempt("login-telegram:"+str(request.remote_addr),limit=40):
             audit("","login throttled","denied")
             return "Too many sign-in attempts. Retry in five minutes.",429
@@ -53,6 +54,10 @@ def register(app, DATA_DIR, logger, verify_telegram_login, _web_login_csrf_valid
         if not stored:
             logger.warning("[AUTH] Rejected Telegram web sign-in user_id=%s", user_id)
             return redirect("/login?account=new&error=unauthorized")
+        # Native widget assertions are one-use across all API workers.
+        if security is not None and not security.attempt("telegram-assertion:"+data["hash"],limit=1,seconds=86400):
+            audit(user_id,"telegram assertion replay","denied")
+            return redirect("/login?account=new&error=invalid")
         return _finish_web_login(user_id, stored, data, remember)
 
 

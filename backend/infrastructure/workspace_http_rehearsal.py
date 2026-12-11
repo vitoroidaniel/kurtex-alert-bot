@@ -389,6 +389,10 @@ def verify_native_login(pg, cases_schema, core_schema, security_schema, aux_sche
         frontend.set_cookie("session",exchanged["session_cookie"])
         assert require_status(frontend.get("/api/frontend/bootstrap"),200)["user"]["id"] == 101
         require_status(sso.post("/api/web/exchange",json=exchange),401)
+        replay_widget=app.test_client()
+        require_status(replay_widget.get("/auth/telegram",query_string=data),405)
+        require_status(replay_widget.post("/auth/telegram",data={"payload":json.dumps(data),"csrf":login_csrf(replay_widget)}),302)
+        require_status(replay_widget.get("/api/frontend/bootstrap"),401)
     verify_team(pg,services,cases_schema)
 
 

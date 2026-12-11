@@ -28,14 +28,15 @@ def verify_telegram(data, bot_token):
     try:
         uid = int(data.get("id", 0))
         age = time.time() - int(data.get("auth_date", 0))
-        if not 0 < uid < 2**63 or not 0 <= age <= 86400:
+        if not 0 < uid < 2**63 or not 0 <= age <= 300:
             return False
     except (ValueError, TypeError, OverflowError):
         return False
     signature = data.get("hash")
     if not isinstance(signature, str) or not re.fullmatch(r"[a-f0-9]{64}", signature):
         return False
-    if any(type(v) not in (str, int) for v in data.values()):
+    allowed={"id","first_name","last_name","username","photo_url","auth_date","hash"}
+    if set(data)-allowed or any(type(v) not in (str, int) or len(str(v))>2048 or "\n" in str(v) or "\r" in str(v) for v in data.values()):
         return False
     check = "\n".join(f"{key}={value}" for key,value in sorted(data.items()) if key != "hash")
     expected = hmac.new(hashlib.sha256(bot_token.encode()).digest(), check.encode(), hashlib.sha256).hexdigest()

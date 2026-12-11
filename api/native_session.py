@@ -8,6 +8,7 @@ import hmac
 import hashlib
 import re
 from flask import g, jsonify, request, session
+from api.native_request_limits import check_request_limit
 
 SAFE_METHODS = frozenset(("GET", "HEAD", "OPTIONS"))
 PUBLIC_HEALTH = frozenset(("health", "preview_infrastructure", "preview_not_ready", "native_index", "native_production_ready", "static"))
@@ -103,3 +104,6 @@ def register_session_guard(app, services, *, test_writes=(), test_auth=False):
             supplied = request.headers.get("X-Workspace-CSRF", "")
             if not isinstance(csrf, str) or not csrf or not supplied or not hmac.compare_digest(csrf.encode(), supplied.encode()):
                 return jsonify(error="Reload the page before updating reports."), 403
+
+        if app.config.get("NATIVE_PRODUCTION") is True or app.config.get("NATIVE_TEST_RATE_LIMITS") is True:
+            return check_request_limit(services.security,uid,endpoint,request.method)

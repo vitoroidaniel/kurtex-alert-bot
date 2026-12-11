@@ -108,3 +108,6 @@ jobs:
 
       - name: Advanced provider probe acceptance contract
         run: python -m unittest discover -s tests -p 'test_advanced_provider_probe.py' -v
+
+      - name: Native authentication replay and expensive request protection tests
+        run: python -m unittest discover -s tests -p 'test_native_security_policy.py' -v

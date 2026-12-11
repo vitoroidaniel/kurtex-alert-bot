@@ -121,7 +121,9 @@ def register(app,services,presence,slots):
     def api_native_workspace_realtime_ticket():
         if not (app.testing or app.config.get('NATIVE_PRODUCTION') is True) or presence is None:return jsonify(error="WebSocket transport not enabled."),503
         data=request.get_json(silent=True)
-        if not isinstance(data,dict) or not valid_origin(data.get("origin"),origins()):
+        # A browser-supplied Origin, when present, must match its requested ticket.
+        supplied=request.headers.get("Origin")
+        if not isinstance(data,dict) or not valid_origin(data.get("origin"),origins()) or (supplied is not None and supplied!=data.get("origin")):
             return jsonify(error="Invalid realtime origin."),400
         actor=g.native_actor
         if "cases" not in g.native_pages and actor["role"]!="developer":return jsonify(error="Access denied."),403
