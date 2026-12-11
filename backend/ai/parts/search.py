@@ -166,6 +166,10 @@ def search_part_web(
         logger.info("Parts v3 Cloudflare search fallback: %s", status)
     api_key = os.getenv("SERPER_API_KEY", "").strip()
     if not api_key and not search_provider_configured():
+        # Do not discard useful Cloudflare discoveries merely because fallback is unavailable.
+        if rows:
+            from backend.ai.parts.discovery import merge_results
+            return merge_results(part_number,name,rows), "cloudflare_web_partial"
         return [], "serper_not_configured"
 
     pn = re.sub(r"[^A-Za-z0-9._\-/ ]+", "", (part_number or "")).strip()[:80]
