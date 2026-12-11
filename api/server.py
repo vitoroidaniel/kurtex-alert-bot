@@ -3395,6 +3395,25 @@ def api_parts_manual_item(part_id):
         return jsonify({"ok": False, "error": str(exc)}), 400
 
 
+@app.route("/api/parts-manual/<part_id>/confirm-identity", methods=["POST"])
+def api_parts_manual_confirm_identity(part_id):
+    user = session.get("user")
+    if not user:
+        return jsonify(ok=False,error="unauthorized"),401
+    if not _is_parts_manager(user):
+        return jsonify(ok=False,error="Manager access required"),403
+    body = request.get_json(silent=True) or {}
+    if body.get("confirmed") is not True or not isinstance(body.get("name"),str):
+        return jsonify(ok=False,error="Explicit identity confirmation required"),400
+    from backend.storage import parts_manual_store as store
+    try:
+        if not store.confirm_current_identity(part_id,user.get("id"),body["name"]):
+            return jsonify(ok=False,error="Part changed or not found. Reload and retry."),409
+        return jsonify(ok=True,message="Identity confirmed and saved.")
+    except ValueError as exc:
+        return jsonify(ok=False,error=str(exc)),400
+
+
 @app.route("/api/parts-manual/<part_id>/refresh-ai", methods=["POST"])
 def api_parts_manual_refresh_ai(part_id):
     user = session.get("user")
