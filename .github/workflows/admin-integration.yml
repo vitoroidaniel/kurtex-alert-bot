@@ -9,6 +9,8 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    env:
+      DATA_DIR: ${{ runner.temp }}/kurtex-admin-test-data
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -16,6 +18,7 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt
       - run: python -m py_compile bot.py bot_app/update_processor.py bot_app/handlers/report_handler.py backend/core/admin_control.py backend/storage/admin_diagnostics.py backend/web_sso.py api/routes/developer_operations.py
-      - run: python -m unittest discover -s tests -p 'test_admin*.py' -v
+      - run: python -m unittest discover -s tests -p 'test_admin_control.py' -v
+      - run: python -m unittest discover -s tests -p 'test_admin_attachment_inventory.py' -v
       - run: python -m unittest discover -s tests -p 'test_live_board_sso.py' -v
       - run: python -m unittest discover -s tests -p 'test_telegram_update_processor.py' -v
