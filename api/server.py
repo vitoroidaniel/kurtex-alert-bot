@@ -3407,13 +3407,36 @@ def api_parts_manual_refresh_ai(part_id):
     if not existing:
         return jsonify(ok=False,error="Part not found"),404
     mode=(request.get_json(silent=True) or {}).get("mode","photos")
-    if mode not in ("photos","prices"):
+    if mode not in ("photos","prices","identity"):
         return jsonify(ok=False,error="Invalid refresh mode"),400
     pn,name,mfg=existing["part_number"],existing["name"],existing["manufacturer"]
+    if mode == "identity":
+        if not (_is_parts_manager(user) or str(existing.get("created_by") or "") == str(user.get("id") or "")):
+            return jsonify(ok=False,error="Only managers or the creator can re-identify this part."),403
+        if not pn:
+            return jsonify(ok=False,error="An exact part number is required."),400
+        try:
+            ai_callable = _parts_manual_ai_call if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN else None
+            result = lookup.enrich_part_with_ai(part_number=pn, equipment_type=existing.get("equipment_type",""),
+                      related_context=existing.get("related_context",""),ai_fn=ai_callable,identity_only=True)
+            if not result.get("identity_resolved") or not result.get("web_hits"):
+                return jsonify(ok=False,error="No reliable exact-part evidence. Existing information was preserved."),422
+            updated = pm_store.reidentify_part(part_id, existing, result["draft"])
+            if updated is None:
+                return jsonify(ok=False,error="Part changed during lookup. Retry."),409
+            return jsonify(ok=True,item=present(updated),mode=mode,changed=True,
+                           message="Identity updated from exact-part evidence. Previous information archived.")
+        except Exception:
+            logger.exception("Parts identity revalidation failed")
+            return jsonify(ok=False,error="Identity lookup failed. Existing information was preserved."),500
+    known = lookup.confirmed_identity(pn,name)
+    if known:
+        name = known[0]
     urls=[s["url"] for s in existing.get("sources",[]) if s.get("url")]
     try:
         changes={}
         web, provider=lookup.search_part_web(pn,name,mfg)
+        web=lookup.exact_identity_evidence(pn,web,name)
         image_provider = None
         review_candidates = []
         if mode=="photos":
@@ -3461,7 +3484,17 @@ def api_parts_manual_maintenance():
     from backend.storage.parts_visual_store import present_many
     if request.method == "GET":
         items=present_many(pm_store.list_parts())
-        return jsonify(ok=True,total=len(items),ids=[i["id"] for i in items],missing_ids=[i["id"] for i in items if not i["photos"]])
+        from backend.ai import parts_ai_lookup as lookup
+        audit=[]
+        for i in items:
+            issues=[]
+            pn=i.get("part_number","")
+            if not pn: issues.append("missing_part_number")
+            if not i.get("photos"): issues.append("missing_images")
+            if not lookup.exact_identity_evidence(pn,i.get("sources",[]),i.get("name","")): issues.append("missing_exact_source")
+            if not i.get("summary"): issues.append("missing_description")
+            if issues: audit.append({"id":i["id"],"part_number":pn,"name":i["name"],"issues":issues})
+        return jsonify(ok=True,total=len(items),ids=[i["id"] for i in items],missing_ids=[i["id"] for i in items if not i["photos"]],audit=audit)
     body=request.get_json(silent=True) or {}
     if body.get("action") != "delete_all" or body.get("confirmation") != "DELETE ALL PARTS" or type(body.get("expected_count")) is not int:
         return jsonify(ok=False,error="Explicit deletion confirmation required"),400
