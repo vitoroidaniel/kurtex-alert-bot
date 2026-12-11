@@ -93,3 +93,6 @@ jobs:
 
       - name: Legacy support bridge safety checks
         run: python -m unittest discover -s tests -p 'test_legacy_support_bridge.py' -v
+
+      - name: Final import coordinator bundle and target isolation tests
+        run: python -m unittest discover -s tests -p 'test_final_import_coordinator.py' -v
