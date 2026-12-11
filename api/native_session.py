@@ -44,6 +44,8 @@ def register_session_guard(app, services, *, test_writes=(), test_auth=False):
         if endpoint=="native_workspace_socket" and (app.testing or app.config.get("NATIVE_PRODUCTION") is True):
             # Socket performs one-time ticket and session verification itself.
             return None
+        if test_auth and endpoint=="telegram_auth" and request.method!="POST":
+            return jsonify(error="Use the Telegram sign-in form."),405
         if test_auth and (request.method, endpoint) in AUTH_REHEARSAL:
             # Login routes verify form CSRF or PKCE themselves. They are never
             # exposed by the read-only preview.
