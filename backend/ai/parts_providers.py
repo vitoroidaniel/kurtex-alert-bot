@@ -79,6 +79,23 @@ def _request(path, payload, service, timeout=8, cap=2_000_000):
         return None,"unavailable"
 
 
+def reserve_search_request():
+    """Persistent daily UTC allowance; reserve before sending, including failed calls."""
+    from datetime import datetime, timezone
+    from backend.storage.db import write_tx
+    try:
+        limit = max(0, min(10000, int(os.getenv("PARTS_CF_DAILY_LIMIT", "100"))))
+        day = datetime.now(timezone.utc).date().isoformat()
+        with write_tx() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS parts_provider_usage (day TEXT PRIMARY KEY, requests INTEGER NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO parts_provider_usage(day,requests) VALUES(?,0)",(day,))
+            changed = db.execute("UPDATE parts_provider_usage SET requests=requests+1 WHERE day=? AND requests<?",(day,limit)).rowcount
+        return changed == 1
+    except Exception:
+        log.warning("Parts v3 usage guard unavailable; paid search skipped")
+        return False
+
+
 def cloudflare_web(query):
     if not cloudflare_configured():
         return [],"not_configured"
@@ -90,7 +107,9 @@ def cloudflare_web(query):
     alias=os.getenv("PARTS_CF_BYOK_ALIAS","").strip()
     if alias:
         payload["byokAlias"]=alias
-    data,status=_request("/ai/websearch",payload,"cloudflare_web")
+    if not reserve_search_request():
+        return [],"daily_limit"
+    data,status=_request("/ai/websearch/",payload,"cloudflare_web")
     if not data:
         return [],status
     data=data.get("result",data)
@@ -108,6 +127,7 @@ def cloudflare_web(query):
                      "snippet":str(item.get("description") or "")[:900],
                      "source":urlsplit(url).hostname,"image_url":image if public_https(image) else "",
                      "provider":"cloudflare_"+provider,"attributes":{}})
+    log.info("Parts v3 Cloudflare provider=%s results=%d",provider,len(rows))
     return rows,"ok"
 
 

@@ -31,7 +31,7 @@ class PartsEngineV3Tests(unittest.TestCase):
     def test_cloudflare_normalizes_documented_response(self):
         data={"items":[{"url":"https://shop.example/product/valve","title":"Valve","description":"TEST-001","imageUrl":"https://shop.example/valve.jpg"},
                        {"url":"http://127.0.0.1/private","title":"bad"}]}
-        with patch.dict(os.environ,{"PARTS_CF_SEARCH":"1","CLOUDFLARE_ACCOUNT_ID":"a"*32,"CLOUDFLARE_API_TOKEN":"test","PARTS_CF_SEARCH_PROVIDER":"ceramic"},clear=True),patch.object(providers,"_request",return_value=(data,"ok")) as req:
+        with patch.dict(os.environ,{"PARTS_CF_SEARCH":"1","CLOUDFLARE_ACCOUNT_ID":"a"*32,"CLOUDFLARE_API_TOKEN":"test","PARTS_CF_SEARCH_PROVIDER":"ceramic"},clear=True),patch.object(providers,"reserve_search_request",return_value=True),patch.object(providers,"_request",return_value=(data,"ok")) as req:
             rows,status=providers.cloudflare_web("TEST-001")
         self.assertEqual(status,"ok")
         self.assertEqual(len(rows),1)
@@ -49,6 +49,11 @@ class PartsEngineV3Tests(unittest.TestCase):
         rows=[{"url":"https://shop.example/product/valve","title":"TEST-001 valve"}]
         with patch.object(engine,"enabled",return_value=True),patch.object(providers,"cloudflare_configured",return_value=True),patch.object(providers,"cloudflare_web",return_value=(rows,"ok")):
             self.assertEqual(old.search_part_web("TEST-001"),(rows,"cloudflare_web"))
+
+    def test_paid_search_stops_at_limit(self):
+        with patch.dict(os.environ,{"PARTS_CF_SEARCH":"1","CLOUDFLARE_ACCOUNT_ID":"a"*32,"CLOUDFLARE_API_TOKEN":"test"},clear=True),patch.object(providers,"reserve_search_request",return_value=False),patch.object(providers,"_request") as req:
+            self.assertEqual(providers.cloudflare_web("TEST-001"),([],"daily_limit"))
+            req.assert_not_called()
 
     def test_billable_provider_disabled_without_explicit_opt_in(self):
         with patch.dict(os.environ,{"CLOUDFLARE_ACCOUNT_ID":"a"*32,"CLOUDFLARE_API_TOKEN":"test"},clear=True),patch.object(providers,"_request") as req:
