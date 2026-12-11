@@ -67,7 +67,7 @@ class IntelligenceTests(unittest.TestCase):
         self.assertIsNotNone(identity)
         self.assertEqual(identity["manufacturer"].lower(),"bendix")
         self.assertIn("Purge Valve",identity["name"])
-        self.assertIsNone(engine.corroborate_identity("800405",[rows[0],{**rows[1],"title":"Bendix 8004059 Purge Valve"}]))
+        self.assertIsNone(engine.corroborate_identity("800405",[rows[0],{**rows[1],"title":"Bendix 8004059 Purge Valve","url":"https://fleetpride.com/products/8004059"}]))
 
     def test_product_page_exact_purge_valve_kit_is_not_accessory_noise(self):
         html='<script type="application/ld+json">'+json.dumps(product(name="Bendix 800405 AD-9 Purge Valve Kit",mpn="800405",brand="Bendix"))+'</script>'
