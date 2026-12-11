@@ -506,6 +506,17 @@ async def cb_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await safe_edit_message_text(query, "Report cancelled.", parse_mode=None, reply_markup=None)
             return ConversationHandler.END
 
+        # Check before delivery or case save. Do not consume the draft or queue
+        # an automatic retry. Cancellation and Telegram authentication remain usable.
+        import asyncio
+        from backend.core.admin_control import reporting_allowed
+        if not await asyncio.to_thread(reporting_allowed):
+            await safe_edit_message_text(
+                query, "Kurtex reporting is temporarily unavailable. Your draft is preserved. Retry after maintenance.",
+                parse_mode=None, reply_markup=_confirm_kb(),
+            )
+            return CONFIRM
+
         data = ctx.user_data.get("report") or {}
         dest_id = config.REPORTS_GROUP_ID
         if not dest_id:

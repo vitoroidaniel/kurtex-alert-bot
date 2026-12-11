@@ -103,6 +103,9 @@ def register(app, DATA_DIR, logger, csrf_check):
                 result = {"records": security_events.recent(ops.DATA)}
             elif cmd == "storage health":
                 result = security_events.storage_health(ops.DATA)
+            elif cmd == "attachment inventory":
+                from backend.storage.admin_diagnostics import attachment_inventory
+                result = attachment_inventory(ops.DATA)
             elif cmd == "recycle list":
                 from backend.storage import recycle_bin
                 result = {"records": recycle_bin.list_deleted(ops.DATA)}
