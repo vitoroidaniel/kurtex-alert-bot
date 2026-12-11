@@ -117,25 +117,26 @@ class PostgresSupport:
             conn.execute("DELETE FROM bot_feedback WHERE id=%s",(ident,))
             self.bump(conn)
 
-    def messages(self,actor,ident,manager,body=None):
+    def messages(self,actor,ident,manager,body=None,*,file=None):
         with self.tx(body is not None) as conn:
             row=self.ticket(conn,ident,actor,manager,body is not None)
             if body is None:
                 rows=conn.execute("SELECT id,feedback_id,author_name,sender_role,message,media_type,file_name,mime_type,created_at FROM bot_feedback_messages WHERE feedback_id=%s ORDER BY id DESC LIMIT 100",(ident,)).fetchall()
                 return dict(items=list(reversed(rows)),locked=row["status"]=="resolved")
             if row["status"]=="resolved":raise RuntimeError("Resolved reports are read-only.")
-            if not 1<=len(body)<=3000:raise ValueError("Write a message up to 3000 characters.")
+            if len(body)>3000 or (not body and not file):raise ValueError("Write a message up to 3000 characters or attach a file.")
+            file=file or {}
             stamp=utc_now().isoformat()
             saved=conn.execute("""INSERT INTO bot_feedback_messages(feedback_id,author_id,author_name,sender_role,message,media_type,telegram_file_id,file_name,mime_type,created_at,local_file_key)
-                VALUES(%s,%s,%s,%s,%s,'','','','',%s,'') RETURNING id,feedback_id,author_name,sender_role,message,media_type,file_name,mime_type,created_at""",
-                (ident,str(actor["id"]),actor.get("name",""),"manager" if manager else "reporter",body,stamp)).fetchone()
+                VALUES(%s,%s,%s,%s,%s,%s,'',%s,%s,%s,%s) RETURNING id,feedback_id,author_name,sender_role,message,media_type,file_name,mime_type,created_at""",
+                (ident,str(actor["id"]),actor.get("name",""),"manager" if manager else "reporter",body,file.get("kind",""),file.get("name",""),file.get("mime",""),stamp,file.get("key",""))).fetchone()
             conn.execute("UPDATE bot_feedback SET updated_at=%s WHERE id=%s",(stamp,ident))
             self.bump(conn)
             self.notify(conn,[row["user_id"]] if manager else self.managers(conn,actor["id"]),
                         "New issue conversation message",actor.get("name","Agent")+" replied to a report.","issue_reply",ident)
             return dict(ok=True,item=saved)
 
-    def private_notes(self,actor,ident,data=None,note_id=None):
+    def private_notes(self,actor,ident,data=None,note_id=None,*,file=None):
         # Callers must have triage permissions; this repository additionally
         # checks the actor role before accessing any private note.
         if actor["role"] not in ("developer","super_admin"):
@@ -145,10 +146,11 @@ class PostgresSupport:
             created=None
             if data is not None and note_id is None:
                 body=str(data.get("body") or "").strip()
-                if not 1<=len(body)<=3000:raise ValueError("Write a private note up to 3000 characters.")
+                if len(body)>3000 or (not body and not file):raise ValueError("Write a private note up to 3000 characters or attach a file.")
+                file=file or {}
                 row=conn.execute("""INSERT INTO feedback_private_notes(feedback_id,author_id,author_name,body,file_key,file_name,mime_type,pinned,created_at,edited_at)
-                  VALUES(%s,%s,%s,%s,'','','',0,%s,'') RETURNING id""",
-                  (ident,str(actor["id"]),actor.get("name",""),body,utc_now().isoformat())).fetchone()
+                  VALUES(%s,%s,%s,%s,%s,%s,%s,0,%s,'') RETURNING id""",
+                  (ident,str(actor["id"]),actor.get("name",""),body,file.get("key",""),file.get("name",""),file.get("mime",""),utc_now().isoformat())).fetchone()
                 created=row["id"]
                 self.bump(conn)
             elif data is not None:

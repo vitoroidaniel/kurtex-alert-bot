@@ -61,7 +61,7 @@ def create_production_app(pg, *, import_id, manifest, release_sha, session_secre
         raise RuntimeError("Existing session signing key and Telegram verification token required.")
     required=((media,("put_blob","read_blob")),(attachment_storage,("put_verified","signed_read","signed_upload","staged_bytes","direct_enabled")),
               (presence,("heartbeat","issue_ticket","consume_ticket","cursor")),(ai_provider,("configured","_cf_ai")),
-              (telegram_provider,("download","avatar","get_me")),(support_files,("read",)))
+              (telegram_provider,("download","avatar","get_me")),(support_files,("read","put")))
     if any(obj is None or any(not callable(getattr(obj,k,None)) for k in methods) for obj,methods in required):
         raise RuntimeError("Native production providers are incomplete.")
     if not all(callable(x) for x in (render_login,part_search,bot_health,readiness_probe)) or not ai_provider.configured():
@@ -170,7 +170,7 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
     native_realtime.register(app,services,presence)
     native_team.register(app,services)
     native_security.register(app,services)
-    native_support.register(app,services)
+    native_support.register(app,services,support_files=support_files)
     native_developer.register(app,services)
     native_telegram.register(app,services,provider=telegram_provider)
     native_remaining.register(app,services,ai=ai_provider,telegram=telegram_provider,support_files=support_files,part_search=part_search,bot_health=bot_health)
