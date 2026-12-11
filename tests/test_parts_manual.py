@@ -32,6 +32,48 @@ class PartsManualTests(unittest.TestCase):
         with self.client.session_transaction() as sess:
             sess["user"] = {"id": int(uid), "name": name, "role": role, "username": "dan"}
 
+    def test_confirmed_part_identity_and_wrong_photo_rejection(self):
+        from backend.ai import parts_ai_lookup as lookup
+        cases = {
+            "S-25395": "Leveling Valve", "171.H105": "Leveling Valve",
+            "SA40010211": "Slack Adjuster", "SAK043197": "Slack Adjuster",
+            "YC260305M": "Double Spring",
+            "RP8005-H12-M12": "Brake Chamber Fitting with Spring",
+        }
+        for pn, name in cases.items():
+            with self.subTest(pn=pn):
+                self.assertEqual(lookup.confirmed_identity(pn, "Oil Filter")[0], name)
+                self.assertEqual(pm_store.get_verified_identity(pn)[0], name)
+                bad = {"title": pn+" Oil Filter", "image_url":"https://example.com/filter.jpg",
+                       "source_url":"https://finditparts.com/products/"+pn}
+                self.assertFalse(lookup.photo_matches_product(bad,pn,"Oil Filter"))
+                self.assertFalse(lookup.exact_identity_evidence(pn,[{"title":bad["title"],"url":bad["source_url"]}],name))
+                item = pm_store.create_part({"part_number":pn,"name":"Oil Filter"})
+                self.assertEqual(item["name"],name)
+        self.assertFalse(lookup.confirmed_identity("SAK0431979","Oil Filter"))
+
+    def test_missing_exact_evidence_does_not_call_ai(self):
+        from backend.ai import parts_ai_lookup as lookup
+        with patch.object(lookup,"search_part_web",return_value=([{"title":"Unrelated Oil Filter","url":"https://example.com/filter"}],"serper")), \
+             patch.object(lookup,"search_part_shopping",return_value=([],"serper")), \
+             patch.object(lookup,"search_part_images",return_value=([],"serper")):
+            result=lookup.enrich_part_with_ai(part_number="XUNKNOWN123",identity_only=True,
+                ai_fn=lambda *a,**k:self.fail("AI must not run without exact evidence"))
+        self.assertFalse(result["identity_resolved"])
+        self.assertEqual(result["draft"]["name"],"XUNKNOWN123")
+
+    def test_confirmed_correction_archives_existing_row(self):
+        pm_store.init()
+        with kurtex_db.write_tx() as db:
+            db.execute("INSERT INTO parts_manual_items(id,part_number,part_number_norm,name,summary) VALUES(?,?,?,?,?)",
+                       ("legacy-identity","S-25395","s25395","Oil Filter","Incorrect historical text"))
+        pm_store._INIT_PATHS.clear()
+        item=pm_store.get_part("legacy-identity")
+        self.assertEqual(item["name"],"Leveling Valve")
+        with kurtex_db.read_conn() as db:
+            row=db.execute("SELECT original_json FROM parts_identity_archive WHERE part_id=?",("legacy-identity",)).fetchone()
+        self.assertEqual(json.loads(row["original_json"])["summary"],"Incorrect historical text")
+
     def test_starts_empty_and_supports_crud_and_fuzzy_search(self):
         self._login("101", "super_admin", "Manager Dan")
         r = self.client.get("/api/parts-manual")
