@@ -439,16 +439,6 @@ def _photo_code_match(code: str, value: str) -> bool:
     pattern = r"(?<![a-z0-9])" + r"[-_. /]*".join(map(re.escape, code.lower())) + r"(?![a-z0-9])"
     return bool(re.search(pattern, hay))
 
-# Agent-confirmed identities, not inferred aliases.
-CONFIRMED_IDENTITIES = {
-    "s25395": ("Leveling Valve", "air"),
-    "171h105": ("Leveling Valve", "air"),
-    "sa40010211": ("Slack Adjuster", "brakes"),
-    "sak043197": ("Slack Adjuster", "brakes"),
-    "yc260305m": ("Double Spring", "other"),
-    "rp8005h12m12": ("Brake Chamber Fitting with Spring", "brakes"),
-}
-
 
 def component_families(text):
     text = re.sub(r"\b(?:automatic )?brake adjusters?\b|\badjuster[- ]slack\b",
@@ -461,21 +451,25 @@ def component_families(text):
     return families
 
 
+def component_identity_agrees(canonical, name):
+    expected = component_families(canonical)
+    actual = component_families(name)
+    if not expected:
+        return str(canonical or "").strip().casefold() == str(name or "").strip().casefold()
+    compatible = expected == actual and not _is_mismatched_accessory(canonical, name)
+    # Qualifiers explicitly confirmed by a manager must not disappear.
+    if re.search(r"\bwith\s+(?:a\s+)?spring\b", canonical, re.I):
+        compatible = compatible and bool(re.search(r"\bspring\b", str(name), re.I))
+    return bool(compatible)
+
+
 def confirmed_identity(part_number, name=""):
     from backend.storage.parts_manual_store import get_verified_identity
     known = get_verified_identity(part_number) if part_number else None
-    known = known or CONFIRMED_IDENTITIES.get(normalize_part_number(part_number))
     if not known:
         return None
     canonical, category = known
-    expected = component_families(canonical)
-    actual = component_families(name)
-    compatible = bool(expected and expected == actual and
-                      not _is_mismatched_accessory(canonical, name))
-    if normalize_part_number(part_number) == "rp8005h12m12":
-        compatible = compatible and bool(re.search(r"\bspring\b", str(name), re.I))
-    return (name if compatible else canonical, category)
-
+    return (name if component_identity_agrees(canonical, name) else canonical, category)
 
 def exact_identity_evidence(part_number, rows, name=""):
     """Reject search/listing noise and accessory pages before AI sees them."""

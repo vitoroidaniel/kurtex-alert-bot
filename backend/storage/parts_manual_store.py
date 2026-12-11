@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from difflib import SequenceMatcher
+from pathlib import Path
+import csv
 import json
 import re
 import threading
@@ -81,23 +83,26 @@ def init() -> None:
             if "price_quotes_json" not in cols:
                 db.execute("ALTER TABLE parts_manual_items ADD COLUMN price_quotes_json TEXT NOT NULL DEFAULT '[]'")
             # Preserve original rows before correcting confirmed identities.
-            from backend.ai.parts_ai_lookup import CONFIRMED_IDENTITIES, component_families
+            from backend.ai.parts_ai_lookup import component_identity_agrees
             db.execute("""CREATE TABLE IF NOT EXISTS parts_verified_identity (
                 part_number_norm TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL,
                 confirmed_by TEXT NOT NULL, confirmed_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
             db.execute("""CREATE TABLE IF NOT EXISTS parts_identity_archive (
                 id INTEGER PRIMARY KEY, part_id TEXT NOT NULL, original_json TEXT NOT NULL,
                 reason TEXT NOT NULL, archived_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
-            for norm, (name, category) in CONFIRMED_IDENTITIES.items():
-                db.execute("INSERT OR IGNORE INTO parts_verified_identity(part_number_norm,name,category,confirmed_by) VALUES(?,?,?,?)",
-                           (norm,name,category,"agent-confirmed-hotfix"))
+            # Historical corrections are imported once, never consulted by search.
+            db.execute("CREATE TABLE IF NOT EXISTS parts_identity_migrations (name TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+            migration = "verified-identities-20261211"
+            if not db.execute("SELECT 1 FROM parts_identity_migrations WHERE name=?", (migration,)).fetchone():
+                seed_file = Path(__file__).with_name("migrations") / "verified-identities-20261211.csv"
+                with seed_file.open(encoding="utf-8", newline="") as seed:
+                    for item in csv.DictReader(seed):
+                        db.execute("INSERT OR IGNORE INTO parts_verified_identity(part_number_norm,name,category,confirmed_by) VALUES(?,?,?,?)",
+                                   (normalize_part_number(item["part_number"]),item["name"],item["category"],"agent-confirmed-hotfix"))
+                db.execute("INSERT INTO parts_identity_migrations(name) VALUES(?)",(migration,))
             for known in db.execute("SELECT * FROM parts_verified_identity").fetchall():
                 for row in db.execute("SELECT * FROM parts_manual_items WHERE part_number_norm=?", (known["part_number_norm"],)).fetchall():
-                    expected = component_families(known["name"])
-                    actual = component_families(row["name"])
-                    wrong = (expected != actual) if expected else row["name"].casefold() != known["name"].casefold()
-                    if known["part_number_norm"] == "rp8005h12m12" and not re.search(r"\bspring\b",row["name"],re.I):
-                        wrong = True
+                    wrong = not component_identity_agrees(known["name"],row["name"])
                     if not wrong and row["category"] == known["category"]:
                         continue
                     db.execute("INSERT INTO parts_identity_archive(part_id,original_json,reason) VALUES(?,?,?)",
