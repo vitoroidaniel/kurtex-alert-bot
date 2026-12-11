@@ -17,7 +17,7 @@ def verify_release(pg, import_id, manifest, release_sha):
         # Release evidence is written only by a separate migration administrator.
         # Reject ownership, inherited mutation privileges and schema creation.
         access=conn.execute("""SELECT has_table_privilege(current_user,'public.kurtex_candidate_evidence','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER') OR
-            has_schema_privilege(current_user,'public','CREATE') OR EXISTS (
+            has_schema_privilege(current_user,'public','CREATE') OR has_database_privilege(current_user,current_database(),'CREATE') OR EXISTS (
                 SELECT 1 FROM pg_roles WHERE rolname=current_user AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls)
             ) AS unsafe""").fetchone()
         if not access or access["unsafe"]:raise RuntimeError("Runtime role can modify protected release evidence or create database objects.")
@@ -38,6 +38,8 @@ def verify_release(pg, import_id, manifest, release_sha):
             raise RuntimeError("Verified mobile push snapshot identity missing.")
         push_schema="kurtex_push_"+import_id
         push=conn.execute(sql.SQL("SELECT source_sha256,manifest_sha256,report FROM {} WHERE id=1").format(sql.Identifier(push_schema,"import_receipt"))).fetchone()
+        push_access=conn.execute("SELECT has_table_privilege(current_user,%s,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER') AS unsafe",(push_schema+".import_receipt",)).fetchone()
+        if not push_access or push_access["unsafe"]:raise RuntimeError("Runtime role can modify protected mobile import receipt.")
         if not push or push["source_sha256"]!=push_sha or push["manifest_sha256"]!=manifest or push["report"].get("exact_rows_verified") is not True or push["report"].get("source_unchanged") is not True:
             raise RuntimeError("Mobile push import receipt does not match final release evidence.")
         writes=report.get("verified_api_writes")

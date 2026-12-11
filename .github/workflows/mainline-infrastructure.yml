@@ -96,3 +96,6 @@ jobs:
 
       - name: Final import coordinator bundle and target isolation tests
         run: python -m unittest discover -s tests -p 'test_final_import_coordinator.py' -v
+
+      - name: Restricted runtime role provisioning and real permission denial tests
+        run: python -m unittest discover -s tests -p 'test_release_roles.py' -v

@@ -18,7 +18,7 @@ from backend.infrastructure.postgres_smart_lists import PostgresSmartLists
 from backend.infrastructure.postgres_fleet_sheets import PostgresFleetSheets
 
 
-def verify(pg, root, suffix):
+def verify(pg, root, suffix, *, final_import=False):
     domain="kurtex_domain_"+suffix
     sheets="kurtex_sheets_"+suffix
     prepare_cases(pg,domain,root)
@@ -121,7 +121,8 @@ def verify(pg, root, suffix):
                 raise ValueError("Media checksum mismatch")
             return raw
 
-    services=NativeServices.from_rehearsal(pg,suffix,media=ReadOnlyMedia(),
+    compose=NativeServices.from_final_import if final_import else NativeServices.from_rehearsal
+    services=compose(pg,suffix,media=ReadOnlyMedia(),
         permission_defaults=ROLE_PERMISSION_DEFAULTS,pages=ROLE_PERMISSION_PAGES)
     app=create_rehearsal_app(services)
     result["native_route_composition"]={

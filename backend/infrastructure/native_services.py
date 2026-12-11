@@ -90,6 +90,26 @@ class NativeServices:
         return cls._compose(ReadOnlyTransactions(pg),import_id,media,permission_defaults,pages,presence)
 
     @classmethod
+    def from_final_import(cls,pg,import_id,*,media,permission_defaults,pages):
+        """Read-only route composition inside the newly imported, unrouted target.
+        Never grants the production write gate and never accepts a preview URL.
+        """
+        import os
+        if os.getenv("KURTEX_RUNTIME")!="final-import" or os.getenv("KURTEX_MAINTENANCE_MODE")!="on":
+            raise RuntimeError("Dedicated frozen importer required")
+        if not isinstance(import_id,str) or not re.fullmatch(r"[a-f0-9]{32}",import_id):
+            raise ValueError("Exact import identifier required")
+        with pg.transaction(read_only=True) as conn:
+            if conn.execute("SELECT current_database() AS name").fetchone()["name"]!="kurtex_live_"+import_id:
+                raise RuntimeError("Final import target identity mismatch")
+            if conn.execute("SELECT to_regclass('public.kurtex_candidate_evidence') AS evidence").fetchone()["evidence"] is not None:
+                raise RuntimeError("Final import composition only before receipt creation")
+            for domain in ("domain","core","security","aux","sheets","ai"):
+                if not conn.execute("SELECT 1 FROM pg_namespace WHERE nspname=%s",("kurtex_"+domain+"_"+import_id,)).fetchone():
+                    raise RuntimeError("Missing reconciled domain: "+domain)
+        return cls._compose(ReadOnlyTransactions(pg),import_id,media,permission_defaults,pages,None)
+
+    @classmethod
     def from_validation(cls,pg,import_id,*,media,permission_defaults,pages,presence=None):
         """Writable composition only on the explicitly isolated validation database."""
         from backend.infrastructure.validation_probe import settings

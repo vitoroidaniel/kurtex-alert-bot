@@ -107,7 +107,9 @@ def run(admin_url,root,bundle_sha):
             result=operation()
             if result.get("exact_rows_verified") is not True:raise RuntimeError("Domain reconciliation failed: "+name)
             reports[name]={k:v.get("count") if isinstance(v,dict) else v for k,v in result["tables"].items()}
-        reads=verify(pg,root,ident)
+        reads=verify(pg,root,ident,final_import=True)
+        from backend.infrastructure.durable_jobs import JobQueue
+        JobQueue(pg,'kurtex_runtime_jobs_v1',runtime=True).initialize()
         sessions=PostgresTelegramSessions(pg,schema("aux")).import_snapshot(paths["telegram_report_sessions.pickle"],bundle["members"]["telegram_report_sessions.pickle"])
         if reads["case_reader"]["cases"]!=archive["cases"] or inspect_bundle(root,bundle_sha)[2]!=before:raise RuntimeError("Source changed or case counts mismatch")
         report={"database":database,"import_id":ident,"manifest_sha256":bundle_sha,"release_sha":bundle["release_sha"],
