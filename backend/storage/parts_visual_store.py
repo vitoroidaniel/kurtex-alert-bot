@@ -172,6 +172,7 @@ def present_many(items):
         return [{**i,"photos":manual.get(i.get("id"),[])+list(i.get("photos") or [])} for i in items]
     keys = [identity_key(i.get("part_number",""),i.get("name",""),i.get("manufacturer","")) for i in items]
     galleries = {}
+    rejected = {}
     try:
         with read_conn() as db:
             for start in range(0,len(keys),400):
@@ -180,11 +181,15 @@ def present_many(items):
                     photos=json.loads(row["photos_json"])
                     if isinstance(photos,list):
                         galleries[row["identity"]]=photos
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='parts_image_feedback'").fetchone():
+                    for row in db.execute("SELECT identity,image_url FROM parts_image_feedback WHERE decision='rejected' AND identity IN ("+",".join("?" for _ in batch)+")",batch):
+                        rejected.setdefault(row["identity"],set()).add(row["image_url"])
     except Exception:
         log.debug("Visual gallery table unavailable")
     result=[]
     for item,key in zip(items,keys):
         view=_present_photos(item,galleries.get(key,[]))
+        view["photos"]=[p for p in view["photos"] if p.get("image_url") not in rejected.get(key,set())]
         user_photos=manual.get(item.get("id"),[])
         seen={p["image_url"] for p in user_photos}
         view["photos"]=user_photos+[p for p in view["photos"] if p["image_url"] not in seen]

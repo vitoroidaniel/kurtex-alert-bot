@@ -110,6 +110,7 @@ def cloudflare_web(query):
     from backend.storage import parts_intelligence_store as intelligence
     cache_key={k:v for k,v in payload.items() if k!="byokAlias"}
     data=intelligence.cache_get("cloudflare-web-v1",cache_key)
+    cache_hit=data is not None
     if data is None:
         if not reserve_search_request():
             return [],"daily_limit"
@@ -135,7 +136,7 @@ def cloudflare_web(query):
                      "snippet":str(item.get("description") or "")[:900],
                      "source":urlsplit(url).hostname,"image_url":image if public_https(image) else "",
                      "provider":"cloudflare_"+provider,"attributes":{}})
-    if rows:
+    if rows and not cache_hit:
         intelligence.cache_put("cloudflare-web-v1",cache_key,data)
     log.info("Parts v3 Cloudflare provider=%s results=%d",provider,len(rows))
     return rows,"ok"
@@ -157,3 +158,75 @@ def browser_content(url):
     data,status=_request("/browser-run/content",{"url":url},"cloudflare_browser",timeout=12,cap=2_000_000)
     html=data.get("result") if data else None
     return html if isinstance(html,str) and len(html)<=2_000_000 else None
+
+
+def extra_configured():
+    return bool((enabled("PARTS_BRAVE_SEARCH") and os.getenv("BRAVE_SEARCH_API_KEY")) or
+                (enabled("PARTS_BRIGHTDATA_SEARCH") and os.getenv("BRIGHTDATA_API_KEY") and os.getenv("BRIGHTDATA_SERP_ZONE")))
+
+
+def _extra_request(provider,request):
+    from backend.storage import parts_intelligence_store as intelligence
+    if not intelligence.reserve_optional(provider):
+        return None
+    started=time.monotonic()
+    try:
+        with urlopen(request,timeout=8) as response:
+            raw=response.read(2_000_001)
+        if len(raw)>2_000_000:
+            raise ValueError("Oversize")
+        data=json.loads(raw)
+        if not isinstance(data,dict) or data.get("error"):
+            raise ValueError("Provider response")
+        intelligence.event(provider,"ok",int((time.monotonic()-started)*1000))
+        return data
+    except (OSError,ValueError,TypeError) as exc:
+        intelligence.event(provider,"error",int((time.monotonic()-started)*1000))
+        log.warning("Parts optional provider=%s error=%s status=%s",provider,type(exc).__name__,getattr(exc,"code","unknown"))
+        return None
+
+
+def extra_search(endpoint,payload):
+    """Optional fallback adapters. Explicit flags, keys and independent caps."""
+    from urllib.parse import urlencode
+    q=str(payload.get("q") or "")[:180]
+    if not q or endpoint not in ("search","images"):
+        return None
+    if endpoint=="search" and enabled("PARTS_BRIGHTDATA_SEARCH"):
+        key=os.getenv("BRIGHTDATA_API_KEY","").strip()
+        zone=os.getenv("BRIGHTDATA_SERP_ZONE","").strip()
+        if key and zone:
+            target="https://www.google.com/search?"+urlencode({"q":q,"gl":"us","hl":"en","brd_json":"1"})
+            req=Request("https://api.brightdata.com/request",data=json.dumps({"zone":zone,"url":target,"format":"raw"}).encode(),
+                        headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"},method="POST")
+            data=_extra_request("brightdata",req)
+            if data:
+                rows=[{"title":str(r.get("title") or "")[:180],"link":r.get("link"),"snippet":str(r.get("description") or "")[:900]}
+                      for r in (data.get("organic") or [])[:16] if isinstance(r,dict) and public_https(r.get("link",""))]
+                if rows:
+                    return {"organic":rows}
+    if enabled("PARTS_BRAVE_SEARCH"):
+        key=os.getenv("BRAVE_SEARCH_API_KEY","").strip()
+        if key:
+            path="images/search" if endpoint=="images" else "web/search"
+            query=urlencode({"q":q,"count":20,"country":"US","search_lang":"en","spellcheck":"false","safesearch":"strict"})
+            req=Request("https://api.search.brave.com/res/v1/"+path+"?"+query,headers={"X-Subscription-Token":key,"Accept":"application/json"})
+            data=_extra_request("brave",req)
+            if data and endpoint=="search":
+                rows=[{"title":str(r.get("title") or "")[:180],"link":r.get("url"),"snippet":str(r.get("description") or "")[:900]}
+                      for r in (data.get("web",{}).get("results") or [])[:16] if isinstance(r,dict) and public_https(r.get("url",""))]
+                if rows:
+                    return {"organic":rows}
+            elif data:
+                rows=[]
+                for r in (data.get("results") or [])[:30]:
+                    if not isinstance(r,dict):
+                        continue
+                    image=(r.get("properties") or {}).get("url","")
+                    link=r.get("url","")
+                    thumb=(r.get("thumbnail") or {}).get("src","")
+                    if public_https(image) and public_https(link):
+                        rows.append({"title":str(r.get("title") or "")[:160],"link":link,"imageUrl":image,"thumbnailUrl":thumb if public_https(thumb) else image})
+                if rows:
+                    return {"images":rows}
+    return None

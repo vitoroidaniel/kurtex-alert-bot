@@ -76,6 +76,35 @@ def resolve_identity(pn,rows):
             "sources":[{"title":r["title"],"url":r["url"],"source":urlsplit(r["url"]).hostname} for r in rows[:8]]}
 
 
+def corroborate_identity(pn,rows):
+    """Fallback for catalogs without accessible Product markup: two independent
+    recognized supplier titles, an exact identifier and the same component family.
+    Do not infer brand, fitment or specifications from this weaker evidence.
+    """
+    from backend.ai import parts_ai_lookup as old, parts_visual_search as visual, parts_engine_v3 as engine
+    groups={}
+    for r in rows:
+        title=str(r.get("title") or "")
+        url=str(r.get("url") or "")
+        if not visual.supplier_host(url) or old._is_category_or_search_url(url) or not old._photo_code_match(pn,title):
+            continue
+        family=old.component_families(title)
+        if len(family)!=1 or not engine._compatible("",title) or re.search(r"\b(?:fits|compatible with|replacement for|for use with)\b",title,re.I):
+            continue
+        host=urlsplit(url).hostname.lower()
+        domain=next((d for d in visual.SUPPLIERS if host==d or host.endswith("."+d)),host)
+        groups.setdefault(next(iter(family)),{})[domain]=r
+    if len(groups)!=1:
+        return None
+    hits=list(next(iter(groups.values())).values())
+    if len(hits)<2:
+        return None
+    title=hits[0]["title"][:160]
+    return {"name":title,"manufacturer":"","category":old._guess_category(title),
+            "sources":[{"title":r["title"],"url":r["url"],"source":urlsplit(r["url"]).hostname} for r in hits[:8]],
+            "confidence":"corroborated"}
+
+
 def cross_references(pn,rows):
     from backend.ai import parts_ai_lookup as old
     result={}

@@ -281,7 +281,8 @@ CATEGORY_HINTS = {
 
 
 def search_provider_configured():
-    return bool(os.getenv("SERPER_API_KEY", "").strip() or os.getenv("SERPAPI_API_KEY", "").strip())
+    from backend.ai import parts_providers
+    return bool(os.getenv("SERPER_API_KEY", "").strip() or os.getenv("SERPAPI_API_KEY", "").strip() or parts_providers.extra_configured() or parts_providers.cloudflare_configured())
 
 
 def _search_error_kind(status, body=""):
@@ -384,6 +385,11 @@ def _serper_post_uncached(endpoint: str, payload: dict, api_key: str, timeout: f
     if fallback is not None:
         logger.info("Secondary search recovered %s lookup", endpoint)
         return fallback
+    from backend.ai import parts_engine_v3, parts_providers
+    if parts_engine_v3.enabled():
+        alternative=parts_providers.extra_search(endpoint,payload)
+        if alternative:
+            return alternative
     return {"_provider_error": reason}
 
 
@@ -1515,6 +1521,8 @@ def enrich_part_with_ai(
     strict_v3 = parts_engine_v3.enabled() and bool(pn)
     verified_products = parts_intelligence.collect(pn, nm if not known else known[0], mfg, discovery_web_results, user_urls) if strict_v3 else []
     identity = parts_intelligence.resolve_identity(pn, verified_products) if strict_v3 else None
+    if strict_v3 and not verified_products and not known:
+        identity=parts_intelligence.corroborate_identity(pn,discovery_web_results)
     verified_refs = parts_intelligence.cross_references(pn, verified_products) if strict_v3 else []
     if identity:
         for r in verified_products:
@@ -1522,7 +1530,7 @@ def enrich_part_with_ai(
     # Stage 2: AI structured synthesis grounded in user links + user context + live web results
     ai_data = None
     ai_used = False
-    if ai_fn is not None and (all_web_evidence or not pn):
+    if ai_fn is not None and (all_web_evidence or not pn) and (not strict_v3 or bool(verified_products) and bool(identity or known)):
         evidence_lines = []
         for idx, item in enumerate(all_web_evidence[:10], 1):
             attrs = item.get("attributes") or {}
@@ -1606,11 +1614,14 @@ def enrich_part_with_ai(
         }
         ai_used = False
     if strict_v3 and identity and not known:
+        if conflict or (proposed_families and component_families(identity["name"]) and proposed_families.isdisjoint(component_families(identity["name"]))):
+            draft={"part_number":pn,"summary":"Product identity supported by supplier evidence. Technical details require independent verification."}
+            ai_used=False
         draft["name"]=identity["name"]
         draft["manufacturer"]=identity["manufacturer"] or mfg
         draft["category"]=identity["category"]
-    elif strict_v3 and not identity and not known and not nm:
-        draft={"part_number":pn,"name":pn,"manufacturer":mfg,"category":cat or "other","summary":"Exact product identity not yet verified. Confirm against the manufacturer or supplier catalog."}
+    elif strict_v3 and not identity and not known:
+        draft={"part_number":pn,"name":nm or pn,"manufacturer":mfg,"category":cat or "other","summary":"Exact product identity not yet verified. Confirm against the manufacturer or supplier catalog."}
         ai_used=False
     if known:
         draft["name"], draft["category"] = confirmed_identity(pn, str(draft.get("name") or nm))
@@ -1631,9 +1642,12 @@ def enrich_part_with_ai(
     if identity_only:
         if strict_v3:
             draft["oem_numbers"]=[r["part_number"] for r in verified_refs]
+            if identity or (known and verified_products):
+                from backend.storage import parts_intelligence_store
+                parts_intelligence_store.record_evidence(target_pn,draft.get("name") or nm,draft.get("manufacturer") or mfg,[],verified_refs)
         draft["sources"] = [{"title": r.get("title",""), "url": r.get("url",""), "source": r.get("source","")} for r in all_web_evidence[:8]]
         return {"draft": clean_payload(draft), "web_hits": len(all_web_evidence), "ai_used": ai_used,
-                "identity_resolved": bool(known or identity) if strict_v3 else bool(known or (all_web_evidence and draft.get("name") and draft["name"] != pn and not conflict)),
+                "identity_resolved": bool(identity or (known and verified_products)) if strict_v3 else bool(known or (all_web_evidence and draft.get("name") and draft["name"] != pn and not conflict)),
                 "web_provider": web_provider}
     part_ctx = " ".join(x for x in (target_pn, nm, mfg, draft.get("name") or "", rel_ctx) if x)
 

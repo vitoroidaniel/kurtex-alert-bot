@@ -10,6 +10,7 @@ from backend.storage.db import read_conn, write_tx
 log=logging.getLogger(__name__)
 SCHEMA=(
     "CREATE TABLE IF NOT EXISTS parts_search_cache (key TEXT PRIMARY KEY, payload TEXT NOT NULL, expires INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS parts_optional_usage (provider TEXT NOT NULL, day TEXT NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY(provider,day))",
     "CREATE TABLE IF NOT EXISTS parts_engine_events (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL, duration_ms INTEGER NOT NULL, count INTEGER NOT NULL, created INTEGER NOT NULL)",
     "CREATE INDEX IF NOT EXISTS idx_parts_engine_events_created ON parts_engine_events(created)",
     """CREATE TABLE IF NOT EXISTS parts_price_history (identity TEXT NOT NULL, source TEXT NOT NULL, day TEXT NOT NULL, observed_at TEXT NOT NULL, price REAL NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(identity,source,day))""",
@@ -132,3 +133,18 @@ def diagnostics():
     except Exception:
         log.warning("Parts diagnostics read unavailable")
     return result
+
+
+def reserve_optional(provider):
+    import os
+    if provider not in ("brave","brightdata"):
+        return False
+    try:
+        cap=max(0,min(1000,int(os.getenv("PARTS_"+provider.upper()+"_DAILY_LIMIT","25"))))
+        day=datetime.now(timezone.utc).date().isoformat()
+        with write_tx() as db:
+            schema(db)
+            db.execute("INSERT OR IGNORE INTO parts_optional_usage VALUES(?,?,0)",(provider,day))
+            return db.execute("UPDATE parts_optional_usage SET requests=requests+1 WHERE provider=? AND day=? AND requests<?",(provider,day,cap)).rowcount==1
+    except Exception:
+        return False

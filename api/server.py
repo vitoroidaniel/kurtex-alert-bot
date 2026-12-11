@@ -3305,7 +3305,10 @@ def api_parts_manual_photos(part_id):
                 from backend.storage import parts_intelligence_store
                 item=store.get_part(part_id)
                 if item and _is_parts_manager(user):
-                    parts_intelligence_store.feedback(item["part_number"],item["name"],item["manufacturer"],str(body.get("url") or ""),"approved",str(user.get("id") or ""))
+                    try:
+                        parts_intelligence_store.feedback(item["part_number"],item["name"],item["manufacturer"],str(body.get("url") or "").strip(),"approved",str(user.get("id") or ""))
+                    except Exception:
+                        logger.warning("Photo saved but feedback registry unavailable")
             else:
                 photos.change(part_id,str(body.get("photo_id") or ""),action)
         return jsonify(ok=True,added=added,item=present(store.get_part(part_id)))

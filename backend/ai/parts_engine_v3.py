@@ -178,7 +178,7 @@ def image_previews(pn,name,manufacturer):
     """At most one image-provider request, only if product-page discovery was insufficient."""
     from backend.ai import parts_ai_lookup as old
     import os
-    if not (os.getenv("SERPER_API_KEY") or os.getenv("SERPAPI_API_KEY")):
+    if not (os.getenv("SERPER_API_KEY") or os.getenv("SERPAPI_API_KEY") or providers.extra_configured()):
         return []
     q=pn+" "+name if name and name!=pn else pn
     data=old._serper_post("images",{"q":q[:180]},os.getenv("SERPER_API_KEY","").strip(),timeout=6)

@@ -52,3 +52,25 @@ class IntelligenceTests(unittest.TestCase):
         data=store.evidence("TEST-123","Leveling Valve","Example")
         self.assertEqual(data["price_history"][0]["price_num"],99.5)
         self.assertEqual(data["price_history"][0]["currency"],"USD")
+
+    def test_two_independent_suppliers_required_for_fallback(self):
+        a={"title":"TEST-123 Leveling Valve","url":"https://finditparts.com/products/test-123"}
+        b={"title":"TEST-123 Height Control Valve","url":"https://fleetpride.com/products/test-123"}
+        self.assertIsNone(engine.corroborate_identity("TEST-123",[a]))
+        self.assertEqual(engine.corroborate_identity("TEST-123",[a,b])["confidence"],"corroborated")
+        self.assertIsNone(engine.corroborate_identity("TEST-123",[a,{**b,"title":"TEST-123 Oil Filter"}]))
+
+    def test_optional_provider_not_used_without_flags(self):
+        import os
+        from backend.ai import parts_providers
+        with patch.dict(os.environ,{"BRAVE_SEARCH_API_KEY":"test"},clear=True),patch.object(parts_providers,"_extra_request") as req:
+            self.assertIsNone(parts_providers.extra_search("images",{"q":"TEST-123"}))
+        req.assert_not_called()
+
+    def test_brave_image_normalization(self):
+        import os
+        from backend.ai import parts_providers
+        data={"results":[{"title":"TEST-123 Valve","url":URL,"properties":{"url":"https://cdn.example/image.jpg"},"thumbnail":{"src":"https://cdn.example/thumb.jpg"}}]}
+        with patch.dict(os.environ,{"BRAVE_SEARCH_API_KEY":"test","PARTS_BRAVE_SEARCH":"1"},clear=True),patch.object(parts_providers,"_extra_request",return_value=data):
+            result=parts_providers.extra_search("images",{"q":"TEST-123"})
+        self.assertEqual(result["images"][0]["imageUrl"],"https://cdn.example/image.jpg")
