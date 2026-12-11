@@ -462,7 +462,9 @@ def component_families(text):
 
 
 def confirmed_identity(part_number, name=""):
-    known = CONFIRMED_IDENTITIES.get(normalize_part_number(part_number))
+    from backend.storage.parts_manual_store import get_verified_identity
+    known = get_verified_identity(part_number) if part_number else None
+    known = known or CONFIRMED_IDENTITIES.get(normalize_part_number(part_number))
     if not known:
         return None
     canonical, category = known
@@ -1410,6 +1412,7 @@ def enrich_part_with_ai(
     source_urls=None,
     ai_fn=None,
     force_visual=False,
+    identity_only=False,
 ) -> dict:
     """Run parallel user-link parsing + web search + Google Images search + AI structured extraction."""
     pn = (part_number or "").strip()
@@ -1441,9 +1444,9 @@ def enrich_part_with_ai(
     with ThreadPoolExecutor(max_workers=max(3, 3 + len(user_urls))) as pool:
         url_futs = [pool.submit(parse_reference_url, u) for u in user_urls]
         web_fut = pool.submit(search_part_web, pn, nm or search_hint, mfg, f"{rel_ctx} {extra}".strip()) if (pn or nm or search_hint) else None
-        shop_fut = pool.submit(search_part_shopping, pn, nm, mfg, 12) if (pn or nm) else None
+        shop_fut = pool.submit(search_part_shopping, pn, nm, mfg, 12) if (pn or nm) and not identity_only else None
         # NEVER pass related_context (e.g. "Trailer" or "Unit 1204") as part name to image search!
-        img_fut = pool.submit(search_part_images, pn, nm, mfg, cat, 8) if (pn or nm) and not visual_v2 else None
+        img_fut = pool.submit(search_part_images, pn, nm, mfg, cat, 8) if (pn or nm) and not visual_v2 and not identity_only else None
 
         for uf in url_futs:
             res = uf.result()
@@ -1587,6 +1590,11 @@ def enrich_part_with_ai(
         if nm: draft["name"] = nm
         if mfg: draft["manufacturer"] = mfg
     target_pn = (pn or draft.get("part_number") or "").strip()
+    if identity_only:
+        draft["sources"] = [{"title": r.get("title",""), "url": r.get("url",""), "source": r.get("source","")} for r in all_web_evidence[:8]]
+        return {"draft": clean_payload(draft), "web_hits": len(all_web_evidence), "ai_used": ai_used,
+                "identity_resolved": bool(known or (all_web_evidence and draft.get("name") and draft["name"] != pn and not conflict)),
+                "web_provider": web_provider}
     part_ctx = " ".join(x for x in (target_pn, nm, mfg, draft.get("name") or "", rel_ctx) if x)
 
     # If part_number was discovered from user links/AI rather than typed upfront, fetch Google Shopping quotes now
