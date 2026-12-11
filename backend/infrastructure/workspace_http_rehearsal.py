@@ -805,7 +805,7 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     except RuntimeError:pass
     else:raise AssertionError("Writable provider accepted by preview")
     app=create_validation_app(services,session_secret=secrets.token_urlsafe(32),bot_token="123456:OFFLINE_FIXTURE",
-        render_login=lambda **data:jsonify(data),test_writes=(("PUT","api_interface_preferences"),("POST","api_ai_chats"),("POST","api_native_developer_security"),("PUT","api_native_workspace_preferences"),("POST","api_report_ai_draft"),("POST","api_report_pdf"),("POST","api_native_intelligence_state")))
+        render_login=lambda **data:jsonify(data),test_writes=(("PUT","api_interface_preferences"),("POST","api_ai_chats"),("POST","api_native_developer_security"),("PUT","api_native_workspace_preferences"),("POST","api_report_ai_draft"),("POST","api_report_pdf"),("POST","api_native_intelligence_state"),("POST","api_native_team_cases_write"),("POST","api_native_developer_test_telegram"),("POST","api_ai_native_related_cases"),("POST","api_native_support_insights")))
     # Never publish an application-ready health result from a test fixture.
     client=app.test_client()
     assert require_status(client.get("/health/live"),200)["application_ready"] is False
@@ -834,6 +834,14 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     require_status(client.get("/api/agents/101/cases?limit=1"),200)
     require_status(client.get("/api/agents/102/cases"),403)
     require_status(client.get("/api/developer/users/101/cases"),403)
+    require_status(client.post("/api/developer/users/101/cases",json={"case_ids":["synthetic-case-1"],"priority":"high"},headers=headers),403)
+    require_status(client.get("/api/bot/health"),200)
+    require_status(client.get("/api/developer/status"),403)
+    require_status(client.get("/api/part_search"),400)
+    require_status(client.get("/api/part_image"),400)
+    require_status(client.post("/api/ai/related_cases",json={},headers=headers),400)
+    require_status(client.post("/api/developer/test/telegram",headers=headers),403)
+    require_status(client.post("/api/dashboard/support-insights",headers=headers),403)
     for url in ("/api/recurring_problems","/api/similar_cases?q=brake","/api/part_cases?q=brake"):
         assert isinstance(require_status(client.get(url),200)["items"],list)
     assert require_status(client.get("/api/cases?filter=all&search=QA-100"),200)["total"]>=1
@@ -963,7 +971,7 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     insights=require_status(developer.get("/api/workspace/cases/synthetic-case-1/ai-insights"),200)
     assert insights["ok"] and isinstance(insights["triage"],dict)
     report=inventory(app)
-    assert report["native_http_routes"]>50 and report["missing"]
+    assert report["native_http_routes"]>50 and not report["missing"],report
     print("[NATIVE API ROUTE INVENTORY] "+json.dumps(report,sort_keys=True))
     require_status(client.get("/logout"),302)
     require_status(client.get("/api/cases"),401)

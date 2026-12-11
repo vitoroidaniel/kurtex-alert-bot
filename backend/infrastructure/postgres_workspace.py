@@ -167,6 +167,71 @@ class PostgresWorkspace:
                 skipped.append({"id":cid,"reason":str(exc)})
         return {"updated_ids":updated,"updated_count":len(updated),"skipped":skipped}
 
+    def bulk_user(self, actor, user_id, payload):
+        """Explicit selected user-case batch, ownership rechecked under row locks."""
+        from backend.infrastructure.postgres_case_reader import PostgresCaseReader
+        from backend.infrastructure.postgres_board_management import BoardManagement
+        if actor.get("role") not in ("developer","super_admin") or not actor.get("id"):
+            raise PermissionError("Only managers and developers can edit user case batches.")
+        if not isinstance(payload,dict):raise ValueError("Invalid update payload.")
+        ids=payload.get("case_ids")
+        if not isinstance(ids,list) or not 1<=len(ids)<=100 or any(not isinstance(x,str) or not 1<=len(x)<=160 for x in ids):
+            raise ValueError("Explicitly select between 1 and 100 cases.")
+        action=str(payload.get("bulk_action") or "")
+        if action not in ("","close","reopen","clear_from_board"):raise ValueError("Invalid bulk action.")
+        target=str(payload.get("reassign_to_id") or "")
+        if target and target!="unassigned" and (not target.isdecimal() or not 0<int(target)<2**63):raise ValueError("Invalid teammate.")
+        stage=payload.get("board_stage")
+        priority=payload.get("priority")
+        if priority and priority not in ("low","medium","high","normal"):raise ValueError("Invalid priority.")
+        shop=payload.get("shop_info")
+        if shop is not None and not isinstance(shop,str):raise ValueError("Invalid shop.")
+        if not (action or target or stage is not None or priority or shop is not None):raise ValueError("Choose a field or action.")
+        updated=[]; skipped=0
+        with self.pg.transaction() as conn:
+            lock_board(conn,self.core_schema)
+            if stage is not None and stage not in allowed_stages_in_transaction(conn,self.core_schema):raise ValueError("Invalid workflow stage.")
+            teammate=None
+            if target and target!="unassigned":
+                teammate=conn.execute(sql.SQL("SELECT id,name,username FROM {} WHERE id=%s").format(sql.Identifier(self.core_schema,"users")),(int(target),)).fetchone()
+                if not teammate:raise ValueError("Target agent account not found.")
+            for cid in sorted(set(ids)):
+                tx=PostgresWorkspaceTransaction(conn,self.schema,self.core_schema)
+                c=tx.get_case(cid)
+                if not c or str(c.get("agent_id"))!=str(user_id) or not is_maintenance_report(c):
+                    skipped+=1;continue
+                if actor["role"]!="developer" and (c.get("is_test") or c.get("is_testing") or str(c.get("board_stage","")).lower()=="test"):
+                    skipped+=1;continue
+                active=PostgresCaseReader.active_board_case(c) is not None
+                done=c.get("status")=="done" and not c.get("board_hidden") and any(isinstance(h,dict) and h.get("action")=="close" for h in c.get("workspace_history",[]))
+                if action=="reopen":
+                    if c.get("status")!="done" and not c.get("board_hidden"):skipped+=1;continue
+                elif not active and not (action=="clear_from_board" and done):
+                    skipped+=1;continue
+                stamp=now_iso()
+                if action=="reopen":
+                    c.update(status="reported",reported_at=c.get("reported_at") or stamp,closed_at=None,closed_by_id=None,closed_by_name=None,
+                        resolution_secs=None,board_hidden=False,reopened_at=stamp,reopened_by_id=actor["id"],reopened_by_name=actor["name"])
+                    c.pop("board_hidden_at",None);c.pop("board_hidden_by",None)
+                if target=="unassigned":c.update(agent_id=None,agent_name="Unassigned",agent_username="")
+                elif teammate:c.update(agent_id=teammate["id"],agent_name=teammate["name"],agent_username=str(teammate["username"] or "").lstrip("@"))
+                if stage is not None:c["board_stage"]=stage
+                if priority:c["priority"]=priority
+                if shop is not None:c["shop_info"]=shop.strip()[:320]
+                if action in ("close","clear_from_board"):
+                    if c.get("status")!="done":
+                        close_record(c);c.update(closed_by_id=actor["id"],closed_by_name=actor["name"])
+                        c.setdefault("workspace_history",[]).append(dict(action="close",author=actor["name"],author_id=str(actor["id"]),created_at=stamp,fields=[]))
+                    tx.delete_alert(cid)
+                    if action=="clear_from_board":c.update(board_hidden=True,board_hidden_at=stamp,board_hidden_by=actor["name"])
+                c.pop("_board_move_undo",None)
+                c["updated_at"]=stamp
+                c.setdefault("workspace_history",[]).append(dict(action="user_bulk_edit",author=actor["name"],author_id=str(actor["id"]),created_at=stamp,bulk_action=action or "edit"))
+                tx.save(c,create=False,event_type=action or "updated",actor_id=str(actor["id"]),actor_name=actor["name"])
+                updated.append(cid)
+            if action=="clear_from_board" and updated:BoardManagement(self)._clean_order(conn,set(updated))
+        return dict(updated_ids=updated,updated_count=len(updated),skipped_count=skipped)
+
     def undo(self,actor,case_id,token):
         if not actor.get("id") or actor.get("role") not in ("agent","manager","admin","super_admin","developer"):
             raise PermissionError("You cannot undo this move.")
