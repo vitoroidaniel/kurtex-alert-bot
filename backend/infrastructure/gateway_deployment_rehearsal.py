@@ -70,7 +70,7 @@ def login(origin,api,cert,services):
     auth.close()
     return browser
 
-def verify(app,services,root,desktop,mobile,browser_checks=False):
+def verify(app,services,root,desktop,mobile,browser_checks=False,load_seconds=0,load_clients=50):
     if os.getenv("GITHUB_ACTIONS")!="true" or os.getenv("KURTEX_VALIDATION_MODE")!="ci":
         raise RuntimeError("Deployment rehearsal requires isolated GitHub CI")
     cert=str(root/"gateway-cert.pem");key=str(root/"gateway-key.pem")
@@ -141,6 +141,10 @@ def verify(app,services,root,desktop,mobile,browser_checks=False):
                 assert r.status_code==200 and any(x.get("full_id")=="cross-service-report" for x in r.json()["cases"])
             return round((time.perf_counter()-started)*1000,2)
         with ThreadPoolExecutor(max_workers=15) as pool:latencies=sorted(pool.map(probe,tasks))
+        if load_seconds:
+            from backend.infrastructure.gateway_load_rehearsal import sustained_reads
+            load=sustained_reads(origins,clients,cert,seconds=load_seconds,concurrency=load_clients)
+            print('[SUSTAINED GATEWAY LOAD] '+json.dumps(load,sort_keys=True),flush=True)
         if browser_checks:
             from playwright.sync_api import sync_playwright
             with sync_playwright() as pw:
@@ -162,6 +166,10 @@ def verify(app,services,root,desktop,mobile,browser_checks=False):
                         assert not any("SyntaxError" in e or "Unexpected token" in e or "already been declared" in e for e in errors),errors
                         results[kind]["browser_page_errors"]=errors
                         results[kind]["dom_nodes"]=page.locator("*").count()
+                        if load_seconds:
+                            from backend.infrastructure.gateway_load_rehearsal import browser_heap
+                            results[kind]["browser_memory"]=browser_heap(context,page,origin)
+                            assert not errors,(kind,errors)
                         context.close()
                 finally:browser.close()
         print("[GATEWAY DEPLOYMENT REHEARSAL] "+json.dumps({"clients":results,"requests":len(tasks),"concurrent_clients":15,
@@ -175,7 +183,9 @@ def main():
     parser.add_argument("--desktop",type=Path)
     parser.add_argument("--mobile",type=Path)
     parser.add_argument("--browser",action="store_true")
+    parser.add_argument("--load-seconds",type=int,default=0)
+    parser.add_argument("--load-clients",type=int,default=50)
     args=parser.parse_args()
-    run(lambda app,services,root:verify(app,services,root,args.desktop.resolve() if args.desktop else None,args.mobile.resolve() if args.mobile else None,args.browser))
+    run(lambda app,services,root:verify(app,services,root,args.desktop.resolve() if args.desktop else None,args.mobile.resolve() if args.mobile else None,args.browser,args.load_seconds,args.load_clients))
 
 if __name__=="__main__":main()
