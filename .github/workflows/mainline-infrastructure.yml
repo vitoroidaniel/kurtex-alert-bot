@@ -1,7 +1,7 @@
 name: Mainline infrastructure rehearsal
 on:
   push:
-    branches: [mainline-runtime-validation, mainline-case-domain-rehearsal, mainline-durable-worker, mainline-core-domain-rehearsal, master]
+    branches: [mainline-runtime-validation, mainline-case-domain-rehearsal, mainline-durable-worker, mainline-core-domain-rehearsal, modernization-integration, master]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -54,8 +54,10 @@ jobs:
       - name: Transactional expense write rehearsal
         run: python -m backend.infrastructure.expense_write_rehearsal
 
-      - name: Native workspace HTTP write rehearsal
-        run: python -m backend.infrastructure.workspace_http_rehearsal
+      - name: Native workspace HTTP writes and post-import PostgreSQL logical restore
+        env:
+          KURTEX_CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: python -m backend.infrastructure.postgres_restore_rehearsal
 
       - name: Standalone Telegram PostgreSQL rehearsal
         run: python -m backend.infrastructure.telegram_postgres_rehearsal
