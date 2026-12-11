@@ -80,11 +80,50 @@ def init() -> None:
                 db.execute("ALTER TABLE parts_manual_items ADD COLUMN estimated_price TEXT NOT NULL DEFAULT ''")
             if "price_quotes_json" not in cols:
                 db.execute("ALTER TABLE parts_manual_items ADD COLUMN price_quotes_json TEXT NOT NULL DEFAULT '[]'")
+            # Preserve original rows before correcting confirmed identities.
+            from backend.ai.parts_ai_lookup import CONFIRMED_IDENTITIES, component_families
+            db.execute("""CREATE TABLE IF NOT EXISTS parts_verified_identity (
+                part_number_norm TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL,
+                confirmed_by TEXT NOT NULL, confirmed_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS parts_identity_archive (
+                id INTEGER PRIMARY KEY, part_id TEXT NOT NULL, original_json TEXT NOT NULL,
+                reason TEXT NOT NULL, archived_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+            for norm, (name, category) in CONFIRMED_IDENTITIES.items():
+                db.execute("INSERT OR IGNORE INTO parts_verified_identity(part_number_norm,name,category,confirmed_by) VALUES(?,?,?,?)",
+                           (norm,name,category,"agent-confirmed-hotfix"))
+            for known in db.execute("SELECT * FROM parts_verified_identity").fetchall():
+                for row in db.execute("SELECT * FROM parts_manual_items WHERE part_number_norm=?", (known["part_number_norm"],)).fetchall():
+                    expected = component_families(known["name"])
+                    actual = component_families(row["name"])
+                    wrong = not expected or expected != actual
+                    if known["part_number_norm"] == "rp8005h12m12" and not re.search(r"\bspring\b",row["name"],re.I):
+                        wrong = True
+                    if not wrong and row["category"] == known["category"]:
+                        continue
+                    db.execute("INSERT INTO parts_identity_archive(part_id,original_json,reason) VALUES(?,?,?)",
+                               (row["id"],json.dumps(dict(row)),"confirmed identity correction"))
+                    if wrong:
+                        db.execute("""UPDATE parts_manual_items SET name=?,category=?,manufacturer='',
+                            summary='Identity confirmed by an agent. Technical details require revalidation.',
+                            how_it_works='',location='',compatibility='',recommended_action='',
+                            oem_numbers_json='[]',specs_json='[]',symptoms_json='[]',checks_json='[]',
+                            photos_json='[]',price_quotes_json='[]',estimated_price='',keywords='',sources_json='[]',
+                            updated_at=CURRENT_TIMESTAMP WHERE id=?""",(known["name"],known["category"],row["id"]))
+                    else:
+                        db.execute("UPDATE parts_manual_items SET category=? WHERE id=?",(known["category"],row["id"]))
         _INIT_PATHS.add(path)
 
 
 def normalize_part_number(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+
+
+def get_verified_identity(part_number):
+    init()
+    with read_conn() as db:
+        row = db.execute("SELECT name,category FROM parts_verified_identity WHERE part_number_norm=?",
+                         (normalize_part_number(part_number),)).fetchone()
+    return (row["name"],row["category"]) if row else None
 
 
 def _clean_text(value, limit: int = 200) -> str:
@@ -268,7 +307,10 @@ def clean_payload(body: dict) -> dict:
     eq_type = _clean_text(body.get("equipment_type"), 20).lower()
     if eq_type not in EQUIPMENT_TYPES:
         eq_type = ""
-    from backend.ai.parts_ai_lookup import filter_product_photos
+    from backend.ai.parts_ai_lookup import filter_product_photos, confirmed_identity
+    known = confirmed_identity(part_number, name)
+    if known:
+        name, cat = known
     return {
         "part_number": part_number,
         "part_number_norm": normalize_part_number(part_number),
@@ -679,6 +721,31 @@ def refresh_dynamic_fields(part_id, expected, changes):
                     updates["estimated_price"]=_clean_text(changes["estimated_price"],60)
         if updates:
             db.execute("UPDATE parts_manual_items SET "+",".join(k+"=?" for k in updates)+",updated_at=CURRENT_TIMESTAMP WHERE id=?",(*updates.values(),part_id))
+    return get_part(part_id)
+
+
+def reidentify_part(part_id, expected, draft):
+    """Replace technical identity only after exact evidence; archive the previous row."""
+    init()
+    technical = ("name","manufacturer","category","location","compatibility","summary",
+                 "how_it_works","recommended_action","keywords")
+    lists = ("oem_numbers","symptoms","checks","specs","sources")
+    # Clean outside the write transaction to avoid nested storage operations.
+    data = clean_payload({**draft,"part_number":expected["part_number"],"equipment_type":expected["equipment_type"],
+                          "related_context":expected["related_context"]})
+    with write_tx() as db:
+        row = db.execute("SELECT * FROM parts_manual_items WHERE id=?",(part_id,)).fetchone()
+        if not row or any(row[k] != expected.get(k) for k in ("part_number","name","manufacturer","updated_at")):
+            return None
+        db.execute("INSERT INTO parts_identity_archive(part_id,original_json,reason) VALUES(?,?,?)",
+                   (part_id,json.dumps(dict(row)),"explicit re-identification"))
+        updates = {k:data[k] for k in technical}
+        updates.update({k+"_json":json.dumps(data[k]) for k in lists})
+        from backend.ai.parts_ai_lookup import component_families
+        if component_families(row["name"]) != component_families(data["name"]) or row["manufacturer"] != data["manufacturer"]:
+            updates.update(photos_json="[]",price_quotes_json="[]",estimated_price="")
+        db.execute("UPDATE parts_manual_items SET "+",".join(k+"=?" for k in updates)+",updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                   (*updates.values(),part_id))
     return get_part(part_id)
 
 
