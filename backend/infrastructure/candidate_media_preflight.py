@@ -47,10 +47,12 @@ def main():
         with pg.transaction(read_only=True) as conn:
             row=conn.execute("SHOW default_transaction_read_only").fetchone()
             if row["default_transaction_read_only"]!="on":raise RuntimeError("Candidate must be read-only by default")
-        refs=collect(pg,os.environ["KURTEX_NATIVE_IMPORT_ID"],os.environ["KURTEX_CANDIDATE_MANIFEST"])
+        issues={}
+        refs=collect(pg,os.environ["KURTEX_NATIVE_IMPORT_ID"],os.environ["KURTEX_CANDIDATE_MANIFEST"],diagnostic_issues=issues)
     store=ObjectStore()
     try:
         report=probe(refs,store,TelegramProvider(os.environ["KURTEX_TELEGRAM_API_TOKEN"]))
+        report["unsupported_telegram_entries"]=issues
         print("[CANDIDATE MEDIA PREFLIGHT] "+json.dumps(report,sort_keys=True),flush=True)
     finally:store.client.close()
 if __name__=="__main__":main()

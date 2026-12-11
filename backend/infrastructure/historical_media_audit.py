@@ -20,23 +20,31 @@ FILE_ID=re.compile(r"[A-Za-z0-9_-]{1,512}")
 AI_LIMIT=80*1024*1024
 SUPPORT_LIMIT=10*1024*1024
 
-def case_refs(raw):
+def case_refs(raw,issues=None):
+    def reject(reason):
+        if issues is None:raise ValueError("Unsupported historical Telegram reference")
+        issues[reason]=issues.get(reason,0)+1
     case=json.loads(raw)
-    if not isinstance(case,dict):raise ValueError("Invalid case record")
+    if not isinstance(case,dict):
+        reject("non_object_case");return
     media=case.get("media") or []
-    if not isinstance(media,list):raise ValueError("Invalid Telegram media list")
+    if not isinstance(media,list):
+        reject("non_list_media");return
     for item in media:
         if isinstance(item,(list,tuple)) and len(item)>=2:
             kind,fid=item[:2]
         elif isinstance(item,dict):
             kind=item.get("type") or item.get("kind")
             fid=item.get("file_id") or item.get("id")
-        else:raise ValueError("Invalid case media reference")
-        if kind not in ("photo","video","document") or not isinstance(fid,str) or not FILE_ID.fullmatch(fid):
-            raise ValueError("Unsupported historical Telegram reference")
+        else:
+            reject("unsupported_entry_shape");continue
+        if kind not in ("photo","video","document"):
+            reject("unsupported_kind");continue
+        if not isinstance(fid,str) or not FILE_ID.fullmatch(fid):
+            reject("invalid_file_id");continue
         yield fid
 
-def collect(pg,import_id,manifest_sha):
+def collect(pg,import_id,manifest_sha,*,diagnostic_issues=None):
     if not re.fullmatch(r"[a-f0-9]{32}",import_id) or not DIGEST.fullmatch(manifest_sha):
         raise ValueError("Exact candidate identity required")
     refs={"ai":set(),"support":set(),"telegram":set()}
@@ -60,7 +68,7 @@ def collect(pg,import_id,manifest_sha):
             refs["telegram"].add(row["key"])
         for table,column in (("cases","data_json"),("case_recycle_bin","snapshot_json")):
             for row in c.execute(sql.SQL("SELECT {} AS raw FROM {}").format(sql.Identifier(column),sql.Identifier(domain,table))):
-                refs["telegram"].update(case_refs(row["raw"]))
+                refs["telegram"].update(case_refs(row["raw"],diagnostic_issues))
     return refs
 
 def load_manifest(path,expected_sha,snapshot_sha):
