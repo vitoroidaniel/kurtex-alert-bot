@@ -149,6 +149,9 @@ def run():
                     assert result["tables"]["fleet_sheet_deleted_rows"]["count"]==1
                     assert result["tables"]["fleet_sheet_import_receipts"]["count"]==0
                 verify_http(pg,schema)
+                if os.getenv('KURTEX_CI_POSTGRES_CONTAINER'):
+                    from backend.infrastructure.postgres_restore_rehearsal import verify_sheets
+                    verify_sheets(pg,schema,root)
                 return {"native_http_writes":True,"concurrent_autosave_conflict":True,"row_column_undo":True,"import_idempotent":True,
                         "tables_verified":len(result["tables"]),"exact_rows_verified":True,
                         "blob_bytes_preserved":True,"smart_list_order_preserved":True,
