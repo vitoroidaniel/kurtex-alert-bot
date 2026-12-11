@@ -79,6 +79,8 @@ def main():
             if native_parts or native_knowledge:
                 if os.environ.get('KURTEX_STORAGE_ENGINE')!='postgres':
                     raise RuntimeError('Business workers require explicit native application storage')
+                from backend.infrastructure.native_release_gate import verify_release
+                verify_release(pg,os.environ['KURTEX_NATIVE_IMPORT_ID'],os.environ['KURTEX_FINAL_MANIFEST_SHA256'],os.environ['RAILWAY_GIT_COMMIT_SHA'])
                 verify_worker_activation(pg,os.environ['KURTEX_NATIVE_IMPORT_ID'],os.environ['KURTEX_FINAL_MANIFEST_SHA256'])
             queue=JobQueue(pg,QUEUE_SCHEMA,runtime=True)
             queue.initialize()

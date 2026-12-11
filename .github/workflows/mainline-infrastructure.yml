@@ -74,3 +74,8 @@ jobs:
 
       - name: Full snapshot preflight safety checks
         run: python -m unittest discover -s tests -p 'test_full_snapshot_rehearsal.py' -v
+
+      - name: Release provider and restored-media manifest tests
+        run: |
+          python -m unittest discover -s tests -p 'test_provider_release_probe.py' -v
+          python -m unittest discover -s tests -p 'test_media_copy_manifest.py' -v

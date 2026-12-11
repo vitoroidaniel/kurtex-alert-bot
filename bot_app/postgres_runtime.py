@@ -126,7 +126,9 @@ def main():
         def log_message(self, *_args):
             pass
 
+    from backend.infrastructure.native_release_gate import verify_release
     with Postgres(url, private_only=True) as pg, polling_lock(url, bot_id) as lease:
+        verify_release(pg, os.environ['KURTEX_NATIVE_IMPORT_ID'], os.environ['KURTEX_FINAL_MANIFEST_SHA256'], os.environ['RAILWAY_GIT_COMMIT_SHA'])
         services = verify_activation(
             pg, os.environ["KURTEX_NATIVE_IMPORT_ID"], os.environ["KURTEX_FINAL_MANIFEST_SHA256"],
             os.environ["KURTEX_TELEGRAM_SESSION_SHA256"],
