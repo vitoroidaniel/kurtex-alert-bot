@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 from flask import jsonify, redirect, request, session
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
-CLIENTS = {"desktop": "DESKTOP_PUBLIC_URL", "mobile": "MOBILE_PUBLIC_URL", "live-board": "LIVE_BOARD_PUBLIC_URL"}
+CLIENTS = {"desktop": "DESKTOP_PUBLIC_URL", "mobile": "MOBILE_PUBLIC_URL", "live-board": "LIVE_BOARD_PUBLIC_URL", "admin": "ADMIN_PUBLIC_URL"}
 
 def _challenge(verifier):
     return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode('ascii')).digest()).decode('ascii').rstrip('=')
@@ -102,6 +102,8 @@ def register_web_sso(app, data_dir, allowed_pages):
         from backend.storage.user_store import get_user
         stored=get_user(int(payload['uid']))
         if not stored: return jsonify(error='Account no longer authorized'),403
+        if client == 'admin' and stored.get('role') != 'developer':
+            return jsonify(error='Developer permission required'),403
         user={'id':int(payload['uid']),'first_name':stored.get('name') or stored.get('first_name') or '',
               'username':stored.get('username') or '', 'photo_url':'','role':stored.get('role') or 'agent'}
         # The existing backend remains the authority for sessions and permissions.
