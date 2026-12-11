@@ -3302,6 +3302,10 @@ def api_parts_manual_photos(part_id):
             action=body.get("action","add")
             if action=="add":
                 added=photos.add(part_id,str(user.get("id") or ""),url=body.get("url"))
+                from backend.storage import parts_intelligence_store
+                item=store.get_part(part_id)
+                if item and _is_parts_manager(user):
+                    parts_intelligence_store.feedback(item["part_number"],item["name"],item["manufacturer"],str(body.get("url") or ""),"approved",str(user.get("id") or ""))
             else:
                 photos.change(part_id,str(body.get("photo_id") or ""),action)
         return jsonify(ok=True,added=added,item=present(store.get_part(part_id)))
@@ -3467,7 +3471,15 @@ def api_parts_manual_refresh_ai(part_id):
             if incoming:
                 changes["photos"]=incoming if visual.enabled() else lookup.filter_product_photos(existing.get("photos",[])+incoming,pn,name,mfg)
         else:
-            quotes=visual.exact_supplier_quotes(pn,name,mfg,web,urls)
+            if parts_engine_v3.enabled():
+                from backend.ai import parts_intelligence
+                from backend.storage import parts_intelligence_store
+                products=parts_intelligence.collect(pn,name,mfg,web,urls)
+                quotes=parts_intelligence.offers(products)
+                refs=parts_intelligence.cross_references(pn,products)
+                parts_intelligence_store.record_evidence(pn,name,mfg,quotes,refs)
+            else:
+                quotes=visual.exact_supplier_quotes(pn,name,mfg,web,urls)
             if quotes:
                 changes["price_quotes"]=quotes
                 changes["estimated_price"]=lookup._summarize_prices([q["price_num"] for q in quotes])
@@ -3513,7 +3525,8 @@ def api_parts_manual_maintenance():
             if not lookup.exact_identity_evidence(pn,i.get("sources",[]),i.get("name","")): issues.append("missing_exact_source")
             if not i.get("summary"): issues.append("missing_description")
             if issues: audit.append({"id":i["id"],"part_number":pn,"name":i["name"],"issues":issues})
-        return jsonify(ok=True,total=len(items),ids=[i["id"] for i in items],missing_ids=[i["id"] for i in items if not i["photos"]],audit=audit)
+        from backend.storage.parts_intelligence_store import diagnostics
+        return jsonify(ok=True,total=len(items),ids=[i["id"] for i in items],missing_ids=[i["id"] for i in items if not i["photos"]],audit=audit,engine=diagnostics(),daily_limit=os.getenv("PARTS_CF_DAILY_LIMIT","100"))
     body=request.get_json(silent=True) or {}
     if body.get("action") != "delete_all" or body.get("confirmation") != "DELETE ALL PARTS" or type(body.get("expected_count")) is not int:
         return jsonify(ok=False,error="Explicit deletion confirmation required"),400
@@ -3523,6 +3536,46 @@ def api_parts_manual_maintenance():
         return jsonify(ok=False,error=str(exc)),409
     logger.warning("Parts catalog cleared by developer %s; count=%d",user.get("id"),count)
     return jsonify(ok=True,deleted=count)
+
+
+@app.route("/api/parts-manual/<part_id>/intelligence", methods=["GET"])
+def api_parts_manual_intelligence(part_id):
+    if not session.get("user"):
+        return jsonify(ok=False,error="unauthorized"),401
+    from backend.storage import parts_manual_store, parts_intelligence_store
+    item=parts_manual_store.get_part(part_id)
+    if not item:
+        return jsonify(ok=False,error="Part not found"),404
+    return jsonify(ok=True,**parts_intelligence_store.evidence(item["part_number"],item["name"],item["manufacturer"]))
+
+
+@app.route("/api/parts-manual/<part_id>/image-feedback", methods=["POST"])
+def api_parts_manual_image_feedback(part_id):
+    user=session.get("user")
+    if not user:
+        return jsonify(ok=False,error="unauthorized"),401
+    if not _is_parts_manager(user):
+        return jsonify(ok=False,error="Manager access required"),403
+    from backend.storage import parts_manual_store, parts_intelligence_store, parts_visual_store
+    item=parts_manual_store.get_part(part_id)
+    if not item:
+        return jsonify(ok=False,error="Part not found"),404
+    body=request.get_json(silent=True) or {}
+    if body.get("decision")!="rejected":
+        return jsonify(ok=False,error="Use the manual photo workflow to approve a photo"),400
+    try:
+        image=str(body.get("image_url") or "")[:2048]
+        pn,name,mfg=item["part_number"],item["name"],item["manufacturer"]
+        parts_intelligence_store.feedback(pn,name,mfg,image,"rejected",str(user.get("id") or ""))
+        gallery=parts_visual_store.get_gallery(pn,name,mfg) or []
+        filtered=[p for p in gallery if p.get("image_url")!=image]
+        if filtered:
+            parts_visual_store.save_gallery(pn,name,mfg,filtered,durable=True)
+        elif gallery:
+            parts_visual_store.invalidate_gallery(pn,name,mfg)
+        return jsonify(ok=True,item=parts_visual_store.present(item))
+    except ValueError as exc:
+        return jsonify(ok=False,error=str(exc)),400
 
 
 @app.route("/api/parts-manual/maintenance/refresh/<part_id>",methods=["POST"])

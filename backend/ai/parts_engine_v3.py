@@ -273,7 +273,9 @@ def search(pn,name,manufacturer,candidates,web_results=(),source_urls=(),*,force
         name=known[0]
     if not pn or not name:
         return []
-    cached=registry.get_gallery(pn,name,manufacturer) or []
+    from backend.storage import parts_intelligence_store as intelligence
+    rejected=intelligence.rejected(pn,name,manufacturer)
+    cached=[p for p in (registry.get_gallery(pn,name,manufacturer) or []) if p.get("image_url") not in rejected]
     if known:
         cached=old.filter_product_photos(cached,pn,name,manufacturer)
     if cached and not force:
@@ -291,6 +293,8 @@ def search(pn,name,manufacturer,candidates,web_results=(),source_urls=(),*,force
         unique=list({p["image_url"]:p for p in reversed(pages)}.values())
         def check(p):
             try:
+                if p["image_url"] in rejected:
+                    return None
                 jpeg,digest,w,h=visual.prepare_image(p["image_url"])
                 photo={k:v for k,v in p.items() if not k.startswith("_")}
                 if not old.photo_matches_product(photo,pn,name,manufacturer):
@@ -333,7 +337,7 @@ def search(pn,name,manufacturer,candidates,web_results=(),source_urls=(),*,force
             accepted=list({digest:p for digest,p in checked}.values())[:3]
             log.info("Parts v3 image recovery: pages=%d bound=%d accepted=%d",len(recovery_urls),len(recovery_unique),len(accepted))
         if not accepted:
-            accepted=select_supplier_previews(pn,name,manufacturer,previews)
+            accepted=select_supplier_previews(pn,name,manufacturer,[p for p in previews if p.get("image_url") not in rejected])
         if accepted:
             registry.save_gallery(pn,name,manufacturer,accepted,durable=True)
         elif review is not None:
@@ -341,12 +345,13 @@ def search(pn,name,manufacturer,candidates,web_results=(),source_urls=(),*,force
             seen=set()
             for raw in previews:
                 p=_review(raw,pn,name,manufacturer)
-                if p and p["image_url"] not in seen:
+                if p and p["image_url"] not in seen and p["image_url"] not in rejected:
                     seen.add(p["image_url"]);review.append(p)
                     if len(review)>=12:
                         break
         log.info("Parts v3: pages=%d bound=%d accepted=%d review=%d elapsed_ms=%d",
                  min(len(urls),6)+len(recovery_urls),len(unique),len(accepted),len(review or []),int((time.monotonic()-started)*1000))
+        intelligence.event("images","accepted" if accepted else "review" if review else "empty",int((time.monotonic()-started)*1000),len(accepted))
         return accepted or cached
     finally:
         _SLOTS.release()

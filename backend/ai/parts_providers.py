@@ -107,9 +107,17 @@ def cloudflare_web(query):
     alias=os.getenv("PARTS_CF_BYOK_ALIAS","").strip()
     if alias:
         payload["byokAlias"]=alias
-    if not reserve_search_request():
-        return [],"daily_limit"
-    data,status=_request("/ai/websearch/",payload,"cloudflare_web")
+    from backend.storage import parts_intelligence_store as intelligence
+    cache_key={k:v for k,v in payload.items() if k!="byokAlias"}
+    data=intelligence.cache_get("cloudflare-web-v1",cache_key)
+    if data is None:
+        if not reserve_search_request():
+            return [],"daily_limit"
+        started=time.monotonic()
+        data,status=_request("/ai/websearch/",payload,"cloudflare_web")
+        intelligence.event("cloudflare_web",status,int((time.monotonic()-started)*1000))
+    else:
+        status="ok"
     if not data:
         return [],status
     data=data.get("result",data)
@@ -127,6 +135,8 @@ def cloudflare_web(query):
                      "snippet":str(item.get("description") or "")[:900],
                      "source":urlsplit(url).hostname,"image_url":image if public_https(image) else "",
                      "provider":"cloudflare_"+provider,"attributes":{}})
+    if rows:
+        intelligence.cache_put("cloudflare-web-v1",cache_key,data)
     log.info("Parts v3 Cloudflare provider=%s results=%d",provider,len(rows))
     return rows,"ok"
 

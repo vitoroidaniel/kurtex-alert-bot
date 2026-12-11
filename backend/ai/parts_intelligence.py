@@ -1,0 +1,139 @@
+"""Product evidence resolver and deterministic supplier offers.
+
+Only source-bound Product nodes establish exact identity. Alternate codes
+need an explicit cross-reference label, not a coincidental mention or SKU.
+"""
+from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import logging
+import re
+from urllib.parse import urlsplit
+
+log=logging.getLogger(__name__)
+
+
+def matching_products(html,url,pn,name="",manufacturer=""):
+    from backend.ai import parts_ai_lookup as old, parts_engine_v3 as engine, parts_visual_search as visual
+    if not visual.supplier_host(url) or old._is_category_or_search_url(url) or len(old.normalize_part_number(pn))<4:
+        return []
+    parser=old._PartPageParser(url)
+    parser.feed(html)
+    rows=[]
+    for p in engine._products(parser.json_ld_raw):
+        title=str(p.get("name") or "").strip()
+        mpn=str(p.get("mpn") or "").strip()
+        brand=p.get("brand") or ""
+        brand=str(brand.get("name") or "") if isinstance(brand,dict) else str(brand)
+        if not title or (mpn and old.normalize_part_number(mpn)!=old.normalize_part_number(pn)):
+            continue
+        if not mpn and not old._photo_code_match(pn,title):
+            continue
+        if not engine._compatible(name,title,manufacturer) or re.search(r"\b(?:fits|compatible with|replacement for|for use with)\b",title,re.I):
+            continue
+        if name and name!=pn and not visual.component_agrees(name,title,manufacturer):
+            continue
+        if manufacturer and brand and not old._extract_tokens(manufacturer)<=old._extract_tokens(brand+" "+title):
+            continue
+        if not old.component_families(title) and not name and not mpn:
+            continue
+        rows.append({"url":url,"title":title[:160],"manufacturer":brand[:80],"mpn":mpn,"product":p})
+    return rows
+
+
+def collect(pn,name,manufacturer,web_results=(),source_urls=()):
+    from backend.ai import parts_ai_lookup as old, parts_visual_search as visual
+    urls=list(dict.fromkeys(u for u in list(source_urls or [])+[r.get("url","") for r in web_results or []]
+                            if visual.supplier_host(u) and not old._is_category_or_search_url(u)))
+    urls.sort(key=lambda u:not old._photo_code_match(pn,urlsplit(u).path))
+    def load(url):
+        try:
+            raw,final=visual._download(url,2_000_000,("text/html","application/xhtml+xml"),supplier_only=True)
+            return matching_products(raw.decode("utf-8",errors="replace"),final,pn,name,manufacturer)
+        except (OSError,ValueError,TypeError):
+            return []
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        return [p for group in pool.map(load,urls[:5]) for p in group]
+
+
+def resolve_identity(pn,rows):
+    from backend.ai import parts_ai_lookup as old
+    if not rows:
+        return None
+    # Contradictory product types or manufacturers require human reconciliation.
+    families=[old.component_families(r["title"]) for r in rows]
+    nonempty=[f for f in families if f]
+    if nonempty and not set.intersection(*nonempty):
+        return None
+    brands={str(r.get("manufacturer") or "").casefold().strip() for r in rows if r.get("manufacturer")}
+    if len(brands)>1:
+        return None
+    row=next((r for r in rows if r.get("mpn")),rows[0])
+    title=row["title"]
+    if old._PHOTO_OFF_TOPIC.search(title):
+        return None
+    return {"name":title,"manufacturer":row["manufacturer"],"category":old._guess_category(title),
+            "sources":[{"title":r["title"],"url":r["url"],"source":urlsplit(r["url"]).hostname} for r in rows[:8]]}
+
+
+def cross_references(pn,rows):
+    from backend.ai import parts_ai_lookup as old
+    result={}
+    for row in rows:
+        props=row["product"].get("additionalProperty") or []
+        if isinstance(props,dict):
+            props=[props]
+        for prop in props:
+            if not isinstance(prop,dict):
+                continue
+            label=str(prop.get("name") or "").strip().lower()
+            if not re.fullmatch(r"(?:oem |oe |manufacturer )?(?:cross[- ]?references?|alternate part numbers?|replaces|supersedes|superseded by)",label):
+                continue
+            value=prop.get("value")
+            values=value if isinstance(value,list) else re.split(r"[,;\n]+",str(value or ""))
+            for v in values[:30]:
+                v=str(v).strip()
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{3,40}",v) or not re.search(r"\d",v):
+                    continue
+                code=old.normalize_part_number(v)
+                if code==old.normalize_part_number(pn):
+                    continue
+                result.setdefault(code,{"part_number":v,"relationship":label,"source_url":row["url"]})
+    return list(result.values())[:20]
+
+
+def offers(rows):
+    from backend.ai import parts_ai_lookup as old
+    out={}
+    stamp=datetime.now(timezone.utc).isoformat()
+    for row in rows:
+        p=row["product"]
+        raw=p.get("offers")
+        if isinstance(raw,list):
+            raw=raw[0] if len(raw)==1 else None
+        if not isinstance(raw,dict) or str(raw.get("@type","")).lower().rsplit("/",1)[-1]!="offer":
+            continue
+        if str(raw.get("priceCurrency","")).upper()!="USD" or raw.get("eligibleQuantity") or raw.get("priceSpecification"):
+            continue
+        if re.search(r"\b(?:used|remanufactured|rebuilt|core charge|refurbished)\b",row["title"],re.I):
+            continue
+        condition=str(raw.get("itemCondition") or p.get("itemCondition") or "").rsplit("/",1)[-1]
+        if condition and condition.lower()!="newcondition":
+            continue
+        amount=raw.get("price")
+        if isinstance(amount,bool) or not re.fullmatch(r"\d{1,5}(?:\.\d{1,2})?",str(amount)):
+            continue
+        amount=float(amount)
+        if not 1<=amount<=25000:
+            continue
+        host=urlsplit(row["url"]).hostname
+        quote={"shop":old._format_shop_name(row["url"]),"price":old._fmt_usd(amount),"price_num":amount,
+               "url":row["url"],"source":host,"origin":"distributor","currency":"USD",
+               "observed_at":stamp,"availability":str(raw.get("availability") or "").rsplit("/",1)[-1][:40],
+               "condition":condition or "unspecified"}
+        # Conflicting prices from the same supplier are not silently averaged.
+        if host in out and out[host] and out[host]["price_num"]!=amount:
+            out[host]=None
+        elif host not in out:
+            out[host]=quote
+    return sorted((v for v in out.values() if v),key=lambda q:q["price_num"])
