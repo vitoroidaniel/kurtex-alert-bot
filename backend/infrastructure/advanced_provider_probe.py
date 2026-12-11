@@ -22,7 +22,7 @@ def verify(ai,embed,enrich):
         return isinstance(vectors,list) and len(vectors)==2 and all(len(v)==1024 and all(math.isfinite(x) for x in v) and abs(sum(x*x for x in v)-1)<.001 for v in vectors)
     def parts():
         draft=enrich(part_number="K041771BXW",name="automatic slack adjuster",manufacturer="Bendix",category="brakes",ai_fn=ai._cf_ai)
-        return draft.get("ai_used") is True and normalize_part_number(draft["draft"].get("part_number",""))=="K041771BXW" and bool(draft["draft"].get("summary"))
+        return draft.get("ai_used") is True and normalize_part_number(draft["draft"].get("part_number",""))==normalize_part_number("K041771BXW") and bool(draft["draft"].get("summary"))
     check("ai_text",text)
     check("knowledge_embeddings",embeddings)
     check("parts_structured_enrichment",parts)
