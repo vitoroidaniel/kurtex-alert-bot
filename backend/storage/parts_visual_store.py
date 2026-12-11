@@ -136,6 +136,10 @@ def legacy_source_matches(item):
 
 
 def _present_photos(item, photos):
+    from backend.ai import parts_ai_lookup as lookup
+    pn,name,brand=item.get("part_number",""),item.get("name",""),item.get("manufacturer","")
+    if lookup.confirmed_identity(pn,name):
+        photos=lookup.filter_product_photos(photos,pn,name,brand)
     if not photos:
         photos=legacy_source_matches(item)
     result = []
