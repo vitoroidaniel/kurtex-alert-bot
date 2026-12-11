@@ -64,7 +64,7 @@ class PartsEngineV3Tests(unittest.TestCase):
         from backend.ai import parts_ai_lookup as old, parts_visual_search as visual
         from backend.storage import parts_visual_store as registry
         p={"image_url":"https://shop.example/valve.jpg","source_url":"https://shop.example/product/valve","title":"TEST-001 Leveling Valve","verification":"source_matched","_evidence":"mpn"}
-        with patch.object(old,"confirmed_identity",return_value=None),patch.object(registry,"get_gallery",return_value=None),patch.object(registry,"save_gallery") as save,patch.object(engine,"page_images",return_value=[p]),patch.object(visual,"prepare_image",return_value=(b"jpeg","digest",300,300)),patch.object(visual,"inspect_image") as vision:
+        with patch.object(old,"confirmed_identity",return_value=None),patch.object(registry,"get_gallery",return_value=None),patch.object(registry,"save_gallery") as save,patch.object(registry,"snapshot",return_value=None),patch.object(engine,"page_images",return_value=[p]),patch.object(visual,"prepare_image",return_value=(b"jpeg","digest",300,300)),patch.object(visual,"inspect_image") as vision:
             result=engine.search("TEST-001","Leveling Valve","",[],[{"url":p["source_url"]}])
         self.assertEqual(len(result),1)
         vision.assert_not_called()
@@ -76,7 +76,7 @@ class PartsEngineV3Tests(unittest.TestCase):
         previous=[{"image_url":"https://shop.example/old.jpg"}]
         preview={"image_url":"https://shop.example/new.jpg","source_url":"https://shop.example/product/valve","title":"TEST-001 Leveling Valve"}
         review=[]
-        with patch.object(old,"confirmed_identity",return_value=None),patch.object(registry,"get_gallery",return_value=previous),patch.object(registry,"save_gallery") as save,patch.object(engine,"page_images",return_value=[]),patch.object(engine,"image_previews",return_value=[preview]),patch("backend.ai.parts_visual_search._public_address",return_value="8.8.8.8"):
+        with patch.object(old,"confirmed_identity",return_value=None),patch.object(registry,"get_gallery",return_value=previous),patch.object(registry,"save_gallery") as save,patch.object(registry,"snapshot",return_value=None),patch.object(engine,"page_images",return_value=[]),patch.object(engine,"image_previews",return_value=[preview]),patch("backend.ai.parts_visual_search._public_address",return_value="8.8.8.8"):
             result=engine.search("TEST-001","Leveling Valve","",[],force=True,review=review)
         self.assertEqual(result,previous)
         self.assertEqual(review[0]["verification"],"unverified")
@@ -94,8 +94,47 @@ class PartsEngineV3Tests(unittest.TestCase):
         def load(url,*args):
             return [p] if url==p["source_url"] else []
         review=[]
-        with patch.object(old,"confirmed_identity",return_value=None),patch.object(registry,"get_gallery",return_value=None),patch.object(registry,"save_gallery") as save,patch.object(engine,"page_images",side_effect=load),patch.object(engine,"image_previews",return_value=[p]),patch.object(visual,"prepare_image",return_value=(b"jpeg","digest",300,300)):
+        with patch.object(old,"confirmed_identity",return_value=None),patch.object(registry,"get_gallery",return_value=None),patch.object(registry,"save_gallery") as save,patch.object(registry,"snapshot",return_value=None),patch.object(engine,"page_images",side_effect=load),patch.object(engine,"image_previews",return_value=[p]),patch.object(visual,"prepare_image",return_value=(b"jpeg","digest",300,300)):
             result=engine.search("TEST-001","Leveling Valve","",[],[{"url":"https://shop.example/other"}],review=review)
         self.assertEqual(len(result),1)
         self.assertEqual(review,[])
         save.assert_called_once()
+
+    def test_exact_supplier_preview_auto_selected_without_vision(self):
+        from backend.ai import parts_ai_lookup as old, parts_visual_search as visual
+        from backend.storage import parts_visual_store as registry
+        p={"image_url":"https://cdn.example/valve.jpg","source_url":"https://finditparts.com/products/test-001","title":"TEST-001 Leveling Valve"}
+        with patch.object(old,"confirmed_identity",return_value=None),patch.object(visual,"prepare_image",return_value=(b"jpeg","digest",300,300)),patch.object(visual,"inspect_image") as vision,patch.object(registry,"snapshot",return_value=None):
+            result=engine.select_supplier_previews("TEST-001","Leveling Valve","",[p])
+        self.assertEqual(len(result),1)
+        self.assertEqual(result[0]["verification"],"source_matched")
+        vision.assert_not_called()
+
+    def test_marketplace_wrong_component_and_near_number_not_auto_selected(self):
+        from backend.ai import parts_ai_lookup as old, parts_visual_search as visual
+        base={"image_url":"https://cdn.example/valve.jpg","source_url":"https://finditparts.com/products/test-001","title":"TEST-001 Leveling Valve"}
+        wrong=[{**base,"title":"TEST-001 Oil Filter"},{**base,"title":"TEST-0019 Leveling Valve"},{**base,"source_url":"https://ebay.com/itm/test-001"},{**base,"title":"Leveling Valve compatible with TEST-001"}]
+        with patch.object(old,"confirmed_identity",return_value=None),patch.object(visual,"prepare_image") as loader:
+            self.assertEqual(engine.select_supplier_previews("TEST-001","Leveling Valve","",wrong),[])
+            loader.assert_not_called()
+
+    def test_correlated_supplier_images_without_exact_slug(self):
+        from backend.ai import parts_ai_lookup as old, parts_visual_search as visual
+        from backend.storage import parts_visual_store as registry
+        p={"image_url":"https://cdn.example/valve.jpg","source_url":"https://finditparts.com/products/valve","title":"TEST-001 Leveling Valve"}
+        q={**p,"source_url":"https://fleetpride.com/parts/valve"}
+        with patch.object(old,"confirmed_identity",return_value=None),patch.object(visual,"prepare_image",return_value=(b"jpeg","same-pixels",300,300)),patch.object(registry,"snapshot",return_value=None),patch.object(visual,"inspect_image") as vision:
+            self.assertEqual(engine.select_supplier_previews("TEST-001","Leveling Valve","",[p]),[])
+            self.assertEqual(len(engine.select_supplier_previews("TEST-001","Leveling Valve","",[p,q])),1)
+        vision.assert_not_called()
+
+    def test_supplier_preview_fallback_persists_automatically(self):
+        from backend.ai import parts_ai_lookup as old, parts_visual_search as visual
+        from backend.storage import parts_visual_store as registry
+        p={"image_url":"https://cdn.example/valve.jpg","source_url":"https://finditparts.com/products/test-001","title":"TEST-001 Leveling Valve"}
+        review=[]
+        with patch.object(old,"confirmed_identity",return_value=None),patch.object(registry,"get_gallery",return_value=None),patch.object(registry,"save_gallery") as save,patch.object(registry,"snapshot",return_value=None),patch.object(engine,"page_images",return_value=[]),patch.object(engine,"image_previews",return_value=[p]),patch.object(visual,"prepare_image",return_value=(b"jpeg","digest",300,300)):
+            result=engine.search("TEST-001","Leveling Valve","",[],review=review)
+        self.assertEqual(len(result),1)
+        self.assertEqual(review,[])
+        self.assertTrue(save.call_args.kwargs["durable"])

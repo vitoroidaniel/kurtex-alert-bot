@@ -83,12 +83,16 @@ def get_gallery(pn, name, manufacturer):
     return None
 
 
-def save_gallery(pn, name, manufacturer, photos):
+def save_gallery(pn, name, manufacturer, photos, *, durable=False):
     if not photos:
         return
     try:
         now = int(time.time())
         ttl = SOURCE_TTL if any(p.get("verification")=="source_matched" for p in photos) else (SNAPSHOT_TTL if all(p.get("asset_id") for p in photos) else REMOTE_TTL)
+        # v3 saved catalog references are not transient search-cache entries.
+        # Links can still become unavailable remotely; explicit refresh revalidates them.
+        if durable:
+            ttl = 10 * 365 * 86400
         with write_tx() as db:
             _schema(db)
             db.execute("DELETE FROM parts_visual_gallery WHERE expires_at<?", (now,))

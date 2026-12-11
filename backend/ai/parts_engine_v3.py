@@ -1,7 +1,7 @@
 """Evidence-first image engine. No hardcoded part numbers or mandatory vision gate.
 
-Product-bound structured images are separate from search previews. The latter
-are review-only; a search result does not prove the pixels depict an exact SKU.
+Product-bound images and strongly corroborated supplier results are ranked.
+Weak search previews remain review-only; vision cannot establish an exact SKU.
 """
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
@@ -15,7 +15,7 @@ from urllib.parse import urljoin,urlsplit
 from backend.ai import parts_providers as providers
 
 log=logging.getLogger(__name__)
-VERSION="parts-engine-3.0"
+VERSION="parts-engine-3.1"
 _SLOTS=BoundedSemaphore(2)
 
 
@@ -186,6 +186,84 @@ def image_previews(pn,name,manufacturer):
              "thumbnail_url":r.get("thumbnailUrl","")} for r in (data.get("images") or [])[:30] if isinstance(r,dict)]
 
 
+def select_supplier_previews(pn,name,manufacturer,previews):
+    """Recover a small number of source-matched images without needing JSON-LD.
+
+    An exact title and matching component are necessary. A recognized supplier
+    plus exact product URL/image identifier, or matching pixels independently
+    listed by two recognized suppliers, is sufficient source evidence.
+    Vision is a bounded secondary check for the remaining supplier candidates.
+    """
+    from backend.ai import parts_ai_lookup as old, parts_visual_search as visual
+    from backend.storage import parts_visual_store as registry
+    queue=[]
+    seen=set()
+    for raw in previews:
+        if not isinstance(raw,dict):
+            continue
+        title=str(raw.get("title") or "")
+        url=str(raw.get("source_url") or raw.get("url") or "")
+        image=str(raw.get("image_url") or "")
+        if not providers.public_https(url) or not providers.public_https(image):
+            continue
+        if not visual.supplier_host(url) or not visual.eligible_source(url) or old._is_category_or_search_url(url):
+            continue
+        if not old._photo_code_match(pn,title) or not visual.component_agrees(name,title,manufacturer) or not _compatible(name,title,manufacturer):
+            continue
+        if re.search(r"\b(?:fits|compatible with|replacement for|for use with)\b",title,re.I):
+            continue
+        if not old.photo_matches_product({"title":title,"source_url":url,"image_url":image},pn,name,manufacturer):
+            continue
+        # Use a supplier's registrable configured domain, not arbitrary subdomains.
+        host=urlsplit(url).hostname.lower()
+        domain=next((d for d in visual.SUPPLIERS if host==d or host.endswith("."+d)),None)
+        if not domain or (domain,image) in seen:
+            continue
+        seen.add((domain,image))
+        exact_link=old._photo_code_match(pn,urlsplit(url).path)
+        exact_image=old._photo_code_match(pn,urlsplit(image).path)
+        brand_tokens=old._extract_tokens(manufacturer)
+        brand_match=bool(brand_tokens and brand_tokens<=old._extract_tokens(title))
+        queue.append((int(exact_link)+int(exact_image),brand_match,domain,raw,title,url,image))
+    queue.sort(key=lambda r:(-r[0],not r[1]))
+    def load(row):
+        strength,brand,domain,raw,title,url,image=row
+        try:
+            jpeg,digest,w,h=visual.prepare_image(image)
+            # No thumbnail substitution for automatically accepted photos.
+            return strength,brand,domain,digest,jpeg,w,h,title,url,image
+        except (OSError,ValueError):
+            return None
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        checked=[x for x in pool.map(load,queue[:10]) if x]
+    by_digest={}
+    for row in checked:
+        by_digest.setdefault(row[3],[]).append(row)
+    ranked=[]
+    vision_calls=0
+    for digest,group in by_digest.items():
+        strength,brand,domain,_,jpeg,w,h,title,url,image=group[0]
+        corroborated=len({r[2] for r in group})>=2
+        verdict=None
+        if not strength and not corroborated:
+            if not brand or vision_calls>=2:
+                continue
+            vision_calls+=1
+            # Component recognition is supporting evidence only, not SKU recognition.
+            verdict=visual.inspect_image(jpeg,name)
+            if verdict!="match":
+                continue
+        photo={"image_url":image,"thumbnail_url":image,"source_url":url,"title":title[:160],
+               "source":urlsplit(url).hostname,"verification":"source_matched"}
+        asset=registry.snapshot(jpeg,url)
+        if asset:
+            photo["asset_id"]=asset
+        ranked.append((strength*10+int(corroborated)*15+int(brand)*3+int(min(w,h)>=300),photo))
+    ranked.sort(key=lambda r:-r[0])
+    log.info("Parts v3 supplier preview selection: eligible=%d loaded=%d accepted=%d vision=%d",len(queue),len(checked),len(ranked),vision_calls)
+    return [p for _,p in ranked[:3]]
+
+
 def search(pn,name,manufacturer,candidates,web_results=(),source_urls=(),*,force=False,cross_refs=(),review=None):
     from backend.ai import parts_ai_lookup as old
     from backend.ai import parts_visual_search as visual
@@ -215,12 +293,17 @@ def search(pn,name,manufacturer,candidates,web_results=(),source_urls=(),*,force
             try:
                 jpeg,digest,w,h=visual.prepare_image(p["image_url"])
                 photo={k:v for k,v in p.items() if not k.startswith("_")}
+                if not old.photo_matches_product(photo,pn,name,manufacturer):
+                    return None
+                asset=registry.snapshot(jpeg,photo["source_url"])
+                if asset:
+                    photo["asset_id"]=asset
                 return digest,photo
             except (OSError,ValueError):
                 return None
         with ThreadPoolExecutor(max_workers=4) as pool:
             checked=[r for r in pool.map(check,unique[:16]) if r]
-        accepted=list({digest:p for digest,p in checked}.values())[:6]
+        accepted=list({digest:p for digest,p in checked}.values())[:3]
         previews=[]
         recovery_urls=[]
         if not accepted:
@@ -247,10 +330,12 @@ def search(pn,name,manufacturer,candidates,web_results=(),source_urls=(),*,force
             recovery_unique=list({p["image_url"]:p for p in recovered}.values())
             with ThreadPoolExecutor(max_workers=4) as pool:
                 checked=[r for r in pool.map(check,recovery_unique[:12]) if r]
-            accepted=list({digest:p for digest,p in checked}.values())[:6]
+            accepted=list({digest:p for digest,p in checked}.values())[:3]
             log.info("Parts v3 image recovery: pages=%d bound=%d accepted=%d",len(recovery_urls),len(recovery_unique),len(accepted))
+        if not accepted:
+            accepted=select_supplier_previews(pn,name,manufacturer,previews)
         if accepted:
-            registry.save_gallery(pn,name,manufacturer,accepted)
+            registry.save_gallery(pn,name,manufacturer,accepted,durable=True)
         elif review is not None:
             # Never persist preview hits, even if their title looks exact.
             seen=set()
