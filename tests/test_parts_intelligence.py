@@ -60,6 +60,27 @@ class IntelligenceTests(unittest.TestCase):
         self.assertEqual(engine.corroborate_identity("TEST-123",[a,b])["confidence"],"corroborated")
         self.assertIsNone(engine.corroborate_identity("TEST-123",[a,{**b,"title":"TEST-123 Oil Filter"}]))
 
+    def test_purge_valve_exact_kit_from_independent_suppliers(self):
+        rows=[{"title":"Bendix 800405 AD-9 Soft Seat Purge Valve Kit","url":"https://finditparts.com/products/800405"},
+              {"title":"Bendix 800405 AD-9 Air Dryer Purge Valve","url":"https://fleetpride.com/products/800405"}]
+        identity=engine.corroborate_identity("800405",rows)
+        self.assertIsNotNone(identity)
+        self.assertEqual(identity["manufacturer"].lower(),"bendix")
+        self.assertIn("Purge Valve",identity["name"])
+        self.assertIsNone(engine.corroborate_identity("800405",[rows[0],{**rows[1],"title":"Bendix 8004059 Purge Valve"}]))
+
+    def test_product_page_exact_purge_valve_kit_is_not_accessory_noise(self):
+        html='<script type="application/ld+json">'+json.dumps(product(name="Bendix 800405 AD-9 Purge Valve Kit",mpn="800405",brand="Bendix"))+'</script>'
+        rows=engine.matching_products(html,"https://finditparts.com/products/800405","800405","800405")
+        self.assertEqual(len(rows),1)
+        self.assertEqual(engine.offers(rows)[0]["price_num"],99.5)
+
+    def test_product_metadata_price_recovery(self):
+        p=product(offers=None)
+        html='<script type="application/ld+json">'+json.dumps(p)+'</script><meta property="og:type" content="product"><meta property="og:title" content="TEST-123 Leveling Valve"><meta property="product:price:amount" content="249.09"><meta property="product:price:currency" content="USD">'
+        rows=engine.matching_products(html,URL,"TEST-123")
+        self.assertEqual(engine.offers(rows)[0]["price_num"],249.09)
+
     def test_optional_provider_not_used_without_flags(self):
         import os
         from backend.ai import parts_providers
