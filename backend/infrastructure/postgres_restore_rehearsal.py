@@ -43,7 +43,7 @@ def restore_schemas(pg,schemas,root,*,verify_restored,scope):
     parsed=urlsplit(url)
     if parsed.path!="/kurtex_test" or parsed.username!="kurtex_test":
         raise RuntimeError("Unexpected CI source")
-    if not schemas or any(not re.fullmatch(r"kurtex_(domain|core|security|aux|sheets|ai)_[a-f0-9]{32}",schema) for schema in schemas):raise ValueError("Invalid fixture schemas")
+    if not schemas or any(not re.fullmatch(r"kurtex_(domain|core|security|aux|sheets|ai|push)_[a-f0-9]{32}",schema) for schema in schemas):raise ValueError("Invalid fixture schemas")
     expected=inventory(pg,schemas)
     target="kurtex_restore_"+uuid.uuid4().hex
     target_url=urlunsplit(parsed._replace(path="/"+target))
