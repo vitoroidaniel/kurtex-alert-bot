@@ -88,6 +88,8 @@ def register(app, logger, DataUnavailable, DATA_DIR, _using_default_snapshot, lo
                     data["can_delete_permanent"] = can_del_perm
                     edit_actor, _ = _workspace_actor_read()
                     data["can_edit"] = bool(edit_actor and case_store.workspace_can_edit(c, edit_actor))
+                    if data["can_edit"]:
+                        data["edit_base_fields"] = case_store.workspace_edit_base(c)
                     data["revision"] = workspace_revision(c)
                     return jsonify(data)
             return jsonify({"error":"not found"}), 404

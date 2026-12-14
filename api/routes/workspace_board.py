@@ -676,10 +676,15 @@ def register_workspace_routes(server):
                             elif isinstance(v, (str, int, float)):
                                 clean_base[k] = str(v).strip()
                         payload["base_fields"] = clean_base
+                    if data.get("strict_base_fields") is True:
+                        payload["strict_base_fields"] = True
             if case_id and payload.get("action") in ("move", "stage", "reassign") and data.get("request_undo") is True:
                 payload["request_undo"] = True
             case = workspace_write(actor, payload, case_id)
             resp = {"ok": True, "case": server.serialize_case(case), "revision": workspace_revision(case)}
+            if payload.get("action") == "edit":
+                from backend.storage.case_store import workspace_edit_base
+                resp["edit_base_fields"] = workspace_edit_base(case)
             record = case.get("_board_move_undo") if payload.get("request_undo") else None
             if isinstance(record, dict) and record.get("actor") == str(actor["id"]) and record.get("expires_at", 0) > time.time():
                 resp["undo_token"] = record["token"]
