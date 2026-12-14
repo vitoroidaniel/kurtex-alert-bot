@@ -298,7 +298,12 @@ def select_fields(case, group):
         if cents <= 0:
             raise ValueError("Selected recovery point has no positive repair cost. Refusing to erase current expenses.")
         values["amount"] = f"{cents//100}.{cents%100:02d}"
-        existing = normalize_expenses(values["expenses"], strict=True)
+        backup_types = [
+            item["type"].strip()
+            for item in (values["expenses"] if isinstance(values["expenses"], list) else [])
+            if isinstance(item, dict) and isinstance(item.get("type"), str) and item["type"].strip()
+        ]
+        existing = normalize_expenses(values["expenses"], strict=True, allowed_types=backup_types or None)
         if not existing or not expenses_total_str(existing):
             values["expenses"] = [{"id":"legacy-recovery","type":"Shop repair" if values["shop_info"] else "Other",
                                    "shop":str(values["shop_info"] or "")[:500], "amount":values["amount"]}]

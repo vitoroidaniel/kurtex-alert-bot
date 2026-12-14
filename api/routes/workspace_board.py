@@ -642,11 +642,6 @@ def register_workspace_routes(server):
                     normalized_expenses = None
                     if "expenses" in fields:
                         allowed_expense_types = list(read_expense_types(_data_dir()))
-                        existing_base_exp = (data.get("base_fields") or {}).get("expenses") if isinstance(data.get("base_fields"), dict) else None
-                        if isinstance(existing_base_exp, list):
-                            for item in existing_base_exp:
-                                if isinstance(item, dict) and isinstance(item.get("type"), str) and item["type"].strip():
-                                    allowed_expense_types.append(item["type"].strip())
                         if case_id:
                             existing_case = case_store.get_case(case_id)
                             if isinstance(existing_case, dict) and isinstance(existing_case.get("expenses"), list):

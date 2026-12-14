@@ -128,6 +128,58 @@ class ExpenseTypesStorageAndTriggerTests(unittest.TestCase):
                     ("bad-" + bad_item["id"], json.dumps({"expenses": [bad_item]})),
                 )
 
+    def test_backup_select_fields_supports_custom_expense_types(self):
+        case = {
+            "id": "c-backup-custom",
+            "amount": "95.50",
+            "shop_info": "Blue Beacon",
+            "expenses": [{"id": "exp_1", "type": "Washout", "shop": "Blue Beacon", "amount": "95.50"}],
+        }
+        selected = backup_ops.select_fields(case, "expenses")
+        self.assertEqual(selected["amount"], "95.50")
+        self.assertEqual(selected["expenses"][0]["type"], "Washout")
+
+        # Still rejects malformed amounts even with custom types.
+        bad_case = {
+            "id": "c-backup-bad",
+            "amount": "95.50",
+            "shop_info": "Blue Beacon",
+            "expenses": [{"id": "exp_1", "type": "Washout", "shop": "Blue Beacon", "amount": "not-a-number"}],
+        }
+        with self.assertRaises(ValueError):
+            backup_ops.select_fields(bad_case, "expenses")
+
+    def test_db_ensure_ready_upgrades_legacy_expense_trigger(self):
+        # Create a valid DB, then replace its triggers with legacy 7-type triggers and reopen via _ensure_ready.
+        with db.write_tx(self.dir) as conn:
+            conn.execute("DROP TRIGGER IF EXISTS expense_shape_insert")
+            conn.execute("DROP TRIGGER IF EXISTS expense_shape_update")
+            legacy_invalid = """CASE WHEN json_type(NEW.data_json,'$.expenses') NOT IN ('array','null') THEN 1
+                WHEN EXISTS (SELECT 1 FROM json_each(NEW.data_json,'$.expenses') AS item
+                  WHERE coalesce(json_extract(item.value,'$.type'),'') NOT IN
+                    ('Road service','Towing','Shop repair','Parts','Tires','Diagnostics','Other')) THEN 1 ELSE 0 END"""
+            conn.execute(
+                "CREATE TRIGGER expense_shape_insert BEFORE INSERT ON cases "
+                "WHEN json_type(NEW.data_json,'$.expenses') IS NOT NULL AND (" + legacy_invalid + ")=1 "
+                "BEGIN SELECT RAISE(ABORT,'Invalid structured repair expense'); END"
+            )
+            conn.execute(
+                "CREATE TRIGGER expense_shape_update BEFORE UPDATE OF data_json ON cases "
+                "WHEN json_type(NEW.data_json,'$.expenses') IS NOT NULL AND (" + legacy_invalid + ")=1 "
+                "BEGIN SELECT RAISE(ABORT,'Invalid structured repair expense'); END"
+            )
+        db._INITIALIZED_DBS.discard(str((self.dir / "kurtex.sqlite3").resolve()))
+        with db.write_tx(self.dir) as conn:
+            custom_doc = json.dumps({
+                "id": "c-via-db-init",
+                "amount": "45.00",
+                "expenses": [{"id": "e1", "type": "Washout", "shop": "Blue Beacon", "amount": "45.00"}],
+            })
+            conn.execute(
+                "INSERT INTO cases(id, status, data_json) VALUES (?, 'reported', ?)",
+                ("c-via-db-init", custom_doc),
+            )
+
 
 class ExpenseTypesApiTests(unittest.TestCase):
     def setUp(self):
@@ -336,6 +388,28 @@ class ExpenseTypesApiTests(unittest.TestCase):
             payload = r.get_json()
             self.assertIn("expense_types", payload, path)
             self.assertEqual(payload["expense_types"][0], "Shop repair")
+
+    def test_patch_case_rejects_untrusted_base_fields_expense_type_bypass(self):
+        headers = self._login(202, "super_admin")
+        detail = self.client.get("/api/case?id=exp-api-case-1").get_json()
+        r = self.client.patch(
+            "/api/workspace/cases/exp-api-case-1",
+            json={
+                "action": "edit",
+                "revision": detail["revision"],
+                "fields": {
+                    "expenses": [{"id": "exp_x", "type": "FakeBypassType", "shop": "Acme", "amount": "20.00"}],
+                    "amount": "20.00",
+                    "shop_info": "Acme",
+                },
+                "base_fields": {
+                    "expenses": [{"id": "exp_x", "type": "FakeBypassType", "shop": "Acme", "amount": "10.00"}],
+                },
+            },
+            headers=headers,
+        )
+        self.assertIn(r.status_code, (400, 409), r.get_json())
+        self.assertIn("valid expense type", str((r.get_json() or {}).get("error") or "").lower())
 
 
 if __name__ == "__main__":

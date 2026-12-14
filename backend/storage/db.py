@@ -855,8 +855,13 @@ def _ensure_ready(data_dir: Path | str | None = None, *, force_migrations: bool 
                                 "SELECT key, value FROM meta WHERE key IN ('live_board_normalized_v1','live_board_schema_version')"
                             ).fetchall()
                         }
+                        legacy_exp_trigs = conn.execute(
+                            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name IN ('expense_shape_insert','expense_shape_update')"
+                        ).fetchall()
+                        has_legacy_exp_trig = any(row[0] and "'Road service'" in row[0] for row in legacy_exp_trigs)
                         if (
-                            meta_rows.get("live_board_normalized_v1") == "1"
+                            not has_legacy_exp_trig
+                            and meta_rows.get("live_board_normalized_v1") == "1"
                             and meta_rows.get("live_board_schema_version") == _LIVE_BOARD_SCHEMA_VERSION
                         ):
                             _INITIALIZED_DBS.add(resolved)
@@ -878,6 +883,12 @@ def _ensure_ready(data_dir: Path | str | None = None, *, force_migrations: bool 
                             _migrate_bot_feedback_columns(conn)
                             _migrate_legacy_json(conn, d)
                             _migrate_live_board_schema(conn)
+                            legacy_exp_trigs = conn.execute(
+                                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name IN ('expense_shape_insert','expense_shape_update')"
+                            ).fetchall()
+                            if any(row[0] and "'Road service'" in row[0] for row in legacy_exp_trigs):
+                                from backend.storage import backup_ops as _backup_ops
+                                _backup_ops.install_expense_constraints(conn)
                             guard.check_integrity(conn)
                             if not set(tuple(r) for r in conn.execute("PRAGMA foreign_key_check")) <= fk_before:
                                 raise guard.MigrationSafetyError("Migration introduced foreign key violations")
