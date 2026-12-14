@@ -475,6 +475,36 @@ def workspace_revision(case: dict) -> str:
     return hashlib.sha256(json.dumps(normalize(case), sort_keys=True, default=str).encode()).hexdigest()
 
 
+# Raw comparison values are deliberately separate from display defaults,
+# inferred categories and legacy driver aliases returned by serializers.
+_AUTOSAVE_FIELDS = ("unit_number", "vehicle_type", "report_driver", "group_name",
+                    "issue_text", "issue_category", "issue_category_source", "location",
+                    "shop_info", "amount", "expenses", "load_type", "pickup", "delivery",
+                    "setpoint", "current_temp", "temp_recorder")
+
+def workspace_edit_base(case):
+    from backend.ai.fleet_expenses import normalize_expenses
+    return {key: normalize_expenses(case.get(key), strict=False) if key == "expenses"
+            else str(case.get(key) if case.get(key) is not None else "").strip()
+            for key in _AUTOSAVE_FIELDS}
+
+def _autosave_base_matches(case, fields, base_fields):
+    if not isinstance(base_fields, dict) or not fields or not set(fields).issubset(base_fields):
+        return False
+    actual = workspace_edit_base(case)
+    def matches(key):
+        if key not in actual:
+            return False
+        if key == "expenses":
+            # Historical rows may lack stable IDs; compare their substantive values.
+            from backend.ai.fleet_expenses import normalize_expenses
+            def signature(rows):
+                return [(row["type"], row["shop"], row["amount"])
+                        for row in normalize_expenses(rows, strict=False)]
+            return signature(actual[key]) == signature(base_fields[key])
+        return actual[key] == base_fields[key]
+    return all(matches(key) for key in fields)
+
 # Only board-owned fields are restored; notes, files and unrelated edits survive.
 _BOARD_UNDO_FIELDS = ("agent_id", "agent_name", "agent_username", "assigned_at",
                       "reassigned", "board_stage", "board_rank", "test_lane_overridden",
@@ -622,10 +652,20 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
                 return case
             if payload["action"] == "reopen" and case.get("status") != "done" and not case.get("closed_at"):
                 return case
-            if action != "set_test" and payload.get("revision") != workspace_revision(case):
+            stale_revision = payload.get("revision") != workspace_revision(case)
+            strict_edit = action == "edit" and payload.get("strict_base_fields") is True
+            if strict_edit:
+                write_fields = payload.get("fields") or {}
+                if not _autosave_base_matches(case, write_fields, payload.get("base_fields")):
+                    raise ValueError("This report changed. Review the latest field values before saving again.")
+                # Equipment/load transitions have dependent fields; never merge
+                # these automatically across another agent's update.
+                if stale_revision and set(write_fields) & {"vehicle_type", "load_type"}:
+                    raise ValueError("Equipment or load changed concurrently. Refresh before saving.")
+            if action != "set_test" and stale_revision:
                 # Allow field-level atomic merge when editing non-overlapping fields, or fractional rank updates.
                 can_merge = False
-                if action == "rank" or payload.get("allow_concurrent_move"):
+                if strict_edit or action == "rank" or payload.get("allow_concurrent_move"):
                     can_merge = True
                 elif action == "edit" and isinstance(payload.get("base_fields"), dict):
                     from backend.ai.fleet_expenses import normalize_expenses
@@ -895,10 +935,13 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
                     case.get("load_type") or (case.get("report_data") or {}).get("load", ""),
                 )
                 new_equipment = fields.get("vehicle_type", case.get("vehicle_type", ""))
-                if new_load == "Empty":
-                    fields.update({key: "" for key in ("pickup", "delivery", "setpoint", "current_temp", "temp_recorder")})
-                elif new_load == "" or new_equipment != "reefer":
-                    fields.update({key: "" for key in ("setpoint", "current_temp", "temp_recorder")})
+                # Partial edits to a driver's name, issue or cost must not
+                # normalize unrelated historical route/temperature values.
+                if "load_type" in fields or "vehicle_type" in fields:
+                    if new_load == "Empty":
+                        fields.update({key: "" for key in ("pickup", "delivery", "setpoint", "current_temp", "temp_recorder")})
+                    elif new_load == "" or new_equipment != "reefer":
+                        fields.update({key: "" for key in ("setpoint", "current_temp", "temp_recorder")})
                 edit_changes = []
                 for key, new_val in fields.items():
                     if key == "expenses":
