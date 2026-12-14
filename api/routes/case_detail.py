@@ -2,7 +2,7 @@
 from flask import g, jsonify, request, session
 from backend.storage import case_store
 
-def register(app, logger, DataUnavailable, DATA_DIR, _using_default_snapshot, load_cases, normalize_case, serialize_case, _cached_case_intelligence_tags, _ki_case_id, fmt_dt, fmt_secs, _request_issue_categories, _workspace_can_move, _case_telegram_media, _normalize_case_notes, _current_viewer_role, _workspace_can_manage, _load_role_permissions, _workspace_actor_read):
+def register(app, logger, DataUnavailable, DATA_DIR, _using_default_snapshot, load_cases, normalize_case, serialize_case, _cached_case_intelligence_tags, _ki_case_id, fmt_dt, fmt_secs, _request_issue_categories, _workspace_can_move, _case_telegram_media, _normalize_case_notes, _current_viewer_role, _workspace_can_manage, _load_role_permissions, _workspace_actor_read, _request_expense_types=None):
     @app.route("/api/case")
     def api_case_detail():
         if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
@@ -47,6 +47,7 @@ def register(app, logger, DataUnavailable, DATA_DIR, _using_default_snapshot, lo
                         "issue_category":   data.get("issue_category", ""),
                         "issue_category_source": data.get("issue_category_source", ""),
                         "issue_categories": _request_issue_categories(),
+                        "expense_types": _request_expense_types() if callable(_request_expense_types) else None,
                         "board_stage":      c.get("board_stage", ""),
                         "shop_info":        c.get("shop_info", ""),
                         "amount":           c.get("amount", ""),

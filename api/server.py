@@ -316,6 +316,24 @@ def _request_issue_categories():
         return list(DEFAULT_ISSUE_CATEGORIES)
 
 
+def _request_expense_types():
+    from backend.storage.board_order import DEFAULT_EXPENSE_TYPES, read_expense_types
+    if has_app_context():
+        cached = getattr(g, "_cached_expense_types", None)
+        if cached is not None:
+            return cached
+        try:
+            types = read_expense_types(DATA_DIR)
+        except Exception:
+            types = list(DEFAULT_EXPENSE_TYPES)
+        g._cached_expense_types = types
+        return types
+    try:
+        return read_expense_types(DATA_DIR)
+    except Exception:
+        return list(DEFAULT_EXPENSE_TYPES)
+
+
 def _resolve_case_category(c):
     from backend.storage.board_order import infer_issue_category
     raw_cat = str(c.get("issue_category") or "").strip()
@@ -5183,7 +5201,7 @@ def _normalize_case_notes(notes):
 
 
 from api.routes.case_detail import register as _register_case_detail
-api_case_detail = _register_case_detail(app, logger, DataUnavailable, DATA_DIR, lambda: load_cases is _DEFAULT_LOAD_CASES, lambda *args, **kwargs: load_cases(*args, **kwargs), lambda *args, **kwargs: normalize_case(*args, **kwargs), lambda *args, **kwargs: serialize_case(*args, **kwargs), lambda *args, **kwargs: _cached_case_intelligence_tags(*args, **kwargs), lambda *args, **kwargs: _ki_case_id(*args, **kwargs), lambda *args, **kwargs: fmt_dt(*args, **kwargs), lambda *args, **kwargs: fmt_secs(*args, **kwargs), lambda *args, **kwargs: _request_issue_categories(*args, **kwargs), lambda *args, **kwargs: _workspace_can_move(*args, **kwargs), lambda *args, **kwargs: _case_telegram_media(*args, **kwargs), lambda *args, **kwargs: _normalize_case_notes(*args, **kwargs), lambda *args, **kwargs: _current_viewer_role(*args, **kwargs), lambda *args, **kwargs: _workspace_can_manage(*args, **kwargs), lambda *args, **kwargs: _load_role_permissions(*args, **kwargs), lambda *args, **kwargs: _workspace_actor_read(*args, **kwargs))
+api_case_detail = _register_case_detail(app, logger, DataUnavailable, DATA_DIR, lambda: load_cases is _DEFAULT_LOAD_CASES, lambda *args, **kwargs: load_cases(*args, **kwargs), lambda *args, **kwargs: normalize_case(*args, **kwargs), lambda *args, **kwargs: serialize_case(*args, **kwargs), lambda *args, **kwargs: _cached_case_intelligence_tags(*args, **kwargs), lambda *args, **kwargs: _ki_case_id(*args, **kwargs), lambda *args, **kwargs: fmt_dt(*args, **kwargs), lambda *args, **kwargs: fmt_secs(*args, **kwargs), lambda *args, **kwargs: _request_issue_categories(*args, **kwargs), lambda *args, **kwargs: _workspace_can_move(*args, **kwargs), lambda *args, **kwargs: _case_telegram_media(*args, **kwargs), lambda *args, **kwargs: _normalize_case_notes(*args, **kwargs), lambda *args, **kwargs: _current_viewer_role(*args, **kwargs), lambda *args, **kwargs: _workspace_can_manage(*args, **kwargs), lambda *args, **kwargs: _load_role_permissions(*args, **kwargs), lambda *args, **kwargs: _workspace_actor_read(*args, **kwargs), lambda *args, **kwargs: _request_expense_types(*args, **kwargs))
 
 @app.route("/api/agent")
 def api_agent():

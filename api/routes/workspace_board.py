@@ -24,6 +24,8 @@ from backend.core.app_time import chicago_date_str, chicago_now, chicago_timesta
 from backend.core.case_snapshot import normalize as normalize_case
 from backend.storage import case_store, db as kurtex_db, shift_store, attachment_bucket
 from backend.storage.board_order import (
+    DEFAULT_EXPENSE_TYPE,
+    DEFAULT_EXPENSE_TYPES,
     OrderConflict,
     add_custom_lane,
     allowed_stages,
@@ -31,6 +33,7 @@ from backend.storage.board_order import (
     infer_issue_category,
     read_custom_lanes,
     read_deleted_builtin_lanes,
+    read_expense_types,
     read_issue_categories,
     read_lane_colors,
     read_lane_labels,
@@ -38,6 +41,7 @@ from backend.storage.board_order import (
     rename_lane,
     reset_order,
     restore_deleted_builtin_lanes,
+    save_expense_types,
     save_issue_categories,
     save_order,
 )
@@ -316,6 +320,7 @@ def register_workspace_routes(server):
             "lane_labels": read_lane_labels(_data_dir()),
             "lane_colors": read_lane_colors(_data_dir()),
             "issue_categories": read_issue_categories(_data_dir()),
+            "expense_types": read_expense_types(_data_dir()),
         })
 
     @app.route("/api/workspace/cases", methods=["POST"])
@@ -636,7 +641,23 @@ def register_workspace_routes(server):
                                 raise ValueError("Enter a valid amount (for example, 125.50).")
                     normalized_expenses = None
                     if "expenses" in fields:
-                        normalized_expenses = normalize_expenses(fields["expenses"], strict=True)
+                        allowed_expense_types = list(read_expense_types(_data_dir()))
+                        existing_base_exp = (data.get("base_fields") or {}).get("expenses") if isinstance(data.get("base_fields"), dict) else None
+                        if isinstance(existing_base_exp, list):
+                            for item in existing_base_exp:
+                                if isinstance(item, dict) and isinstance(item.get("type"), str) and item["type"].strip():
+                                    allowed_expense_types.append(item["type"].strip())
+                        if case_id:
+                            existing_case = case_store.get_case(case_id)
+                            if isinstance(existing_case, dict) and isinstance(existing_case.get("expenses"), list):
+                                for item in existing_case["expenses"]:
+                                    if isinstance(item, dict) and isinstance(item.get("type"), str) and item["type"].strip():
+                                        allowed_expense_types.append(item["type"].strip())
+                        normalized_expenses = normalize_expenses(
+                            fields["expenses"],
+                            strict=True,
+                            allowed_types=allowed_expense_types,
+                        )
                     if "load_type" in fields and fields["load_type"] not in (
                         "",
                         "JBS Load",
@@ -976,6 +997,7 @@ def register_workspace_routes(server):
                 "lane_labels": read_lane_labels(_data_dir()),
                 "lane_colors": read_lane_colors(_data_dir()),
                 "issue_categories": read_issue_categories(_data_dir()),
+                "expense_types": read_expense_types(_data_dir()),
             })
         actor, error = _workspace_actor()
         if error:
@@ -1197,6 +1219,74 @@ def register_workspace_routes(server):
             updated = save_issue_categories(next_list, data_dir=_data_dir())
             return jsonify({"ok": True, "categories": updated})
         return jsonify({"ok": True, "categories": current})
+
+    @app.route("/api/workspace/expense-types", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    def api_workspace_expense_types():
+        manager_roles = ("developer", "super_admin", "admin", "manager")
+        if request.method == "GET":
+            actor, error = _workspace_actor_read()
+            if error:
+                return error
+            return jsonify({
+                "ok": True,
+                "expense_types": read_expense_types(_data_dir()),
+                "default_type": DEFAULT_EXPENSE_TYPE,
+                "can_manage": actor.get("role") in manager_roles,
+            })
+        actor, error = _workspace_actor()
+        if error:
+            return error
+        if actor.get("role") not in manager_roles:
+            return jsonify({"error": "Only managers and developers can customize shop / repair options."}), 403
+        data = request.get_json(silent=True) or {}
+        current = read_expense_types(_data_dir())
+        if request.method == "PUT":
+            if data.get("reset") is True:
+                updated = save_expense_types(list(DEFAULT_EXPENSE_TYPES), data_dir=_data_dir())
+                return jsonify({"ok": True, "expense_types": updated, "default_type": DEFAULT_EXPENSE_TYPE})
+            if isinstance(data.get("expense_types"), list):
+                updated = save_expense_types(data["expense_types"], data_dir=_data_dir())
+                return jsonify({"ok": True, "expense_types": updated, "default_type": DEFAULT_EXPENSE_TYPE})
+            return jsonify({"error": "Provide an expense_types list or reset=true."}), 400
+        if request.method == "POST":
+            name = " ".join(str(data.get("name") or "").split()).strip()[:64]
+            if not name:
+                return jsonify({"error": "Enter an option name."}), 400
+            if any(c.casefold() == name.casefold() for c in current):
+                return jsonify({"error": "That option already exists."}), 400
+            next_list = list(current)
+            if next_list and next_list[-1].casefold() == "other":
+                next_list.insert(len(next_list) - 1, name)
+            else:
+                next_list.append(name)
+            updated = save_expense_types(next_list, data_dir=_data_dir())
+            return jsonify({"ok": True, "expense_types": updated, "default_type": DEFAULT_EXPENSE_TYPE, "added": name})
+        if request.method == "PATCH":
+            old_name = " ".join(str(data.get("old_name") or "").split()).strip()
+            new_name = " ".join(str(data.get("new_name") or data.get("name") or "").split()).strip()[:64]
+            if not old_name or not new_name:
+                return jsonify({"error": "Enter a valid option name."}), 400
+            if old_name.casefold() == DEFAULT_EXPENSE_TYPE.casefold():
+                return jsonify({"error": "Shop repair is the default option and cannot be renamed."}), 400
+            if not any(c.casefold() == old_name.casefold() for c in current):
+                return jsonify({"error": "Option not found."}), 400
+            if new_name.casefold() != old_name.casefold() and any(c.casefold() == new_name.casefold() for c in current):
+                return jsonify({"error": "That option already exists."}), 400
+            next_list = [new_name if c.casefold() == old_name.casefold() else c for c in current]
+            updated = save_expense_types(next_list, data_dir=_data_dir())
+            return jsonify({"ok": True, "expense_types": updated, "default_type": DEFAULT_EXPENSE_TYPE})
+        if request.method == "DELETE":
+            target = " ".join(str(data.get("name") or "").split()).strip()
+            if not target:
+                return jsonify({"error": "Choose an option to delete."}), 400
+            if target.casefold() == DEFAULT_EXPENSE_TYPE.casefold():
+                return jsonify({"error": "Shop repair is the default option and cannot be deleted."}), 400
+            if not any(c.casefold() == target.casefold() for c in current):
+                return jsonify({"error": "Option not found."}), 400
+            next_list = [c for c in current if c.casefold() != target.casefold()]
+            updated = save_expense_types(next_list, data_dir=_data_dir())
+            return jsonify({"ok": True, "expense_types": updated, "default_type": DEFAULT_EXPENSE_TYPE})
+        return jsonify({"ok": True, "expense_types": current, "default_type": DEFAULT_EXPENSE_TYPE})
 
     @app.route("/api/workspace/proofs", methods=["GET"])
     def api_workspace_proofs():
