@@ -62,6 +62,10 @@ web_security.initialize(DATA_DIR)
 
 @app.before_request
 def validate_registered_web_session():
+    # PKCE exchange authenticates using a fresh one-use code; the prior
+    # gateway cookie may legitimately have been revoked during switching.
+    if request.path == "/api/web/exchange" and request.method == "POST":
+        return None
     user = session.get("user")
     if not user:
         return None
