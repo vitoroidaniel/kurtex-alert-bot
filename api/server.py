@@ -66,7 +66,7 @@ def validate_registered_web_session():
     if not user:
         return None
     try:
-        active = web_security.valid(DATA_DIR,user["id"],session.get("web_session_id"))
+        active = web_security.valid(DATA_DIR,user["id"],session.get("web_session_id"),require_browser_link=True)
     except Exception:
         return jsonify(error="Session verification unavailable."),503
     if not active:
