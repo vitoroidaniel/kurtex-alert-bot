@@ -61,20 +61,20 @@ def issue(data_dir,uid,client,*,parent_id=None):
 def digest(token):
     return hashlib.sha256(str(token).encode()).hexdigest()
 
-def valid(data_dir,uid,token):
+def valid(data_dir,uid,token,*,require_browser_link=False):
     now=int(time.time())
     if not token:
         with connect(data_dir) as conn:
             row=conn.execute("SELECT value FROM settings WHERE key='legacy_until'").fetchone()
             return bool(row and now<row[0])
     with connect(data_dir) as conn:
-        row=conn.execute("""SELECT s.seen FROM sessions s
+        row=conn.execute("""SELECT s.seen,s.client,link.child_id AS linked FROM sessions s
             LEFT JOIN session_parents link ON link.child_id=s.id
             LEFT JOIN sessions parent ON parent.id=link.parent_id
             WHERE s.id=? AND s.uid=? AND s.revoked=0 AND s.expires>?
             AND (link.child_id IS NULL OR (parent.uid=s.uid AND parent.client='backend' AND parent.revoked=0 AND parent.expires>?))""",
             (digest(token),int(uid),now,now)).fetchone()
-    if not row:
+    if not row or (require_browser_link and row["client"] in ("desktop","live-board") and not row["linked"]):
         return False
     if now-row["seen"]>=300:
         with connect(data_dir,True) as conn:
