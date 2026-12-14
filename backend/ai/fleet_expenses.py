@@ -38,11 +38,33 @@ _EXPENSE_TYPE_ALIASES = {
 MAX_CASE_EXPENSES = 50
 MAX_AMOUNT_USD = Decimal("10000000")
 
-def normalize_expense_type(raw):
+MAX_EXPENSE_TYPE_LEN = 64
+
+def normalize_expense_type(raw, *, allowed_types=None, preserve_unknown=False):
     if not isinstance(raw, str):
         return None
-    key = re.sub(r"\s+", " ", raw.strip()).casefold()
-    return _EXPENSE_TYPE_ALIASES.get(key)
+    cleaned = re.sub(r"\s+", " ", raw.strip())
+    if not cleaned or len(cleaned) > MAX_EXPENSE_TYPE_LEN:
+        return None
+    key = cleaned.casefold()
+    if allowed_types is not None:
+        allowed_map = {}
+        for item in allowed_types:
+            if not isinstance(item, str):
+                continue
+            label = re.sub(r"\s+", " ", item.strip())
+            if label and len(label) <= MAX_EXPENSE_TYPE_LEN:
+                allowed_map.setdefault(label.casefold(), label)
+        if key in allowed_map:
+            return allowed_map[key]
+        alias = _EXPENSE_TYPE_ALIASES.get(key)
+        if alias and alias.casefold() in allowed_map:
+            return allowed_map[alias.casefold()]
+        return cleaned if preserve_unknown else None
+    alias = _EXPENSE_TYPE_ALIASES.get(key)
+    if alias:
+        return alias
+    return cleaned if preserve_unknown else None
 
 def _parse_decimal_amount(value, *, strict=False):
     if value is None or isinstance(value, bool):
@@ -66,7 +88,7 @@ def _parse_decimal_amount(value, *, strict=False):
         return None
     return (Decimal(cents) / Decimal(100)).quantize(Decimal("0.01"))
 
-def normalize_expenses(raw_expenses, *, strict=False):
+def normalize_expenses(raw_expenses, *, strict=False, allowed_types=None):
     """Validate and normalize itemized repair shops & expenses for a case."""
     if raw_expenses is None:
         return []
@@ -112,7 +134,7 @@ def normalize_expenses(raw_expenses, *, strict=False):
                 raise ValueError("Combined repair expenses cannot exceed $10,000,000.00.")
             amt_str = f"{dec:.2f}"
         raw_type = entry.get("type")
-        etype = normalize_expense_type(raw_type)
+        etype = normalize_expense_type(raw_type, allowed_types=allowed_types, preserve_unknown=not strict)
         if not etype:
             if strict and raw_type not in (None, ""):
                 raise ValueError("Choose a valid expense type.")
@@ -212,7 +234,7 @@ def resolve_case_expense(case):
         if cents is None:
             invalid += 1
         elif cents > 0:
-            items.append({"type": normalize_expense_type(entry.get("type")) or "Other",
+            items.append({"type": normalize_expense_type(entry.get("type"), preserve_unknown=True) or "Other",
                           "shop": raw(entry.get("shop")), "cents": cents})
     item_total = sum(item["cents"] for item in items)
     source = "expenses" if item_total > 0 else legacy_source

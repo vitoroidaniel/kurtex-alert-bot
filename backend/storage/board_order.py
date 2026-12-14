@@ -11,6 +11,17 @@ LANE_LABELS_KEY = "workspace_lane_labels_v1"
 LANE_COLORS_KEY = "workspace_lane_colors_v1"
 DELETED_BUILTIN_LANES_KEY = "workspace_deleted_builtin_lanes_v1"
 ISSUE_CATEGORIES_KEY = "workspace_issue_categories_v1"
+EXPENSE_TYPES_KEY = "workspace_expense_types_v1"
+DEFAULT_EXPENSE_TYPE = "Shop repair"
+DEFAULT_EXPENSE_TYPES = (
+    "Shop repair",
+    "Road service",
+    "Towing",
+    "Parts",
+    "Tires",
+    "Diagnostics",
+    "Other",
+)
 BUILTIN_STAGES = ("jbs_plant", "meijer", "dealer_shop", "monitoring", "to_yard", "at_yard", "test")
 BUILTIN_STAGE_NAMES = {
     "jbs_plant": "JBS Plant",
@@ -440,6 +451,48 @@ def save_issue_categories(categories: list[str], data_dir=None) -> list[str]:
             "INSERT INTO kv_state(key,version,data_json) VALUES(?,?,?) "
             "ON CONFLICT(key) DO UPDATE SET version=excluded.version,data_json=excluded.data_json",
             (ISSUE_CATEGORIES_KEY, ver + 1, json.dumps(cleaned, ensure_ascii=False, separators=(",", ":")))
+        )
+        db.bump_version(conn, "cases_version")
+    return cleaned
+
+
+def _sanitize_expense_types(raw) -> list[str]:
+    if not isinstance(raw, list):
+        return list(DEFAULT_EXPENSE_TYPES)
+    out = [DEFAULT_EXPENSE_TYPE]
+    seen = {DEFAULT_EXPENSE_TYPE.casefold()}
+    for item in raw:
+        name = " ".join(str(item or "").split()).strip()[:64]
+        key = name.casefold()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        out.append(name)
+        if len(out) >= 40:
+            break
+    return out
+
+
+def read_expense_types(data_dir=None) -> list[str]:
+    with db.read_conn(data_dir) as conn:
+        row = conn.execute("SELECT data_json FROM kv_state WHERE key=?", (EXPENSE_TYPES_KEY,)).fetchone()
+    if not row:
+        return list(DEFAULT_EXPENSE_TYPES)
+    try:
+        return _sanitize_expense_types(json.loads(row["data_json"]))
+    except (ValueError, TypeError):
+        return list(DEFAULT_EXPENSE_TYPES)
+
+
+def save_expense_types(expense_types: list[str], data_dir=None) -> list[str]:
+    cleaned = _sanitize_expense_types(expense_types)
+    with db.write_tx(data_dir) as conn:
+        row = conn.execute("SELECT version FROM kv_state WHERE key=?", (EXPENSE_TYPES_KEY,)).fetchone()
+        ver = int(row["version"]) if row else 0
+        conn.execute(
+            "INSERT INTO kv_state(key,version,data_json) VALUES(?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET version=excluded.version,data_json=excluded.data_json",
+            (EXPENSE_TYPES_KEY, ver + 1, json.dumps(cleaned, ensure_ascii=False, separators=(",", ":")))
         )
         db.bump_version(conn, "cases_version")
     return cleaned

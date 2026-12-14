@@ -1,7 +1,10 @@
 """Developer-only backup operations. Never execute user-supplied shell or SQL."""
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows local dev/test host
+    fcntl = None
 import hashlib
 import json
 import os
@@ -137,6 +140,8 @@ def verify_point(prefix, s3=None, bucket=None):
 
 @contextmanager
 def backup_lock():
+    if fcntl is None:
+        raise RuntimeError("POSIX file locking is required for backup operations.")
     with (DATA/".database-backup.lock").open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
@@ -465,12 +470,14 @@ def install_expense_constraints(conn):
     value = "json_extract(NEW.data_json,'"+path+"')"
     kind = "json_type(NEW.data_json,'"+path+"')"
     # Numeric strings produced by normalize_expenses; no currency guesses, negatives, NaN or ranges.
+    # Allow manager-configured expense type labels (non-empty text up to 64 chars).
     invalid = """CASE WHEN json_type(NEW.data_json,'$.expenses') NOT IN ('array','null') THEN 1
         WHEN json_array_length(NEW.data_json,'$.expenses') > 50 THEN 1
         WHEN EXISTS (SELECT 1 FROM json_each(NEW.data_json,'$.expenses') AS item
           WHERE CASE WHEN item.type <> 'object' THEN 1 ELSE
-            CASE WHEN coalesce(json_extract(item.value,'$.type'),'') NOT IN
-              ('Road service','Towing','Shop repair','Parts','Tires','Diagnostics','Other')
+            CASE WHEN typeof(json_extract(item.value,'$.type')) <> 'text'
+              OR length(trim(json_extract(item.value,'$.type'))) < 1
+              OR length(trim(json_extract(item.value,'$.type'))) > 64
             OR coalesce(length(json_extract(item.value,'$.shop')),0)>500
             OR (coalesce(json_extract(item.value,'$.amount'),'') <> '' AND (
               typeof(json_extract(item.value,'$.amount')) NOT IN ('text','integer','real')
@@ -483,7 +490,11 @@ def install_expense_constraints(conn):
         WHEN (SELECT coalesce(sum(CAST(json_extract(item.value,'$.amount') AS REAL)),0)
             FROM json_each(NEW.data_json,'$.expenses') AS item WHERE item.type='object') > 10000000 THEN 1 ELSE 0 END"""
     for name,event,condition in (("insert","INSERT",""),("update","UPDATE OF data_json"," AND ("+value+" IS NOT json_extract(OLD.data_json,'"+path+"'))")):
-        conn.execute("CREATE TRIGGER IF NOT EXISTS expense_shape_"+name+" BEFORE "+event+
+        trig = "expense_shape_"+name
+        existing = conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (trig,)).fetchone()
+        if existing and existing[0] and "'Road service'" in existing[0]:
+            conn.execute("DROP TRIGGER IF EXISTS "+trig)
+        conn.execute("CREATE TRIGGER IF NOT EXISTS "+trig+" BEFORE "+event+
                      " ON cases WHEN "+kind+" IS NOT NULL"+condition+" AND ("+invalid+
                      ")=1 BEGIN SELECT RAISE(ABORT,'Invalid structured repair expense'); END")
 
