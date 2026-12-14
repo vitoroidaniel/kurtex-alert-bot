@@ -492,7 +492,18 @@ def _autosave_base_matches(case, fields, base_fields):
     if not isinstance(base_fields, dict) or not fields or not set(fields).issubset(base_fields):
         return False
     actual = workspace_edit_base(case)
-    return all(key in actual and actual[key] == base_fields[key] for key in fields)
+    def matches(key):
+        if key not in actual:
+            return False
+        if key == "expenses":
+            # Historical rows may lack stable IDs; compare their substantive values.
+            from backend.ai.fleet_expenses import normalize_expenses
+            def signature(rows):
+                return [(row["type"], row["shop"], row["amount"])
+                        for row in normalize_expenses(rows, strict=False)]
+            return signature(actual[key]) == signature(base_fields[key])
+        return actual[key] == base_fields[key]
+    return all(matches(key) for key in fields)
 
 # Only board-owned fields are restored; notes, files and unrelated edits survive.
 _BOARD_UNDO_FIELDS = ("agent_id", "agent_name", "agent_username", "assigned_at",
