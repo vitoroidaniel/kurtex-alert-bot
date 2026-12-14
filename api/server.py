@@ -2590,6 +2590,14 @@ def _update_web_remember_grants(response, ids, current_uid=None, remember=False)
 def _finish_web_login(user_id, stored, data, remember):
     # Preserve only an in-progress PKCE bridge; regenerate identity and CSRF.
     pending = session.get("web_sso_pending")
+    previous = session.get("web_previous_browser_session")
+    current = session.get("user") or {}
+    if current.get("id") and session.get("web_session_id"):
+        previous = {"uid": current["id"], "token": session["web_session_id"]}
+    # Only a completed, authenticated sign-in retires this browser's former
+    # central session. Linked desktop/board tokens then fail validation.
+    if previous and previous.get("uid") and previous.get("token"):
+        web_security.revoke(DATA_DIR, previous["uid"], web_security.digest(previous["token"]))
     session.clear()
     if pending:
         session["web_sso_pending"] = pending

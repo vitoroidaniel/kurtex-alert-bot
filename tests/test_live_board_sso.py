@@ -24,6 +24,10 @@ class LiveBoardSSO(unittest.TestCase):
             with patch.dict(os.environ,{"LIVE_BOARD_PUBLIC_URL":""}):
                 self.assertEqual(client.get("/auth/web/start",query_string=params).status_code,503)
             self.assertEqual(client.get("/auth/web/start",query_string=params).status_code,302)
+            parent=web_security.issue(folder,42,"backend")
+            with client.session_transaction() as current:
+                current["user"]={"id":42}
+                current["web_session_id"]=parent
             result=client.get("/fixture-complete")
             target=urlsplit(result.headers["Location"])
             self.assertEqual(target.netloc,"board.example.test")
@@ -38,3 +42,11 @@ class LiveBoardSSO(unittest.TestCase):
                 self.assertTrue(web_security.valid(folder,42,data["web_session_id"]))
                 self.assertEqual(client.post("/api/web/exchange",json=body).status_code,401)
                 self.assertEqual(client.post("/api/web/exchange",json=[]).status_code,400)
+                # Existing central session issues a fresh SSO code without a picker.
+                auto=client.get("/auth/web/start",query_string=params)
+                auto_target=urlsplit(auto.location)
+                self.assertEqual(auto_target.netloc,"board.example.test")
+                late=dict(body,code=parse_qs(auto_target.query)["code"][0])
+                web_security.revoke(folder,42,web_security.digest(parent))
+                self.assertFalse(web_security.valid(folder,42,data["web_session_id"]))
+                self.assertEqual(client.post("/api/web/exchange",json=late).status_code,401)

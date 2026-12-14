@@ -52,9 +52,21 @@ def register_web_sso(app, data_dir, allowed_pages):
             return 'Invalid sign-in request', 400
         force = request.args.get('prompt') == 'login'
         if force:
+            previous = session.get('web_previous_browser_session')
+            current = session.get('user') or {}
+            if current.get('id') and session.get('web_session_id'):
+                previous = {'uid': current['id'], 'token': session['web_session_id']}
             session.clear()
+            if previous:
+                session['web_previous_browser_session'] = previous
         session['web_sso_pending'] = {'client': client, 'state': state, 'challenge': challenge, 'created': time.time()}
-        return redirect('/login')
+        if not force and client in ('desktop', 'live-board'):
+            from backend.storage import web_security
+            current = session.get('user') or {}
+            token = session.get('web_session_id')
+            if current.get('id') and web_security.registered(data_dir, current['id'], token):
+                return complete(current['id'])
+        return redirect('/login?switch=1' if force else '/login')
 
     def complete(user_id):
         pending = session.pop('web_sso_pending', None)
@@ -65,6 +77,13 @@ def register_web_sso(app, data_dir, allowed_pages):
         jti = secrets.token_urlsafe(24)
         payload = {'uid': int(user_id), 'client': pending['client'], 'state': pending['state'],
                    'challenge': pending['challenge'], 'jti': jti, 'remember_me': bool(session.permanent)}
+        if pending['client'] in ('desktop', 'live-board'):
+            from backend.storage import web_security
+            current = session.get('user') or {}
+            token = session.get('web_session_id')
+            if current.get('id') != int(user_id) or not web_security.registered(data_dir, user_id, token):
+                return redirect('/login?error=expired')
+            payload['parent_id'] = web_security.digest(token)
         code = signer.dumps(payload)
         digest = hashlib.sha256(jti.encode()).hexdigest()
         from contextlib import closing
@@ -110,8 +129,15 @@ def register_web_sso(app, data_dir, allowed_pages):
         # SSO-created cookies must be permanent just like direct Telegram login.
         # Flask checks the signature age against PERMANENT_SESSION_LIFETIME.
         from backend.storage import web_security
+        parent_id = payload.get('parent_id') if client in ('desktop', 'live-board') else None
+        if client in ('desktop', 'live-board') and not parent_id:
+            return jsonify(error='Browser sign-in expired. Sign in again.'),401
+        try:
+            token = web_security.issue(data_dir,user['id'],client,parent_id=parent_id)
+        except ValueError:
+            return jsonify(error='Browser account changed. Sign in again.'),401
         values={'_permanent':bool(payload.get('remember_me', True)),'user':user,'workspace_csrf':secrets.token_urlsafe(32),
-                'web_session_id':web_security.issue(data_dir,user['id'],client)}
+                'web_session_id':token}
         serializer=app.session_interface.get_signing_serializer(app)
         if not serializer: return jsonify(error='Backend session signing unavailable'),503
         return jsonify({'session_cookie':serializer.dumps(values), 'remember_me':values['_permanent']})
