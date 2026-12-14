@@ -81,6 +81,21 @@ def valid(data_dir,uid,token,*,require_browser_link=False):
             conn.execute("UPDATE sessions SET seen=? WHERE id=? AND revoked=0",(now,digest(token)))
     return True
 
+def valid_realtime_session(data_dir,uid,session_id):
+    """Validate a signed ticket's session digest without exposing the bearer token."""
+    if not isinstance(session_id,str) or len(session_id)!=64:
+        return False
+    now=int(time.time())
+    with connect(data_dir) as conn:
+        row=conn.execute("""SELECT 1 FROM sessions s
+            LEFT JOIN session_parents link ON link.child_id=s.id
+            LEFT JOIN sessions parent ON parent.id=link.parent_id
+            WHERE s.id=? AND s.uid=? AND s.revoked=0 AND s.expires>?
+            AND ((link.child_id IS NULL AND s.client NOT IN ('desktop','live-board'))
+                 OR (parent.uid=s.uid AND parent.client='backend' AND parent.revoked=0 AND parent.expires>?))""",
+            (session_id,int(uid),now,now)).fetchone()
+    return bool(row)
+
 def registered(data_dir,uid,token):
     return bool(token and valid(data_dir,uid,token))
 

@@ -27,16 +27,22 @@ class WebSecurityTests(unittest.TestCase):
             desktop = w.issue(tmp,42,"desktop",parent_id=w.digest(central))
             board = w.issue(tmp,42,"live-board",parent_id=w.digest(central))
             unrelated = w.issue(tmp,42,"desktop",parent_id=w.digest(other))
-            self.assertTrue(w.valid(tmp,42,desktop))
+            legacy = w.issue(tmp,42,"live-board")
+            self.assertFalse(w.valid(tmp,42,legacy,require_browser_link=True))
+            self.assertFalse(w.valid_realtime_session(tmp,42,w.digest(legacy)))
+            self.assertTrue(w.valid(tmp,42,desktop,require_browser_link=True))
             self.assertTrue(w.valid(tmp,42,board))
+            self.assertTrue(w.valid_realtime_session(tmp,42,w.digest(board)))
             self.assertTrue(w.revoke(tmp,42,w.digest(central)))
             self.assertFalse(w.valid(tmp,42,desktop))
             self.assertFalse(w.valid(tmp,42,board))
+            self.assertFalse(w.valid_realtime_session(tmp,42,w.digest(board)))
             self.assertTrue(w.valid(tmp,42,unrelated))
             with self.assertRaises(ValueError):
                 w.issue(tmp,42,"desktop",parent_id=w.digest(central))
             with self.assertRaises(ValueError):
                 w.issue(tmp,43,"desktop",parent_id=w.digest(other))
+            w.revoke(tmp,42,w.digest(legacy))
             self.assertEqual(len(w.list_sessions(tmp,42,unrelated)),2)
 
     def test_legacy_grace_is_not_extended_on_restart(self):
