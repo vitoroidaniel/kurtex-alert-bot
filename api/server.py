@@ -62,11 +62,15 @@ web_security.initialize(DATA_DIR)
 
 @app.before_request
 def validate_registered_web_session():
+    # PKCE exchange authenticates using a fresh one-use code; the prior
+    # gateway cookie may legitimately have been revoked during switching.
+    if request.path == "/api/web/exchange" and request.method == "POST":
+        return None
     user = session.get("user")
     if not user:
         return None
     try:
-        active = web_security.valid(DATA_DIR,user["id"],session.get("web_session_id"))
+        active = web_security.valid(DATA_DIR,user["id"],session.get("web_session_id"),require_browser_link=True)
     except Exception:
         return jsonify(error="Session verification unavailable."),503
     if not active:
@@ -2590,6 +2594,14 @@ def _update_web_remember_grants(response, ids, current_uid=None, remember=False)
 def _finish_web_login(user_id, stored, data, remember):
     # Preserve only an in-progress PKCE bridge; regenerate identity and CSRF.
     pending = session.get("web_sso_pending")
+    previous = session.get("web_previous_browser_session")
+    current = session.get("user") or {}
+    if current.get("id") and session.get("web_session_id"):
+        previous = {"uid": current["id"], "token": session["web_session_id"]}
+    # Only a completed, authenticated sign-in retires this browser's former
+    # central session. Linked desktop/board tokens then fail validation.
+    if previous and previous.get("uid") and previous.get("token"):
+        web_security.revoke(DATA_DIR, previous["uid"], web_security.digest(previous["token"]))
     session.clear()
     if pending:
         session["web_sso_pending"] = pending

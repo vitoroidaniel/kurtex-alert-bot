@@ -19,6 +19,32 @@ class WebSecurityTests(unittest.TestCase):
             self.assertTrue(w.valid(tmp,42,a))
             self.assertTrue(w.valid(tmp,43,c))
 
+    def test_browser_parent_revocation_is_device_scoped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w.initialize(tmp)
+            central = w.issue(tmp,42,"backend")
+            other = w.issue(tmp,42,"backend")
+            desktop = w.issue(tmp,42,"desktop",parent_id=w.digest(central))
+            board = w.issue(tmp,42,"live-board",parent_id=w.digest(central))
+            unrelated = w.issue(tmp,42,"desktop",parent_id=w.digest(other))
+            legacy = w.issue(tmp,42,"live-board")
+            self.assertFalse(w.valid(tmp,42,legacy,require_browser_link=True))
+            self.assertFalse(w.valid_realtime_session(tmp,42,w.digest(legacy)))
+            self.assertTrue(w.valid(tmp,42,desktop,require_browser_link=True))
+            self.assertTrue(w.valid(tmp,42,board))
+            self.assertTrue(w.valid_realtime_session(tmp,42,w.digest(board)))
+            self.assertTrue(w.revoke(tmp,42,w.digest(central)))
+            self.assertFalse(w.valid(tmp,42,desktop))
+            self.assertFalse(w.valid(tmp,42,board))
+            self.assertFalse(w.valid_realtime_session(tmp,42,w.digest(board)))
+            self.assertTrue(w.valid(tmp,42,unrelated))
+            with self.assertRaises(ValueError):
+                w.issue(tmp,42,"desktop",parent_id=w.digest(central))
+            with self.assertRaises(ValueError):
+                w.issue(tmp,43,"desktop",parent_id=w.digest(other))
+            w.revoke(tmp,42,w.digest(legacy))
+            self.assertEqual(len(w.list_sessions(tmp,42,unrelated)),2)
+
     def test_legacy_grace_is_not_extended_on_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(w.time,"time",return_value=1000000):

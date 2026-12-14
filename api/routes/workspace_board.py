@@ -22,7 +22,7 @@ from werkzeug.utils import secure_filename
 from backend.ai.live_shop_search import search_live_repair_shops
 from backend.core.app_time import chicago_date_str, chicago_now, chicago_timestamp, utc_now
 from backend.core.case_snapshot import normalize as normalize_case
-from backend.storage import case_store, db as kurtex_db, shift_store, attachment_bucket
+from backend.storage import case_store, db as kurtex_db, shift_store, attachment_bucket, web_security
 from backend.storage.board_order import (
     DEFAULT_EXPENSE_TYPE,
     DEFAULT_EXPENSE_TYPES,
@@ -780,7 +780,13 @@ def register_workspace_routes(server):
             return jsonify({"error": "Invalid realtime origin."}), 400
         if parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1"):
             return jsonify({"error": "Realtime requires HTTPS."}), 400
-        ticket = _realtime_signer().dumps({"uid": str(actor["id"]), "origin": origin})
+        token = session.get("web_session_id")
+        mobile = bool(getattr(g, "mobile_authenticated", False))
+        if not mobile and not web_security.valid(_data_dir(), actor["id"], token, require_browser_link=True):
+            return jsonify({"error": "Sign in again."}), 401
+        ticket = _realtime_signer().dumps({"uid": str(actor["id"]), "origin": origin,
+            "session_id": web_security.digest(token) if token and not mobile else "",
+            "mobile": mobile})
         return jsonify({"ticket": ticket, "expires_in": 45})
 
     @sock.route("/ws/workspace")
@@ -801,6 +807,8 @@ def register_workspace_routes(server):
             return
 
         def authorized_actor():
+            if not signed.get("mobile") and not web_security.valid_realtime_session(_data_dir(), user_id, signed.get("session_id")):
+                return None
             stored = get_user(user_id)
             if not stored:
                 return None
@@ -907,6 +915,8 @@ def register_workspace_routes(server):
             return error
         user_id = int(actor["id"])
         user_name = str(actor.get("name") or actor.get("first_name") or "Teammate").strip() or "Teammate"
+        stream_token = session.get("web_session_id")
+        stream_mobile = bool(getattr(g, "mobile_authenticated", False))
         try:
             max_seconds = max(1.0, min(float(request.args.get("max_seconds") or 75), 110.0))
         except (TypeError, ValueError):
@@ -932,7 +942,7 @@ def register_workspace_routes(server):
         def _stream():
             nonlocal version, cursor, pres_seq
             started = time.monotonic()
-            last_ping = started
+            last_ping = last_auth_check = started
             try:
                 yield "retry: 1500\n\n"
                 yield _fmt_sse("ready", {
@@ -942,6 +952,10 @@ def register_workspace_routes(server):
                 })
                 while (time.monotonic() - started) < max_seconds:
                     time.sleep(0.55)
+                    if time.monotonic() - last_auth_check >= 5:
+                        last_auth_check = time.monotonic()
+                        if not stream_mobile and not web_security.valid(_data_dir(), user_id, stream_token, require_browser_link=True):
+                            return
                     next_version = _workspace_board_version(actor)
                     if next_version != version:
                         version = next_version

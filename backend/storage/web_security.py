@@ -24,6 +24,8 @@ def connect(data_dir, write=False):
                 for sql in (
                     "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, uid INTEGER NOT NULL, client TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)",
                     "CREATE INDEX IF NOT EXISTS sessions_uid ON sessions(uid,expires)",
+                    "CREATE TABLE IF NOT EXISTS session_parents (child_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL)",
+                    "CREATE INDEX IF NOT EXISTS session_parents_parent ON session_parents(parent_id)",
                     "CREATE TABLE IF NOT EXISTS limits (key TEXT PRIMARY KEY, window INTEGER NOT NULL, count INTEGER NOT NULL)",
                     "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY,value INTEGER NOT NULL)",
                     "CREATE TABLE IF NOT EXISTS totp (uid INTEGER PRIMARY KEY, nonce TEXT NOT NULL, enabled INTEGER NOT NULL, last_step INTEGER NOT NULL DEFAULT -1, created INTEGER NOT NULL)"
@@ -40,39 +42,72 @@ def initialize(data_dir):
     with connect(data_dir,True) as conn:
         conn.execute("INSERT OR IGNORE INTO settings VALUES('legacy_until',?)",(int(time.time())+GRACE,))
 
-def issue(data_dir,uid,client):
+def issue(data_dir,uid,client,*,parent_id=None):
     now=int(time.time())
     token=secrets.token_urlsafe(32)
     digest=hashlib.sha256(token.encode()).hexdigest()
     with connect(data_dir,True) as conn:
         conn.execute("DELETE FROM sessions WHERE expires<?",(now-7*86400,))
+        if parent_id is not None:
+            parent = conn.execute("SELECT 1 FROM sessions WHERE id=? AND uid=? AND client='backend' AND revoked=0 AND expires>?", (parent_id,int(uid),now)).fetchone()
+            if not parent:
+                raise ValueError("Browser sign-in has expired or changed")
         conn.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,0)",(digest,int(uid),str(client)[:24],now,now,now+TTL))
+        if parent_id is not None:
+            conn.execute("INSERT INTO session_parents VALUES(?,?)",(digest,parent_id))
+        conn.execute("DELETE FROM session_parents WHERE child_id NOT IN (SELECT id FROM sessions)")
     return token
 
 def digest(token):
     return hashlib.sha256(str(token).encode()).hexdigest()
 
-def valid(data_dir,uid,token):
+def valid(data_dir,uid,token,*,require_browser_link=False):
     now=int(time.time())
     if not token:
         with connect(data_dir) as conn:
             row=conn.execute("SELECT value FROM settings WHERE key='legacy_until'").fetchone()
             return bool(row and now<row[0])
     with connect(data_dir) as conn:
-        row=conn.execute("SELECT seen FROM sessions WHERE id=? AND uid=? AND revoked=0 AND expires>?",(digest(token),int(uid),now)).fetchone()
-    if not row:
+        row=conn.execute("""SELECT s.seen,s.client,link.child_id AS linked FROM sessions s
+            LEFT JOIN session_parents link ON link.child_id=s.id
+            LEFT JOIN sessions parent ON parent.id=link.parent_id
+            WHERE s.id=? AND s.uid=? AND s.revoked=0 AND s.expires>?
+            AND (link.child_id IS NULL OR (parent.uid=s.uid AND parent.client='backend' AND parent.revoked=0 AND parent.expires>?))""",
+            (digest(token),int(uid),now,now)).fetchone()
+    if not row or (require_browser_link and row["client"] in ("desktop","live-board") and not row["linked"]):
         return False
     if now-row["seen"]>=300:
         with connect(data_dir,True) as conn:
             conn.execute("UPDATE sessions SET seen=? WHERE id=? AND revoked=0",(now,digest(token)))
     return True
 
+def valid_realtime_session(data_dir,uid,session_id):
+    """Validate a signed ticket's session digest without exposing the bearer token."""
+    if not isinstance(session_id,str) or len(session_id)!=64:
+        return False
+    now=int(time.time())
+    with connect(data_dir) as conn:
+        row=conn.execute("""SELECT 1 FROM sessions s
+            LEFT JOIN session_parents link ON link.child_id=s.id
+            LEFT JOIN sessions parent ON parent.id=link.parent_id
+            WHERE s.id=? AND s.uid=? AND s.revoked=0 AND s.expires>?
+            AND ((link.child_id IS NULL AND s.client NOT IN ('desktop','live-board'))
+                 OR (parent.uid=s.uid AND parent.client='backend' AND parent.revoked=0 AND parent.expires>?))""",
+            (session_id,int(uid),now,now)).fetchone()
+    return bool(row)
+
 def registered(data_dir,uid,token):
     return bool(token and valid(data_dir,uid,token))
 
 def list_sessions(data_dir,uid,token):
     with connect(data_dir) as conn:
-        rows=conn.execute("SELECT id,client,created,seen,expires FROM sessions WHERE uid=? AND revoked=0 AND expires>? ORDER BY seen DESC LIMIT 100",(int(uid),int(time.time()))).fetchall()
+        now=int(time.time())
+        rows=conn.execute("""SELECT s.id,s.client,s.created,s.seen,s.expires FROM sessions s
+            LEFT JOIN session_parents link ON link.child_id=s.id
+            LEFT JOIN sessions parent ON parent.id=link.parent_id
+            WHERE s.uid=? AND s.revoked=0 AND s.expires>?
+            AND (link.child_id IS NULL OR (parent.uid=s.uid AND parent.client='backend' AND parent.revoked=0 AND parent.expires>?))
+            ORDER BY s.seen DESC LIMIT 100""",(int(uid),now,now)).fetchall()
         return [dict(row,current=row["id"]==digest(token)) for row in rows]
 
 def revoke(data_dir,uid,session_id):
