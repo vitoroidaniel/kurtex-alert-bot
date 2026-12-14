@@ -19,6 +19,8 @@ jobs:
 
       - run: python -m unittest discover -s tests -p 'test_expense_compatibility.py' -v
 
+      - run: python -m unittest discover -s tests -p 'test_case_autosave.py' -v
+
       - run: python -m unittest discover -s tests -p 'test_migration_guard.py' -v
 
       - run: python -m unittest discover -s tests -p 'test_web_security.py' -v
