@@ -414,6 +414,18 @@ class FleetSheetsTest(unittest.TestCase):
         self.assertEqual(s.effective_access(sid,"unknown",True),"admin")
         with self.assertRaises(ValueError): s.delete_folder(fid,"owner")
 
+    def test_workspace_description_and_sheet_catalog_dates(self):
+        f=s.create_folder("Directory","owner")
+        updated=s.update_folder(f["id"],{"revision":f["revision"],"description":"Maintenance tracking"},"owner")
+        self.assertEqual(updated["description"],"Maintenance tracking")
+        sid=s.create("List","owner",f["id"])
+        data=s.folder_contents(f["id"],"owner")
+        self.assertEqual(data["folder"]["description"],"Maintenance tracking")
+        self.assertEqual(data["sheets"][0]["id"],sid)
+        self.assertTrue(data["sheets"][0]["created_at"])
+        self.assertTrue(data["sheets"][0]["modified_at"])
+        self.assertTrue(next(x for x in s.list_sheets("owner",False) if x["id"]==sid)["created_at"])
+
     def test_folder_contents_endpoint_respects_owner_and_sheet_access(self):
         from flask import Flask
         from api.routes.fleet_sheets import register
