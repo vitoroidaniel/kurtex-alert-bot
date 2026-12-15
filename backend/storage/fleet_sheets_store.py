@@ -187,17 +187,130 @@ def import_new_sheets(workbooks, actor, token):
         result=[]
         for name,headers,records in workbooks:
             name=clean_name(name)
-            if not 1<=len(headers)<=100 or len(records)>2000: raise ValueError("Import limit: 100 columns and 2,000 rows per worksheet")
-            cols=[{"id":uuid.uuid4().hex,"name":clean_name(h),"type":"text","format":clean_column_format({}),"locked":False} for h in headers]
+            if not 1<=len(headers)<=100 or len(records)>10000 or len(headers)*len(records)>200000: raise ValueError("Import limit: 100 columns, 10,000 rows and 200,000 cells per worksheet")
+            if any(len(r)!=len(headers) for r in records): raise ValueError("Invalid row width")
+            cols=[import_column(h,records,i) for i,h in enumerate(headers)]
             sid=uuid.uuid4().hex
             db.execute("INSERT INTO fleet_sheets(id,name,columns_json,created_by) VALUES(?,?,?,?)",(sid,name,json.dumps(cols),actor))
             for i,record in enumerate(records):
                 if len(record)!=len(cols): raise ValueError("Invalid row width")
-                vals={c["id"]:validate(c,v) for c,v in zip(cols,record) if v is not None}
+                vals={c["id"]:import_cell(c,v) for c,v in zip(cols,record) if v is not None}
                 db.execute("INSERT INTO fleet_sheet_rows(id,sheet_id,position,values_json) VALUES(?,?,?,?)",(uuid.uuid4().hex,sid,i+1,json.dumps(vals,allow_nan=False)))
             audit(db,sid,actor,"import_new_sheet")
             result.append({"id":sid,"name":name,"rows":len(records),"columns":len(cols)})
         db.execute("INSERT INTO fleet_sheet_import_receipts(actor,token,result_json) VALUES(?,?,?)",(actor,token,json.dumps(result)))
+        return result
+
+
+def import_cell(col, value):
+    if value is None or value == "": return None
+    t=col["type"]
+    if t=="checkbox":
+        raw=str(value).strip().casefold()
+        if raw in ("true","yes","1"): value=True
+        elif raw in ("false","no","0"): value=False
+        else: raise ValueError("Expected checkbox (yes/no, true/false, 1/0)")
+    elif t in ("number","duration"):
+        value=float(str(value).strip())
+        if t=="duration":
+            if not math.isfinite(value) or not value.is_integer(): raise ValueError("Expected whole minutes")
+            value=int(value)
+    elif t=="multiselect": value=[x.strip() for x in str(value).split(",") if x.strip()]
+    elif t=="date":
+        value=str(value).strip()
+        if len(value)>10 and value[10] in ("T"," "):
+            from datetime import datetime
+            value=datetime.fromisoformat(value).date().isoformat()
+    else: value=str(value)
+    return validate(col,value)
+
+def import_column(header, records, index):
+    import re
+    name=clean_name(header)
+    vals=[str(r[index]).strip() for r in records if r[index] is not None and str(r[index]).strip()]
+    kind="text"
+    if vals and all(v.casefold() in ("true","false") for v in vals):
+        kind="checkbox"
+    elif vals and all(re.fullmatch(r"\d{4}-\d{2}-\d{2}",v) for v in vals):
+        try:
+            for v in vals: date.fromisoformat(v)
+            kind="date"
+        except ValueError: pass
+    elif vals and re.search(r"\b(amount|cost|price|total|quantity|qty|count|mileage|odometer)\b",name,re.I) and all(re.fullmatch(r"-?(?:0|[1-9]\d*)(?:\.\d+)?",v) for v in vals):
+        if all(math.isfinite(float(v)) and abs(float(v))<=1e100 for v in vals): kind="number"
+    return {"id":uuid.uuid4().hex,"name":name,"type":kind,"format":clean_column_format({}),"locked":False}
+
+def import_into_sheet(sid, grid, actor, manager, token, actor_name="", mapping=None):
+    """Append a worksheet with automatic columns in one transaction."""
+    init()
+    if not isinstance(token,str) or not 1<=len(token)<=100: raise ValueError("Invalid import token")
+    _,headers,records=grid
+    if not 1<=len(headers)<=100 or len(records)>10000 or len(headers)*len(records)>200000:
+        raise ValueError("Worksheet exceeds import limits")
+    if not records: raise ValueError("Worksheet has no data rows")
+    if any(len(r)!=len(headers) for r in records): raise ValueError("Invalid row width")
+    if mapping is not None and (not isinstance(mapping,list) or len(mapping)!=len(headers) or any(x is not None and not isinstance(x,str) for x in mapping)):
+        raise ValueError("Invalid column mapping")
+    with write_tx() as db:
+        sh=sheet(db,sid)
+        cfg=settings(db,sid)
+        if not manager:
+            acc=_access_from_settings(cfg)
+            if acc["members"].get(str(actor),acc["default_level"])!="full": raise PermissionError("Full sheet access required")
+        db.execute("CREATE TABLE IF NOT EXISTS fleet_sheet_import_receipts(actor TEXT NOT NULL, token TEXT NOT NULL, result_json TEXT NOT NULL, PRIMARY KEY(actor,token))")
+        key="into:"+sid+":"+token
+        receipt=db.execute("SELECT result_json FROM fleet_sheet_import_receipts WHERE actor=? AND token=?",(actor,key)).fetchone()
+        if receipt: return json.loads(receipt[0])
+        cols=json.loads(sh["columns_json"])
+        lookup={c["name"].strip().casefold():c for c in cols}
+        byid={c["id"]:c for c in cols}
+        mapped=[]; used=set(); created=0
+        for i,h in enumerate(headers):
+            target=mapping[i] if mapping is not None else None
+            if target=="skip":
+                mapped.append(None);continue
+            if target not in (None,"new"):
+                c=byid.get(target)
+                if c is None: raise ValueError("Mapped column no longer exists")
+            else:
+                c=lookup.get(h.strip().casefold()) if target!="new" else None
+                if c is None:
+                    name=h
+                    n=2
+                    while name.strip().casefold() in lookup:
+                        suffix=" ("+str(n)+")";name=h[:100-len(suffix)]+suffix;n+=1
+                    c=import_column(name,records,i)
+                    cols.append(c);lookup[c["name"].strip().casefold()]=c;created+=1
+            if c["type"]=="formula": raise ValueError("Column '"+h+"' maps to a calculated column; choose another destination")
+            if c.get("locked") and not manager: raise PermissionError("Column '"+h+"' is locked")
+            if c["id"] in used: raise ValueError("Multiple file columns map to '"+c["name"]+"'")
+            used.add(c["id"]);mapped.append(c)
+        if not used: raise ValueError("Select at least one column")
+        if len(cols)>100: raise ValueError("Sheet limit is 100 columns")
+        values=[]
+        for rownum,row in enumerate(records,1):
+            vals={}
+            for h,c,v in zip(headers,mapped,row):
+                if c is None or v is None or v=="": continue
+                try: vals[c["id"]]=import_cell(c,v)
+                except (ValueError,TypeError,OverflowError) as e:
+                    raise ValueError("Data row "+str(rownum)+", column '"+h+"': "+str(e)) from e
+            if not vals: continue
+            vals=rules_apply(cfg,vals)
+            protect_locked(cols,{},vals,manager)
+            values.append(vals)
+        if not values: raise ValueError("No data remains in selected columns")
+        blanks=db.execute("SELECT id FROM fleet_sheet_rows r WHERE sheet_id=? AND values_json='{}' AND revision=1 AND NOT EXISTS (SELECT 1 FROM fleet_sheet_comments WHERE row_id=r.id) AND NOT EXISTS (SELECT 1 FROM fleet_sheet_files WHERE row_id=r.id) AND NOT EXISTS (SELECT 1 FROM fleet_sheet_cell_styles WHERE row_id=r.id) ORDER BY position,id LIMIT ?",(sid,len(values))).fetchall()
+        for r,val in zip(blanks,values):
+            db.execute("UPDATE fleet_sheet_rows SET values_json=?,revision=revision+1 WHERE id=?",(json.dumps(val,allow_nan=False),r["id"]))
+        extra=values[len(blanks):]
+        pos=db.execute("SELECT COALESCE(MAX(position),0)+1 FROM fleet_sheet_rows WHERE sheet_id=?",(sid,)).fetchone()[0]
+        if pos+len(extra)-1>100000: raise ValueError("Row limit reached")
+        db.executemany("INSERT INTO fleet_sheet_rows(id,sheet_id,position,values_json) VALUES(?,?,?,?)",[(uuid.uuid4().hex,sid,pos+i,json.dumps(v,allow_nan=False)) for i,v in enumerate(extra)])
+        db.execute("UPDATE fleet_sheets SET columns_json=?,revision=revision+1 WHERE id=?",(json.dumps(cols),sid))
+        audit(db,sid,actor,"import_workbook",actor_name)
+        result=[{"id":sid,"name":sh["name"],"rows":len(values),"columns":len(cols),"created_columns":created}]
+        db.execute("INSERT INTO fleet_sheet_import_receipts(actor,token,result_json) VALUES(?,?,?)",(actor,key,json.dumps(result)))
         return result
 
 def settings(db,sid):
