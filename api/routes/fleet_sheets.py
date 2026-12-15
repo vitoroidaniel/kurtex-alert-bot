@@ -16,12 +16,31 @@ def register(app, actor):
         if need=="full" and lvl in ("read","limited"): raise PermissionError("Your access level does not allow this action")
         return lvl
 
+    def _with_creator_names(records, user):
+        # Only resolve identities for records already authorized by the store.
+        ids={str(row.get("created_by") or "") for row in records}
+        profiles={}
+        if ids - {""}:
+            try:
+                from backend.storage.user_store import get_all_user_dicts
+                profiles={str(u["id"]):u for u in get_all_user_dicts() if str(u["id"]) in ids}
+            except Exception:
+                app.logger.warning("Fleet Sheets creator directory unavailable")
+        result=[]
+        for row in records:
+            uid=str(row.get("created_by") or "")
+            profile=profiles.get(uid,{})
+            name=profile.get("name") or (user.get("name") if uid==str(user["id"]) else "")
+            username=profile.get("username") or ""
+            result.append({**row,"created_by_name":name or "","created_by_username":username})
+        return result
+
     @bp.route("/api/fleet-sheets",methods=["GET","POST"])
     def collection():
         user,error=actor(write=request.method=="POST")
         if error: return error
         if request.method=="GET":
-            return jsonify(sheets=store.list_sheets(user["id"],user["manager"]),can_manage=user["manager"])
+            return jsonify(sheets=_with_creator_names(store.list_sheets(user["id"],user["manager"]),user),can_manage=user["manager"])
         body=request.get_json(silent=True)
         if not isinstance(body,dict): return jsonify(error="Invalid request"),400
         try: return jsonify(id=store.create(body.get("name"),user["id"],body.get("folder_id") or None,user["manager"])),201
@@ -35,7 +54,7 @@ def register(app, actor):
         if error: return error
         try:
             if request.method=="GET":
-                return jsonify(folders=store.list_folders(user["id"],user["manager"]))
+                return jsonify(folders=_with_creator_names(store.list_folders(user["id"],user["manager"]),user))
             body=request.get_json(silent=True)
             if not isinstance(body,dict): raise ValueError("Invalid request")
             return jsonify(folder=store.create_folder(body.get("name"),user["id"],body.get("access"))),201
@@ -45,7 +64,10 @@ def register(app, actor):
     def folder_sheets(fid):
         user,error=actor(write=False)
         if error: return error
-        try: return jsonify(store.folder_contents(fid,user["id"],user["manager"]))
+        try:
+            data=store.folder_contents(fid,user["id"],user["manager"])
+            records=_with_creator_names([data["folder"],*data["sheets"]],user)
+            return jsonify(folder=records[0],sheets=records[1:])
         except store.Missing: return jsonify(error="Folder not found"),404
         except PermissionError as e: return jsonify(error=str(e)),403
 
@@ -57,10 +79,10 @@ def register(app, actor):
             if request.method=="GET":
                 f=next((f for f in store.list_folders(user["id"],user["manager"]) if f["id"]==fid),None)
                 if f is None: raise store.Missing()
-                result={"folder":f}
+                result={"folder":_with_creator_names([f],user)[0]}
                 if f["access_level"]=="manage":
                     from backend.storage.user_store import get_all_user_dicts
-                    result["users"]=[{"id":str(u["id"]),"name":u.get("name") or "User "+str(u["id"]),"role":u.get("role") or "agent"} for u in get_all_user_dicts()]
+                    result["users"]=[{"id":str(u["id"]),"name":u.get("name") or "User "+str(u["id"]),"username":u.get("username") or "","role":u.get("role") or "agent"} for u in get_all_user_dicts()]
                 return jsonify(result)
             if request.method=="DELETE":
                 store.delete_folder(fid,user["id"],user["manager"])
