@@ -414,6 +414,28 @@ class FleetSheetsTest(unittest.TestCase):
         self.assertEqual(s.effective_access(sid,"unknown",True),"admin")
         with self.assertRaises(ValueError): s.delete_folder(fid,"owner")
 
+    def test_folder_contents_endpoint_respects_owner_and_sheet_access(self):
+        from flask import Flask
+        from api.routes.fleet_sheets import register
+        fid=s.create_folder("Test","owner",{"default_level":"none","members":{"reader":"read"}})["id"]
+        sid=s.create("Test list","owner",fid)
+        s.create("Unrelated","owner")
+        current={"id":"owner","name":"Owner","manager":False}
+        app=Flask(__name__)
+        register(app,lambda **kw:(current,None))
+        client=app.test_client()
+        url="/api/fleet-sheets/folders/"+fid+"/sheets"
+        result=client.get(url)
+        self.assertEqual(result.status_code,200,result.get_json())
+        self.assertEqual([row["id"] for row in result.get_json()["sheets"]],[sid])
+        self.assertEqual(client.get("/api/fleet-sheets/"+sid).status_code,200)
+        current["id"]="reader"
+        self.assertEqual(client.get(url).get_json()["sheets"][0]["access_level"],"read")
+        current["id"]="outsider"
+        self.assertEqual(client.get(url).status_code,403)
+        current["manager"]=True
+        self.assertEqual(client.get(url).status_code,200)
+
     def test_folder_import_move_and_direct_access(self):
         import io
         from flask import Flask
