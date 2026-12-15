@@ -426,6 +426,50 @@ class FleetSheetsTest(unittest.TestCase):
         self.assertTrue(data["sheets"][0]["modified_at"])
         self.assertTrue(next(x for x in s.list_sheets("owner",False) if x["id"]==sid)["created_at"])
 
+    def test_ownership_transfer_permissions_history_and_creator_preservation(self):
+        from flask import Flask
+        from api.routes.fleet_sheets import register
+        from backend.storage.db import read_conn
+        fid=s.create_folder("Shared","101",{"default_level":"none","members":{"102":"edit","104":"manage"}})["id"]
+        sid=s.create("Visible","101",fid)
+        current={"id":"101","name":"Original","manager":False}
+        profiles=[{"id":i,"name":"Agent "+str(i),"role":"agent"} for i in (101,102,103,104)]
+        app=Flask(__name__)
+        register(app,lambda **kw:(current,None))
+        client=app.test_client()
+        sheet_url="/api/fleet-sheets/"+sid+"/ownership"
+        folder_url="/api/fleet-sheets/folders/"+fid+"/ownership"
+        with patch("backend.storage.user_store.get_all_user_dicts",return_value=profiles):
+            opt=client.get(sheet_url).get_json()
+            self.assertEqual(opt["owner_id"],"101")
+            self.assertEqual({p["id"] for p in opt["users"]},{"102","104"})
+            self.assertEqual(client.put(sheet_url,json={"owner_id":"103","revision":opt["revision"]}).status_code,400)
+            self.assertEqual(client.put(sheet_url,json={"owner_id":"102","revision":opt["revision"]+1}).status_code,409)
+            self.assertEqual(client.put(sheet_url,json={"owner_id":"102","revision":opt["revision"]}).status_code,200)
+            self.assertEqual(client.get(sheet_url).status_code,403)
+            row=s.detail(sid,0,10)["sheet"]
+            self.assertEqual((row["created_by"],row["owner_id"]),("101","102"))
+            current["id"]="104"
+            self.assertEqual(client.get(folder_url).status_code,403)
+            self.assertEqual(client.put(folder_url,json={"owner_id":"103","revision":1}).status_code,403)
+            current["id"]="101"
+            opt=client.get(folder_url).get_json()
+            self.assertEqual(client.put(folder_url,json={"owner_id":"102","revision":opt["revision"]}).status_code,200)
+            self.assertEqual(client.get(folder_url).status_code,403)
+            self.assertEqual(client.get("/api/fleet-sheets/folders/"+fid+"/sheets").status_code,403)
+            current["id"]="102"
+            data=client.get("/api/fleet-sheets/folders/"+fid+"/sheets").get_json()
+            self.assertEqual((data["folder"]["created_by"],data["folder"]["owner_id"]),("101","102"))
+            self.assertEqual(data["folder"]["access_level"],"manage")
+            self.assertEqual(data["sheets"][0]["owner_id"],"102")
+            current["id"]="103"
+            self.assertEqual(client.get(sheet_url).status_code,403)
+            current["manager"]=True
+            self.assertEqual(client.get(folder_url).status_code,200)
+        with read_conn() as db:
+            events=db.execute("SELECT resource_type,previous_owner,new_owner,actor FROM fleet_sheet_ownership_audit ORDER BY id").fetchall()
+            self.assertEqual([tuple(r) for r in events],[("sheet","101","102","101"),("folder","101","102","101")])
+
     def test_creator_metadata_resolves_visible_records_without_changing_ownership(self):
         from flask import Flask
         from api.routes.fleet_sheets import register
