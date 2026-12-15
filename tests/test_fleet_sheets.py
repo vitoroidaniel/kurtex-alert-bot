@@ -390,6 +390,60 @@ class FleetSheetsTest(unittest.TestCase):
         self.assertEqual([c["name"] for c in d["sheet"]["columns"]],["Unit","Driver"])
         self.assertEqual(d["rows"][0]["values"][d["sheet"]["columns"][0]["id"]],"0007")
 
+    def test_folder_permissions_and_sheet_visibility(self):
+        f=s.create_folder("Maintenance","owner",{"default_level":"none","members":{"reader":"read","editor":"edit","creator":"create","delegate":"manage"}})
+        fid=f["id"]
+        sid=s.create("Trucks","owner",fid)
+        self.assertEqual(s.detail(sid,0,1)["sheet"]["folder_id"],fid)
+        self.assertEqual(s.effective_access(sid,"reader"),"read")
+        self.assertEqual(s.effective_access(sid,"editor"),"full")
+        self.assertEqual(s.effective_access(sid,"unknown"),"none")
+        self.assertNotIn(sid,[x["id"] for x in s.list_sheets("unknown",False)])
+        self.assertIn(sid,[x["id"] for x in s.list_sheets("reader",False)])
+        self.assertFalse(s.list_folders("unknown"))
+        for user in ("reader","editor","unknown"):
+            with self.assertRaises(PermissionError): s.create("Denied",user,fid)
+        s.create("Allowed","creator",fid)
+        with self.assertRaises(PermissionError):
+            s.mutate(sid,{"op":"column","revision":1,"name":"Unit","type":"text"},"reader",False)
+        with self.assertRaises(PermissionError): s.update_folder(fid,{"revision":1,"name":"Denied"},"creator")
+        changed=s.update_folder(fid,{"revision":1,"name":"New name","access":{"default_level":"none","members":{}}},"delegate")
+        self.assertEqual(changed["name"],"New name")
+        self.assertEqual(s.effective_access(sid,"reader"),"none")
+        self.assertEqual(s.effective_access(sid,"owner"),"full")
+        self.assertEqual(s.effective_access(sid,"unknown",True),"admin")
+        with self.assertRaises(ValueError): s.delete_folder(fid,"owner")
+
+    def test_folder_import_move_and_direct_access(self):
+        import io
+        from flask import Flask
+        from api.routes.fleet_sheets import register
+        f=s.create_folder("Private","owner",{"default_level":"none","members":{"reader":"read","creator":"create"}})
+        fid=f["id"]
+        sid=s.create("Existing","owner")
+        with self.assertRaises(PermissionError): s.move_sheet(sid,fid,"owner")
+        s.move_sheet(sid,fid,"admin",True)
+        self.assertEqual(s.effective_access(sid,"unknown"),"none")
+        current={"id":"reader","name":"Reader","manager":False}
+        app=Flask(__name__)
+        register(app,lambda **kw:(current,None))
+        c=app.test_client()
+        self.assertEqual(c.get("/api/fleet-sheets/"+sid).status_code,200)
+        self.assertEqual(c.post("/api/fleet-sheets",json={"name":"Denied","folder_id":fid}).status_code,403)
+        def submit(token):
+            return c.post("/api/fleet-sheets/import-workbook",data={"file":(io.BytesIO(b"Unit,Driver\n001,Alex\n"),"data.csv"),"folder_id":fid,"selection":"[0]","token":token})
+        self.assertEqual(submit("denied").status_code,403)
+        current["id"]="creator"
+        r=submit("allowed")
+        self.assertEqual(r.status_code,201,r.get_json())
+        imported=r.get_json()["sheets"][0]["id"]
+        self.assertEqual(s.detail(imported,0,1)["sheet"]["folder_id"],fid)
+        current["id"]="unknown"
+        self.assertEqual(c.get("/api/fleet-sheets/"+sid).status_code,403)
+        self.assertEqual(c.get("/api/fleet-sheets/folders/"+fid).status_code,404)
+        s.move_sheet(sid,None,"admin",True)
+        self.assertIsNone(s.detail(sid,0,1)["sheet"]["folder_id"])
+
     def test_direct_column_move_undo_and_conflict(self):
         before=s.detail(self.sid,0,1)["sheet"]
         a,b,c,*tail=[x["id"] for x in before["columns"]]
