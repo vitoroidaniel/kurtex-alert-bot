@@ -18,7 +18,7 @@ def register(app, actor):
 
     def _with_creator_names(records, user):
         # Only resolve identities for records already authorized by the store.
-        ids={str(row.get("created_by") or "") for row in records}
+        ids={str(row.get(key) or "") for row in records for key in ("created_by","owner_id")}
         profiles={}
         if ids - {""}:
             try:
@@ -32,7 +32,11 @@ def register(app, actor):
             profile=profiles.get(uid,{})
             name=profile.get("name") or (user.get("name") if uid==str(user["id"]) else "")
             username=profile.get("username") or ""
-            result.append({**row,"created_by_name":name or "","created_by_username":username})
+            owner=str(row.get("owner_id") or uid)
+            owner_profile=profiles.get(owner,{})
+            owner_name=owner_profile.get("name") or (user.get("name") if owner==str(user["id"]) else "")
+            result.append({**row,"created_by_name":name or "","created_by_username":username,
+                           "owner_name":owner_name or "","owner_username":owner_profile.get("username") or ""})
         return result
 
     @bp.route("/api/fleet-sheets",methods=["GET","POST"])
@@ -92,6 +96,28 @@ def register(app, actor):
             return jsonify(folder=store.update_folder(fid,body,user["id"],user["manager"]))
         except store.Missing: return jsonify(error="Folder not found"),404
         except store.Conflict: return jsonify(error="Folder changed. Reload and retry."),409
+        except PermissionError as e: return jsonify(error=str(e)),403
+        except ValueError as e: return jsonify(error=str(e)),400
+
+    @bp.route("/api/fleet-sheets/folders/<rid>/ownership",methods=["GET","PUT"])
+    @bp.route("/api/fleet-sheets/<rid>/ownership",methods=["GET","PUT"])
+    def ownership(rid):
+        user,error=actor(write=request.method=="PUT")
+        if error: return error
+        kind="folder" if request.path.startswith("/api/fleet-sheets/folders/") else "sheet"
+        try:
+            from backend.storage.user_store import get_all_user_dicts
+            profiles=[{"id":str(p["id"]),"name":p.get("name") or "", "username":p.get("username") or "", "role":p.get("role") or ""}
+                      for p in get_all_user_dicts() if p.get("role") in ("agent","developer","super_admin","manager","admin")]
+            if request.method=="GET":
+                return jsonify(store.ownership_options(kind,rid,user["id"],user["manager"],profiles))
+            body=request.get_json(silent=True)
+            if not isinstance(body,dict): raise ValueError("Invalid request")
+            target=next((p for p in profiles if p["id"]==str(body.get("owner_id") or "")),None)
+            if target is None: raise ValueError("Select a valid workspace user")
+            return jsonify(store.transfer_ownership(kind,rid,user["id"],user["manager"],target,body.get("revision"),user.get("name","")))
+        except store.Missing: return jsonify(error="Folder or sheet not found"),404
+        except store.Conflict: return jsonify(error="Ownership or resource changed. Reopen and retry."),409
         except PermissionError as e: return jsonify(error=str(e)),403
         except ValueError as e: return jsonify(error=str(e)),400
 
@@ -199,6 +225,7 @@ def register(app, actor):
                 limit=max(1,min(200,request.args.get("limit",100,type=int)))
                 payload=store.detail(sid,offset,limit,request.args.get('q',''),request.args.get('sort',''),request.args.get('direction','asc'),request.args.get('filter_col',''))
                 payload["access_level"]=lvl
+                payload["sheet"]=_with_creator_names([payload["sheet"]],user)[0]
                 if user["manager"]:
                     payload["access"]=store.get_access(sid)["access"]
                 return jsonify(**payload)
