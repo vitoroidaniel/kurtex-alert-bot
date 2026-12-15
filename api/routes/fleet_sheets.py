@@ -24,7 +24,59 @@ def register(app, actor):
             return jsonify(sheets=store.list_sheets(user["id"],user["manager"]),can_manage=user["manager"])
         body=request.get_json(silent=True)
         if not isinstance(body,dict): return jsonify(error="Invalid request"),400
-        try: return jsonify(id=store.create(body.get("name"),user["id"])),201
+        try: return jsonify(id=store.create(body.get("name"),user["id"],body.get("folder_id") or None,user["manager"])),201
+        except store.Missing: return jsonify(error="Folder not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
+        except (ValueError,TypeError) as e: return jsonify(error=str(e)),400
+
+    @bp.route("/api/fleet-sheets/folders",methods=["GET","POST"])
+    def folders():
+        user,error=actor(write=request.method=="POST")
+        if error: return error
+        try:
+            if request.method=="GET":
+                return jsonify(folders=store.list_folders(user["id"],user["manager"]))
+            body=request.get_json(silent=True)
+            if not isinstance(body,dict): raise ValueError("Invalid request")
+            return jsonify(folder=store.create_folder(body.get("name"),user["id"],body.get("access"))),201
+        except ValueError as e: return jsonify(error=str(e)),400
+
+    @bp.route("/api/fleet-sheets/folders/<fid>",methods=["GET","PATCH","DELETE"])
+    def folder_item(fid):
+        user,error=actor(write=request.method!="GET")
+        if error: return error
+        try:
+            if request.method=="GET":
+                f=next((f for f in store.list_folders(user["id"],user["manager"]) if f["id"]==fid),None)
+                if f is None: raise store.Missing()
+                result={"folder":f}
+                if f["access_level"]=="manage":
+                    from backend.storage.user_store import get_all_user_dicts
+                    result["users"]=[{"id":str(u["id"]),"name":u.get("name") or "User "+str(u["id"]),"role":u.get("role") or "agent"} for u in get_all_user_dicts()]
+                return jsonify(result)
+            if request.method=="DELETE":
+                store.delete_folder(fid,user["id"],user["manager"])
+                return jsonify(ok=True)
+            body=request.get_json(silent=True)
+            if not isinstance(body,dict): raise ValueError("Invalid request")
+            return jsonify(folder=store.update_folder(fid,body,user["id"],user["manager"]))
+        except store.Missing: return jsonify(error="Folder not found"),404
+        except store.Conflict: return jsonify(error="Folder changed. Reload and retry."),409
+        except PermissionError as e: return jsonify(error=str(e)),403
+        except ValueError as e: return jsonify(error=str(e)),400
+
+    @bp.route("/api/fleet-sheets/<sid>/folder",methods=["PUT"])
+    def sheet_folder(sid):
+        user,error=actor(write=True,manager=True)
+        if error: return error
+        try:
+            body=request.get_json(silent=True)
+            if not isinstance(body,dict) or "folder_id" not in body: raise ValueError("Select a destination")
+            fid=body["folder_id"]
+            if fid is not None and (not isinstance(fid,str) or not fid): raise ValueError("Invalid folder")
+            return jsonify(sheet=store.move_sheet(sid,fid,user["id"],user["manager"]))
+        except store.Missing: return jsonify(error="Sheet or folder not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
         except ValueError as e: return jsonify(error=str(e)),400
 
     @bp.route("/api/fleet-sheets/import-workbook",methods=["POST"])
@@ -100,7 +152,7 @@ def register(app, actor):
                 if len(selection)!=1: raise ValueError("Select one worksheet when importing into an existing sheet")
                 mapping=json.loads(request.form.get("mapping","null"))
                 return jsonify(sheets=store.import_into_sheet(target,grids[selection[0]],user["id"],user["manager"],request.form.get("token"),user.get("name",""),mapping)),201
-            return jsonify(sheets=store.import_new_sheets([grids[i] for i in dict.fromkeys(selection)],user["id"],request.form.get("token"))),201
+            return jsonify(sheets=store.import_new_sheets([grids[i] for i in dict.fromkeys(selection)],user["id"],request.form.get("token"),request.form.get("folder_id") or None,user["manager"])),201
         except store.Missing: return jsonify(error="Sheet not found"),404
         except PermissionError as e: return jsonify(error=str(e)),403
         except (zipfile.BadZipFile,InvalidFileException,ParseError,KeyError):
