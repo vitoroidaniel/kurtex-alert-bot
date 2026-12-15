@@ -51,6 +51,10 @@ def init():
         if path in _ready: return
         with write_tx() as db:
             for sql in SCHEMA: db.execute(sql)
+            db.execute("CREATE TABLE IF NOT EXISTS fleet_sheet_folders (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_by TEXT NOT NULL, access_json TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, modified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, revision INTEGER NOT NULL DEFAULT 1)")
+            if not any(row[1]=="folder_id" for row in db.execute("PRAGMA table_info(fleet_sheets)")):
+                db.execute("ALTER TABLE fleet_sheets ADD COLUMN folder_id TEXT REFERENCES fleet_sheet_folders(id)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_fleet_sheets_folder ON fleet_sheets(folder_id,archived)")
             if not any(row[1]=='kind' for row in db.execute('PRAGMA table_info(fleet_sheet_files)')):
                 db.execute("ALTER TABLE fleet_sheet_files ADD COLUMN kind TEXT NOT NULL DEFAULT 'attachment'")
             for tbl in ("fleet_sheet_comments","fleet_sheet_notes","fleet_sheet_files","fleet_sheet_audit"):
@@ -95,7 +99,7 @@ def sheet(db, sid):
     return s
 
 def meta(s):
-    return {"id":s["id"],"name":s["name"],"columns":json.loads(s["columns_json"]),"revision":s["revision"],"created_by":s["created_by"]}
+    return {"id":s["id"],"name":s["name"],"columns":json.loads(s["columns_json"]),"revision":s["revision"],"created_by":s["created_by"],"folder_id":s["folder_id"]}
 
 def audit(db,sid,actor,action,actor_name=""):
     cur=db.execute("INSERT INTO fleet_sheet_audit(sheet_id,actor,actor_name,action) VALUES(?,?,?,?)",(sid,actor,str(actor_name or "")[:100],action))
@@ -124,13 +128,105 @@ def _access_from_settings(cfg):
     except ValueError:
         return {"default_level":"full","members":{}}
 
+
+FOLDER_LEVELS=("none","read","edit","create","manage")
+FOLDER_SHEET_LEVEL={"none":"none","read":"read","edit":"full","create":"full","manage":"full"}
+SHEET_LEVEL_RANK={"none":0,"read":1,"limited":2,"full":3,"admin":4}
+
+def clean_folder_access(raw):
+    if not isinstance(raw,dict): raise ValueError("Invalid folder access")
+    default=raw.get("default_level","none")
+    if default not in ("none","read","edit","create"): raise ValueError("Invalid default folder access")
+    members=raw.get("members",{})
+    if not isinstance(members,dict) or len(members)>500: raise ValueError("Invalid folder members")
+    if any(not isinstance(k,str) or not k.strip() or len(k)>64 or v not in FOLDER_LEVELS for k,v in members.items()):
+        raise ValueError("Invalid member access")
+    return {"default_level":default,"members":members}
+
+def folder(db,fid):
+    row=db.execute("SELECT * FROM fleet_sheet_folders WHERE id=?",(fid,)).fetchone()
+    if not row: raise Missing()
+    return row
+
+def folder_level(row,actor,manager=False):
+    if manager or str(row["created_by"])==str(actor): return "manage"
+    access=clean_folder_access(json.loads(row["access_json"]))
+    return access["members"].get(str(actor),access["default_level"])
+
+def require_folder(db,fid,actor,manager,need="read"):
+    row=folder(db,fid)
+    level=folder_level(row,actor,manager)
+    if FOLDER_LEVELS.index(level)<FOLDER_LEVELS.index(need): raise PermissionError("Folder access does not allow this action")
+    return row,level
+
+def _sheet_access(db,sh,actor,manager=False):
+    if manager: return "admin"
+    cfg=_access_from_settings(settings(db,sh["id"]))
+    direct=cfg["members"].get(str(actor),cfg["default_level"])
+    if not sh["folder_id"]: return direct
+    inherited=FOLDER_SHEET_LEVEL[folder_level(folder(db,sh["folder_id"]),actor)]
+    return min((direct,inherited),key=SHEET_LEVEL_RANK.get)
+
+def folder_meta(row,level,count=None):
+    result={k:row[k] for k in ("id","name","created_by","created_at","modified_at","revision")}
+    result["access_level"]=level
+    if count is not None: result["sheet_count"]=count
+    if level=="manage": result["access"]=json.loads(row["access_json"])
+    return result
+
+def list_folders(actor,manager=False):
+    init()
+    with read_conn() as db:
+        result=[]
+        for row in db.execute("SELECT * FROM fleet_sheet_folders ORDER BY name COLLATE NOCASE,id"):
+            level=folder_level(row,actor,manager)
+            if level=="none": continue
+            count=sum(_sheet_access(db,s,actor,manager)!="none" for s in db.execute("SELECT * FROM fleet_sheets WHERE folder_id=? AND archived=0",(row["id"],)))
+            result.append(folder_meta(row,level,count))
+        return result
+
+def create_folder(name,actor,access=None):
+    init()
+    cfg=clean_folder_access(access if access is not None else {"default_level":"none","members":{}})
+    fid=uuid.uuid4().hex
+    with write_tx() as db:
+        db.execute("INSERT INTO fleet_sheet_folders(id,name,created_by,access_json) VALUES(?,?,?,?)",(fid,clean_name(name),str(actor),json.dumps(cfg)))
+        return folder_meta(folder(db,fid),"manage",0)
+
+def update_folder(fid,body,actor,manager=False):
+    init()
+    with write_tx() as db:
+        row,_=require_folder(db,fid,actor,manager,"manage")
+        if type(body.get("revision")) is not int or body["revision"]!=row["revision"]: raise Conflict()
+        name=clean_name(body.get("name",row["name"]))
+        cfg=clean_folder_access(body["access"]) if "access" in body else json.loads(row["access_json"])
+        db.execute("UPDATE fleet_sheet_folders SET name=?,access_json=?,revision=revision+1,modified_at=CURRENT_TIMESTAMP WHERE id=?",(name,json.dumps(cfg),fid))
+        return folder_meta(folder(db,fid),"manage")
+
+def delete_folder(fid,actor,manager=False):
+    init()
+    with write_tx() as db:
+        require_folder(db,fid,actor,manager,"manage")
+        if db.execute("SELECT 1 FROM fleet_sheets WHERE folder_id=? AND archived=0",(fid,)).fetchone(): raise ValueError("Move sheets out before deleting this folder")
+        db.execute("UPDATE fleet_sheets SET folder_id=NULL WHERE folder_id=? AND archived=1",(fid,))
+        db.execute("DELETE FROM fleet_sheet_folders WHERE id=?",(fid,))
+
+def move_sheet(sid,fid,actor,manager=False):
+    if not manager: raise PermissionError("Only managers can move existing sheets between folders")
+    init()
+    with write_tx() as db:
+        sh=sheet(db,sid)
+        if fid: require_folder(db,fid,actor,manager,"create")
+        db.execute("UPDATE fleet_sheets SET folder_id=?,revision=revision+1 WHERE id=?",(fid,sid))
+        for affected in (sh["folder_id"],fid):
+            if affected: db.execute("UPDATE fleet_sheet_folders SET modified_at=CURRENT_TIMESTAMP WHERE id=?",(affected,))
+        audit(db,sid,actor,"move_folder")
+        return meta(sheet(db,sid))
+
 def effective_access(sid,actor_id,is_manager=False):
     init()
     with read_conn() as db:
-        sheet(db,sid)
-        if is_manager: return "admin"
-        acc=_access_from_settings(settings(db,sid))
-        return acc["members"].get(str(actor_id),acc["default_level"])
+        return _sheet_access(db,sheet(db,sid),actor_id,is_manager)
 
 def get_access(sid):
     init()
@@ -156,32 +252,35 @@ def list_sheets(actor_id=None,is_manager=True):
         rows=db.execute("SELECT * FROM fleet_sheets WHERE archived=0 ORDER BY name,id").fetchall()
         if is_manager or actor_id is None:
             return [{**meta(s),"access_level":"admin"} for s in rows]
-        settings_map={r["sheet_id"]:json.loads(r["data_json"]) for r in db.execute("SELECT sheet_id,data_json FROM fleet_sheet_settings")}
         out=[]
         uid=str(actor_id)
         for s in rows:
-            acc=_access_from_settings(settings_map.get(s["id"],{}))
-            lvl=acc["members"].get(uid,acc["default_level"])
+            lvl=_sheet_access(db,s,uid)
             if lvl!="none":
                 out.append({**meta(s),"access_level":lvl})
         return out
 
-def create(name,actor):
+def create(name,actor,folder_id=None,manager=False):
     init()
     sid=uuid.uuid4().hex
     with write_tx() as db:
-        db.execute("INSERT INTO fleet_sheets(id,name,columns_json,created_by) VALUES(?,?,?,?)",(sid,clean_name(name),json.dumps(columns()),actor))
+        if folder_id: require_folder(db,folder_id,actor,manager,"create")
+        db.execute("INSERT INTO fleet_sheets(id,name,columns_json,created_by,folder_id) VALUES(?,?,?,?,?)",(sid,clean_name(name),json.dumps(columns()),actor,folder_id))
+        if folder_id: db.execute("UPDATE fleet_sheet_folders SET modified_at=CURRENT_TIMESTAMP WHERE id=?",(folder_id,))
         append_blank_rows(db,sid,50)
         audit(db,sid,actor,"create")
     return sid
 
-def import_new_sheets(workbooks, actor, token):
+def import_new_sheets(workbooks, actor, token, folder_id=None, manager=False):
     """Create selected worksheet grids atomically; repeated requests are idempotent."""
     init()
     if not isinstance(token,str) or not 1<=len(token)<=100: raise ValueError("Invalid import token")
     if not 1<=len(workbooks)<=20: raise ValueError("Select 1–20 worksheets")
     with write_tx() as db:
         db.execute("CREATE TABLE IF NOT EXISTS fleet_sheet_import_receipts(actor TEXT NOT NULL, token TEXT NOT NULL, result_json TEXT NOT NULL, PRIMARY KEY(actor,token))")
+        if folder_id:
+            require_folder(db,folder_id,actor,manager,"create")
+            token="folder:"+folder_id+":"+token
         receipt=db.execute("SELECT result_json FROM fleet_sheet_import_receipts WHERE actor=? AND token=?",(actor,token)).fetchone()
         if receipt: return json.loads(receipt[0])
         result=[]
@@ -191,7 +290,8 @@ def import_new_sheets(workbooks, actor, token):
             if any(len(r)!=len(headers) for r in records): raise ValueError("Invalid row width")
             cols=[import_column(h,records,i) for i,h in enumerate(headers)]
             sid=uuid.uuid4().hex
-            db.execute("INSERT INTO fleet_sheets(id,name,columns_json,created_by) VALUES(?,?,?,?)",(sid,name,json.dumps(cols),actor))
+            db.execute("INSERT INTO fleet_sheets(id,name,columns_json,created_by,folder_id) VALUES(?,?,?,?,?)",(sid,name,json.dumps(cols),actor,folder_id))
+            if folder_id: db.execute("UPDATE fleet_sheet_folders SET modified_at=CURRENT_TIMESTAMP WHERE id=?",(folder_id,))
             for i,record in enumerate(records):
                 if len(record)!=len(cols): raise ValueError("Invalid row width")
                 vals={c["id"]:import_cell(c,v) for c,v in zip(cols,record) if v is not None}
@@ -254,9 +354,7 @@ def import_into_sheet(sid, grid, actor, manager, token, actor_name="", mapping=N
     with write_tx() as db:
         sh=sheet(db,sid)
         cfg=settings(db,sid)
-        if not manager:
-            acc=_access_from_settings(cfg)
-            if acc["members"].get(str(actor),acc["default_level"])!="full": raise PermissionError("Full sheet access required")
+        if _sheet_access(db,sh,actor,manager) not in ("full","admin"): raise PermissionError("Full sheet access required")
         db.execute("CREATE TABLE IF NOT EXISTS fleet_sheet_import_receipts(actor TEXT NOT NULL, token TEXT NOT NULL, result_json TEXT NOT NULL, PRIMARY KEY(actor,token))")
         key="into:"+sid+":"+token
         receipt=db.execute("SELECT result_json FROM fleet_sheet_import_receipts WHERE actor=? AND token=?",(actor,key)).fetchone()
@@ -487,6 +585,10 @@ def mutate(sid,body,actor,manager,actor_name=""):
     if op in ("cell","restore","delete_row","style","insert_row") and not isinstance(body.get("row"),str): raise ValueError("Invalid row ID")
     with write_tx() as db:
         s=sheet(db,sid)
+        if s["folder_id"] and not manager:
+            lvl=_sheet_access(db,s,actor)
+            if lvl in ("none","read") or (lvl=="limited" and op not in ("cell","restore","style")):
+                raise PermissionError("Folder access does not allow this action")
         if op in ("rename","column","archive","format","settings","reorder_column","resize_column","column_properties","delete_column"):
             if not manager:
                 acc=_access_from_settings(settings(db,sid))
