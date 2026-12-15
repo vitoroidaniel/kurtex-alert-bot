@@ -41,6 +41,14 @@ def register(app, actor):
             return jsonify(folder=store.create_folder(body.get("name"),user["id"],body.get("access"))),201
         except ValueError as e: return jsonify(error=str(e)),400
 
+    @bp.route("/api/fleet-sheets/folders/<fid>/sheets",methods=["GET"])
+    def folder_sheets(fid):
+        user,error=actor(write=False)
+        if error: return error
+        try: return jsonify(store.folder_contents(fid,user["id"],user["manager"]))
+        except store.Missing: return jsonify(error="Folder not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
+
     @bp.route("/api/fleet-sheets/folders/<fid>",methods=["GET","PATCH","DELETE"])
     def folder_item(fid):
         user,error=actor(write=request.method!="GET")
