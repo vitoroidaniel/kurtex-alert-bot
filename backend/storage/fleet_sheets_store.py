@@ -56,6 +56,10 @@ def init():
                 db.execute("ALTER TABLE fleet_sheet_folders ADD COLUMN description TEXT NOT NULL DEFAULT ''")
             if not any(row[1]=="folder_id" for row in db.execute("PRAGMA table_info(fleet_sheets)")):
                 db.execute("ALTER TABLE fleet_sheets ADD COLUMN folder_id TEXT REFERENCES fleet_sheet_folders(id)")
+            for tbl in ("fleet_sheets","fleet_sheet_folders"):
+                if not any(row[1]=="owner_id" for row in db.execute(f"PRAGMA table_info({tbl})")):
+                    db.execute(f"ALTER TABLE {tbl} ADD COLUMN owner_id TEXT")
+            db.execute("CREATE TABLE IF NOT EXISTS fleet_sheet_ownership_audit (id INTEGER PRIMARY KEY, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL, previous_owner TEXT NOT NULL, new_owner TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
             db.execute("CREATE INDEX IF NOT EXISTS idx_fleet_sheets_folder ON fleet_sheets(folder_id,archived)")
             if not any(row[1]=='kind' for row in db.execute('PRAGMA table_info(fleet_sheet_files)')):
                 db.execute("ALTER TABLE fleet_sheet_files ADD COLUMN kind TEXT NOT NULL DEFAULT 'attachment'")
@@ -100,8 +104,11 @@ def sheet(db, sid):
     if not s: raise Missing()
     return s
 
+def owner_id(row):
+    return str(row["owner_id"] or row["created_by"])
+
 def meta(s):
-    return {"id":s["id"],"name":s["name"],"columns":json.loads(s["columns_json"]),"revision":s["revision"],"created_by":s["created_by"],"folder_id":s["folder_id"]}
+    return {"id":s["id"],"name":s["name"],"columns":json.loads(s["columns_json"]),"revision":s["revision"],"created_by":s["created_by"],"owner_id":owner_id(s),"folder_id":s["folder_id"]}
 
 def audit(db,sid,actor,action,actor_name=""):
     cur=db.execute("INSERT INTO fleet_sheet_audit(sheet_id,actor,actor_name,action) VALUES(?,?,?,?)",(sid,actor,str(actor_name or "")[:100],action))
@@ -151,7 +158,7 @@ def folder(db,fid):
     return row
 
 def folder_level(row,actor,manager=False):
-    if manager or str(row["created_by"])==str(actor): return "manage"
+    if manager or owner_id(row)==str(actor): return "manage"
     access=clean_folder_access(json.loads(row["access_json"]))
     return access["members"].get(str(actor),access["default_level"])
 
@@ -176,6 +183,7 @@ def catalog_sheet_meta(db,sh):
 def folder_meta(row,level,count=None):
     result={k:row[k] for k in ("id","name","created_by","created_at","modified_at","revision","description")}
     result["access_level"]=level
+    result["owner_id"]=owner_id(row)
     if count is not None: result["sheet_count"]=count
     if level=="manage": result["access"]=json.loads(row["access_json"])
     return result
@@ -229,6 +237,45 @@ def delete_folder(fid,actor,manager=False):
         if db.execute("SELECT 1 FROM fleet_sheets WHERE folder_id=? AND archived=0",(fid,)).fetchone(): raise ValueError("Move sheets out before deleting this folder")
         db.execute("UPDATE fleet_sheets SET folder_id=NULL WHERE folder_id=? AND archived=1",(fid,))
         db.execute("DELETE FROM fleet_sheet_folders WHERE id=?",(fid,))
+
+def _ownership_resource(db,kind,rid,actor,manager):
+    row=folder(db,rid) if kind=="folder" else sheet(db,rid)
+    if not manager and owner_id(row)!=str(actor):
+        raise PermissionError("Only the current owner or a manager can transfer ownership")
+    if kind=="sheet" and _sheet_access(db,row,actor,manager) not in ("full","admin"):
+        raise PermissionError("Full sheet access is required to transfer ownership")
+    return row
+
+def _eligible_owner(db,kind,row,profile):
+    if str(profile["id"])==owner_id(row): return False
+    if kind=="folder": return True
+    # Never grant access to an otherwise inaccessible sheet or its parent folder.
+    elevated=profile.get("role") in ("developer","super_admin","manager","admin")
+    return _sheet_access(db,row,str(profile["id"]),elevated) in ("full","admin")
+
+def ownership_options(kind,rid,actor,manager,profiles):
+    init()
+    with read_conn() as db:
+        row=_ownership_resource(db,kind,rid,actor,manager)
+        return {"owner_id":owner_id(row),"revision":row["revision"],
+                "users":[p for p in profiles if _eligible_owner(db,kind,row,p)]}
+
+def transfer_ownership(kind,rid,actor,manager,target,revision,actor_name=""):
+    init()
+    with write_tx() as db:
+        row=_ownership_resource(db,kind,rid,actor,manager)
+        if type(revision) is not int or revision!=row["revision"]: raise Conflict()
+        if not _eligible_owner(db,kind,row,target):
+            raise ValueError("New owner must be different and have full sheet access")
+        previous=owner_id(row)
+        new=str(target["id"])
+        if kind=="folder":
+            db.execute("UPDATE fleet_sheet_folders SET owner_id=?,revision=revision+1,modified_at=CURRENT_TIMESTAMP WHERE id=?",(new,rid))
+        else:
+            db.execute("UPDATE fleet_sheets SET owner_id=?,revision=revision+1 WHERE id=?",(new,rid))
+            audit(db,rid,actor,"transfer_ownership: "+previous+" -> "+new,actor_name)
+        db.execute("INSERT INTO fleet_sheet_ownership_audit(resource_type,resource_id,previous_owner,new_owner,actor) VALUES(?,?,?,?,?)",(kind,rid,previous,new,str(actor)))
+        return {"owner_id":new,"revision":row["revision"]+1}
 
 def move_sheet(sid,fid,actor,manager=False):
     if not manager: raise PermissionError("Only managers can move existing sheets between folders")
