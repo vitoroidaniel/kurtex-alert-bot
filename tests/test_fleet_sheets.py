@@ -326,6 +326,70 @@ class FleetSheetsTest(unittest.TestCase):
         self.assertEqual(submit(selection="[1]",token="workbook-test").get_json(),d.get_json())
 
 
+    def test_workbook_import_into_blank_sheet_and_retry(self):
+        import io
+        from flask import Flask
+        from api.routes.fleet_sheets import register
+        sid=s.create("Blank import","1")
+        app=Flask(__name__)
+        register(app,lambda **kw:({"id":"1","name":"Agent","manager":False},None))
+        client=app.test_client()
+        raw=b"Unit;Driver;Amount\n00123;Alice;14.5\n00456;Bob;20\n"
+        def submit(**extra):
+            return client.post("/api/fleet-sheets/import-workbook",data={"file":(io.BytesIO(raw),"export.csv"),**extra})
+        p=submit(preview="1")
+        self.assertEqual(p.status_code,200,p.get_json())
+        self.assertEqual(p.get_json()["worksheets"][0]["headers"],["Unit","Driver","Amount"])
+        r=submit(target=sid,selection="[0]",token="blank-import")
+        self.assertEqual(r.status_code,201,r.get_json())
+        self.assertEqual(r.get_json()["sheets"][0]["id"],sid)
+        self.assertEqual(r.get_json()["sheets"][0]["created_columns"],3)
+        self.assertEqual(submit(target=sid,selection="[0]",token="blank-import").get_json(),r.get_json())
+        d=s.detail(sid,0,100)
+        cols=d["sheet"]["columns"]
+        self.assertEqual([c["name"] for c in cols],["Unit","Driver","Amount"])
+        self.assertEqual(d["rows"][0]["values"][cols[0]["id"]],"00123")
+        self.assertEqual(d["rows"][1]["values"][cols[2]["id"]],20)
+        self.assertEqual(sum(bool(row["stored_values"]) for row in d["rows"]),2)
+
+    def test_import_mapping_and_atomic_rollback(self):
+        unit=self.cols[0]["id"]
+        self.op({"op":"row","values":{unit:"Existing"}})
+        result=s.import_into_sheet(self.sid,("Imported",["Truck","Notes"],[["00123","New"]]),"1",False,"mapping-token",mapping=[unit,"new"])
+        self.assertEqual(result[0]["created_columns"],1)
+        d=s.detail(self.sid,0,100)
+        self.assertEqual(d["rows"][0]["values"][unit],"Existing")
+        self.assertEqual(d["rows"][1]["values"][unit],"00123")
+        before=d["sheet"]
+        with self.assertRaisesRegex(ValueError,"Data row 1, column 'ETA'"):
+            s.import_into_sheet(self.sid,("Bad",["New column","ETA"],[["x","bad date"]]),"1",False,"bad-date")
+        self.assertEqual(s.detail(self.sid,0,100)["sheet"],before)
+        s.save_access(self.sid,{"default_level":"read","members":{}},"1")
+        with self.assertRaises(PermissionError):
+            s.import_into_sheet(self.sid,("Denied",["A"],[["x"]]),"2",False,"denied")
+
+    def test_excel_into_existing_blank_sheet(self):
+        import io
+        from flask import Flask
+        from openpyxl import Workbook
+        from api.routes.fleet_sheets import register
+        sid=s.create("Excel destination","1")
+        wb=Workbook()
+        wb.active.title="Empty"
+        ws=wb.create_sheet("Data")
+        ws.append(["Unit","Driver"])
+        ws.append(["0007","Agent"])
+        ws.cell(20000,120).number_format="0"
+        buf=io.BytesIO();wb.save(buf);raw=buf.getvalue()
+        app=Flask(__name__)
+        register(app,lambda **kw:({"id":"1","name":"Agent","manager":False},None))
+        client=app.test_client()
+        r=client.post("/api/fleet-sheets/import-workbook",data={"file":(io.BytesIO(raw),"export.xlsx"),"target":sid,"selection":"[0]","token":"excel-blank"})
+        self.assertEqual(r.status_code,201,r.get_json())
+        d=s.detail(sid,0,100)
+        self.assertEqual([c["name"] for c in d["sheet"]["columns"]],["Unit","Driver"])
+        self.assertEqual(d["rows"][0]["values"][d["sheet"]["columns"][0]["id"]],"0007")
+
     def test_direct_column_move_undo_and_conflict(self):
         before=s.detail(self.sid,0,1)["sheet"]
         a,b,c,*tail=[x["id"] for x in before["columns"]]
