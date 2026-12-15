@@ -185,6 +185,17 @@ def list_folders(actor,manager=False):
             result.append(folder_meta(row,level,count))
         return result
 
+def folder_contents(fid,actor,manager=False):
+    """Return only sheets visible to this actor, from a single database snapshot."""
+    init()
+    with read_conn() as db:
+        row,level=require_folder(db,fid,actor,manager,"read")
+        visible=[]
+        for sh in db.execute("SELECT * FROM fleet_sheets WHERE folder_id=? AND archived=0 ORDER BY name COLLATE NOCASE,id",(fid,)):
+            access=_sheet_access(db,sh,actor,manager)
+            if access!="none": visible.append({**meta(sh),"access_level":access})
+        return {"folder":folder_meta(row,level,len(visible)),"sheets":visible}
+
 def create_folder(name,actor,access=None):
     init()
     cfg=clean_folder_access(access if access is not None else {"default_level":"none","members":{}})
