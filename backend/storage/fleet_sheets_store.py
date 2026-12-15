@@ -52,6 +52,8 @@ def init():
         with write_tx() as db:
             for sql in SCHEMA: db.execute(sql)
             db.execute("CREATE TABLE IF NOT EXISTS fleet_sheet_folders (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_by TEXT NOT NULL, access_json TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, modified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, revision INTEGER NOT NULL DEFAULT 1)")
+            if not any(row[1]=="description" for row in db.execute("PRAGMA table_info(fleet_sheet_folders)")):
+                db.execute("ALTER TABLE fleet_sheet_folders ADD COLUMN description TEXT NOT NULL DEFAULT ''")
             if not any(row[1]=="folder_id" for row in db.execute("PRAGMA table_info(fleet_sheets)")):
                 db.execute("ALTER TABLE fleet_sheets ADD COLUMN folder_id TEXT REFERENCES fleet_sheet_folders(id)")
             db.execute("CREATE INDEX IF NOT EXISTS idx_fleet_sheets_folder ON fleet_sheets(folder_id,archived)")
@@ -167,8 +169,12 @@ def _sheet_access(db,sh,actor,manager=False):
     inherited=FOLDER_SHEET_LEVEL[folder_level(folder(db,sh["folder_id"]),actor)]
     return min((direct,inherited),key=SHEET_LEVEL_RANK.get)
 
+def catalog_sheet_meta(db,sh):
+    dates=db.execute("SELECT MIN(CASE WHEN action IN ('create','import_new_sheet') THEN created_at END) AS created_at, MAX(created_at) AS modified_at FROM fleet_sheet_audit WHERE sheet_id=?",(sh["id"],)).fetchone()
+    return {**meta(sh),"created_at":dates["created_at"],"modified_at":dates["modified_at"]}
+
 def folder_meta(row,level,count=None):
-    result={k:row[k] for k in ("id","name","created_by","created_at","modified_at","revision")}
+    result={k:row[k] for k in ("id","name","created_by","created_at","modified_at","revision","description")}
     result["access_level"]=level
     if count is not None: result["sheet_count"]=count
     if level=="manage": result["access"]=json.loads(row["access_json"])
@@ -193,7 +199,7 @@ def folder_contents(fid,actor,manager=False):
         visible=[]
         for sh in db.execute("SELECT * FROM fleet_sheets WHERE folder_id=? AND archived=0 ORDER BY name COLLATE NOCASE,id",(fid,)):
             access=_sheet_access(db,sh,actor,manager)
-            if access!="none": visible.append({**meta(sh),"access_level":access})
+            if access!="none": visible.append({**catalog_sheet_meta(db,sh),"access_level":access})
         return {"folder":folder_meta(row,level,len(visible)),"sheets":visible}
 
 def create_folder(name,actor,access=None):
@@ -211,7 +217,9 @@ def update_folder(fid,body,actor,manager=False):
         if type(body.get("revision")) is not int or body["revision"]!=row["revision"]: raise Conflict()
         name=clean_name(body.get("name",row["name"]))
         cfg=clean_folder_access(body["access"]) if "access" in body else json.loads(row["access_json"])
-        db.execute("UPDATE fleet_sheet_folders SET name=?,access_json=?,revision=revision+1,modified_at=CURRENT_TIMESTAMP WHERE id=?",(name,json.dumps(cfg),fid))
+        description=body.get("description",row["description"])
+        if not isinstance(description,str) or len(description)>2000: raise ValueError("Description limit is 2000 characters")
+        db.execute("UPDATE fleet_sheet_folders SET name=?,access_json=?,description=?,revision=revision+1,modified_at=CURRENT_TIMESTAMP WHERE id=?",(name,json.dumps(cfg),description.strip(),fid))
         return folder_meta(folder(db,fid),"manage")
 
 def delete_folder(fid,actor,manager=False):
@@ -262,13 +270,13 @@ def list_sheets(actor_id=None,is_manager=True):
     with read_conn() as db:
         rows=db.execute("SELECT * FROM fleet_sheets WHERE archived=0 ORDER BY name,id").fetchall()
         if is_manager or actor_id is None:
-            return [{**meta(s),"access_level":"admin"} for s in rows]
+            return [{**catalog_sheet_meta(db,s),"access_level":"admin"} for s in rows]
         out=[]
         uid=str(actor_id)
         for s in rows:
             lvl=_sheet_access(db,s,uid)
             if lvl!="none":
-                out.append({**meta(s),"access_level":lvl})
+                out.append({**catalog_sheet_meta(db,s),"access_level":lvl})
         return out
 
 def create(name,actor,folder_id=None,manager=False):
