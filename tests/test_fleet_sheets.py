@@ -426,6 +426,36 @@ class FleetSheetsTest(unittest.TestCase):
         self.assertTrue(data["sheets"][0]["modified_at"])
         self.assertTrue(next(x for x in s.list_sheets("owner",False) if x["id"]==sid)["created_at"])
 
+    def test_creator_metadata_resolves_visible_records_without_changing_ownership(self):
+        from flask import Flask
+        from api.routes.fleet_sheets import register
+        fid=s.create_folder("Shared","101",{"default_level":"none","members":{"102":"read"}})["id"]
+        sid=s.create("Visible","101",fid)
+        s.create_folder("Private","103")
+        current={"id":"102","name":"Reader","manager":False}
+        app=Flask(__name__)
+        register(app,lambda **kw:(current,None))
+        client=app.test_client()
+        profiles=[
+            {"id":101,"name":"Example Creator","username":"creator"},
+            {"id":102,"name":"Reader"},
+            {"id":103,"name":"Private Creator"},
+        ]
+        with patch("backend.storage.user_store.get_all_user_dicts",return_value=profiles):
+            folders=client.get("/api/fleet-sheets/folders").get_json()["folders"]
+            self.assertEqual([row["id"] for row in folders],[fid])
+            self.assertEqual(str(folders[0]["created_by"]),"101")
+            self.assertEqual(folders[0]["created_by_name"],"Example Creator")
+            result=client.get("/api/fleet-sheets/folders/"+fid+"/sheets")
+            self.assertEqual(result.status_code,200)
+            row=result.get_json()["sheets"][0]
+            self.assertEqual(row["id"],sid)
+            self.assertEqual(str(row["created_by"]),"101")
+            self.assertEqual(row["created_by_name"],"Example Creator")
+            self.assertEqual(row["created_by_username"],"creator")
+            catalog=client.get("/api/fleet-sheets").get_json()["sheets"]
+            self.assertEqual(next(r for r in catalog if r["id"]==sid)["created_by_name"],"Example Creator")
+
     def test_folder_contents_endpoint_respects_owner_and_sheet_access(self):
         from flask import Flask
         from api.routes.fleet_sheets import register
