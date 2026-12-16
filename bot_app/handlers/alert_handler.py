@@ -4,29 +4,35 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import random
 import re
 import threading
-import uuid
-from datetime import datetime, timedelta
+from copy import deepcopy
+from datetime import timedelta
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
-from telegram.error import TelegramError
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
 from backend.core.app_time import parse_timestamp, utc_now
 from backend.core.shift_manager import get_all_admins, get_on_shift_admins
 from backend.storage.case_store import (
     async_assign_case,
-    async_create_case,
+    async_create_alert_case,
+    async_mark_missed,
+    async_save_unassigned_alert_delivery,
     async_delete_active_alert,
     async_get_case,
     async_set_report_msg_id,
     async_upsert_active_alert,
     load_active_alerts,
 )
-from backend.storage.user_store import is_authorized
+from backend.storage.user_store import get_all_user_dicts, is_authorized
+from bot_app.handlers.alert_delivery import (
+    NUDGE_COOLDOWN_SECONDS, PARTIAL_ESCALATION_MAX_ATTEMPTS,
+    delivery_due, finish_attempt, issue_key, new_delivery,
+    same_recent_issue, source_alert_id,
+)
 from bot_app.network import background_telegram
 from bot_app.telegram_utils import (
     concurrent_ack,
@@ -40,9 +46,9 @@ from bot_app.telegram_utils import (
 logger = logging.getLogger(__name__)
 TRIGGER_WORDS = ["#maintenance", "#repairs", "#repair"]
 
-COOLDOWN_MIN_SECONDS = 5 * 60
-COOLDOWN_MAX_SECONDS = 6 * 60
-UNASSIGNED_NUDGE_COOLDOWN_SECONDS = 2 * 60
+ESCALATION_FIRST_MINUTES = 10
+ESCALATION_REPEAT_MINUTES = 10
+ESCALATION_MAX_ROUNDS = 5
 
 _HTML_MODE = getattr(ParseMode, "HTML", "HTML")
 
@@ -51,10 +57,8 @@ class AlertHandler:
     def __init__(self):
         self._alerts: dict[str, dict] = {}
         self._locks: dict[str, asyncio.Lock] = {}
-        self._driver_last_time: dict[int, datetime] = {}
-        self._driver_cooldown_until: dict[int, datetime] = {}
-        self._driver_last_alert: dict[int, str] = {}
-        self._last_nudge_at: dict[str, datetime] = {}
+        self._delivery_in_flight: set[str] = set()
+        self._delivery_slots = asyncio.Semaphore(4)
         self._short_map: dict[str, str] = {}
         self._state_lock = threading.RLock()
         self._reload_lock = asyncio.Lock()
@@ -66,6 +70,12 @@ class AlertHandler:
         """Reload open/active alerts in one SQLite query (excludes closed cases)."""
         raw = load_active_alerts()
         with self._state_lock:
+            # A callback-triggered reload must not replace an in-flight delivery
+            # snapshot with older persisted state.
+            raw.update({
+                aid: record for aid, record in self._alerts.items()
+                if aid in self._delivery_in_flight
+            })
             self._alerts.clear()
             self._short_map.clear()
             for aid, record in raw.items():
@@ -77,7 +87,6 @@ class AlertHandler:
         with self._state_lock:
             self._alerts.pop(alert_id, None)
             self._locks.pop(alert_id, None)
-            self._last_nudge_at.pop(alert_id, None)
             self._short_map.pop(alert_id.replace("-", "")[:12], None)
 
     def _spawn_bg(self, coro) -> asyncio.Task:
@@ -91,7 +100,7 @@ class AlertHandler:
             exc = t.exception()
             if exc:
                 logger.error(
-                    "Background assignment update failed: %s",
+                    "Background alert task failed: %s",
                     exc,
                     exc_info=(type(exc), exc, exc.__traceback__),
                 )
@@ -169,42 +178,48 @@ class AlertHandler:
     @background_telegram
     async def handle(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         msg = update.effective_message
-        if not msg:
+        chat = update.effective_chat
+        if not msg or not chat:
+            return
+        text = msg.text or msg.caption or ""
+        if not any(word.casefold() in text.casefold() for word in TRIGGER_WORDS):
             return
 
         is_anonymous = msg.sender_chat is not None
         if not is_anonymous and (not update.effective_user or update.effective_user.is_bot):
+            logger.info("Alert suppressed chat=%s message=%s reason=bot_or_missing_sender", chat.id, msg.message_id)
             return
 
-        text = msg.text or msg.caption or ""
         photo = msg.photo[-1] if msg.photo else None
-
-        def _match(word: str, hay: str) -> bool:
-            if word.startswith("#"):
-                return word.lower() in hay.lower()
-            return bool(re.search(r"\b" + re.escape(word) + r"\b", hay, re.IGNORECASE))
-
-        if not any(_match(w, text) for w in TRIGGER_WORDS):
-            return
-
         driver_id = msg.sender_chat.id if is_anonymous else update.effective_user.id
         now = utc_now()
+        alert_id = source_alert_id(chat.id, msg.message_id)
+        logger.info("Alert detected id=%s chat=%s message=%s sender=%s", alert_id, chat.id, msg.message_id, driver_id)
 
-        cooldown_until = self._driver_cooldown_until.get(driver_id)
-        if cooldown_until:
-            cooldown_until = parse_timestamp(cooldown_until)
-            if not cooldown_until:
-                self._driver_cooldown_until.pop(driver_id, None)
-            elif now < cooldown_until:
-                await self._nudge_if_unassigned(driver_id, ctx)
-                return
-
-        self._driver_last_time[driver_id] = now
-        self._driver_cooldown_until[driver_id] = now + timedelta(
-            seconds=random.uniform(COOLDOWN_MIN_SECONDS, COOLDOWN_MAX_SECONDS)
+        key = issue_key(
+            chat.id, getattr(msg, "message_thread_id", None), text,
+            getattr(getattr(msg, "reply_to_message", None), "message_id", None),
+            getattr(photo, "file_unique_id", None),
         )
+        with self._state_lock:
+            if alert_id in self._alerts:
+                logger.info("Alert suppressed id=%s reason=duplicate_telegram_message", alert_id)
+                return
+            candidates = list(self._alerts.items()) if key is not None else []
 
-        chat_title = update.effective_chat.title or "Driver Group"
+        # A distinct tag in another truck's group (or a bare new tag in the
+        # same group) is never suppressed merely because the sender is the same.
+        for existing_id, existing in reversed(candidates):
+            if not same_recent_issue(existing, key, now, parse_timestamp):
+                continue
+            case = await async_get_case(existing_id)
+            if not case or case.get("agent_id") is not None or case.get("status") not in ("open", "missed"):
+                continue
+            logger.info("Alert coalesced id=%s existing=%s chat=%s reason=same_recent_issue", alert_id, existing_id, chat.id)
+            await self._queue_nudge(existing_id, existing, ctx)
+            return
+
+        chat_title = chat.title or "Driver Group"
         if is_anonymous:
             driver_name = msg.sender_chat.title or chat_title
             driver_username = None
@@ -212,115 +227,226 @@ class AlertHandler:
             user = update.effective_user
             driver_name = f"{user.first_name} {user.last_name or ''}".strip()
             driver_username = user.username or None
-        alert_id = str(uuid.uuid4())
 
         record = {
-            "alert_id":          alert_id,
-            "recipients":        {},
-            "taken_by":          None,
-            "created_at":        now.isoformat(),
+            "alert_id": alert_id,
+            "recipients": {},
+            "taken_by": None,
+            "created_at": now.isoformat(),
             "last_escalated_at": None,
-            "escalation_count":  0,
-            "driver_id":         driver_id,
-            "driver_name":       driver_name,
-            "driver_username":   driver_username,
-            "group_name":        chat_title,
-            "text":              text,
+            "escalation_count": 0,
+            "driver_id": driver_id,
+            "driver_name": driver_name,
+            "driver_username": driver_username,
+            "group_name": chat_title,
+            "text": text,
+            "source_chat_id": chat.id,
+            "source_message_id": msg.message_id,
+            "issue_key": key,
+            "initial_delivery": new_delivery(now, photo_id=photo.file_id if photo else None),
         }
+        try:
+            created = await async_create_alert_case(
+                alert_id, driver_name, driver_username, chat_title, text, deepcopy(record)
+            )
+        except Exception:
+            logger.exception("Alert failed id=%s stage=persist_case", alert_id)
+            raise
+        if not created:
+            logger.info("Alert suppressed id=%s reason=duplicate_persisted_telegram_message", alert_id)
+            return
+
         with self._state_lock:
             self._alerts[alert_id] = record
             self._short_map[alert_id.replace("-", "")[:12]] = alert_id
 
-        await async_create_case(
-            case_id=alert_id,
-            driver_name=driver_name,
-            driver_username=driver_username,
-            group_name=chat_title,
-            description=text,
-        )
-        self._driver_last_alert[driver_id] = alert_id
+        logger.info("Alert queued id=%s kind=initial", alert_id)
+        # Do not block more driver updates on Telegram transport.
+        self._spawn_bg(self.process_alert(ctx, alert_id, record, schedule=False))
 
+    async def _save_delivery(self, alert_id, record):
+        if record.get("taken_by") is not None:
+            return False
+        saved = await async_save_unassigned_alert_delivery(alert_id, deepcopy(record))
+        if not saved:
+            logger.info("Alert delivery stopped id=%s reason=case_not_unassigned", alert_id)
+            if record.get("taken_by") is None:
+                self._evict_memory(alert_id)
+        return saved
+
+    async def _queue_nudge(self, alert_id, record, ctx):
+        now = utc_now()
+        last = parse_timestamp(record.get("last_nudge_at"))
+        if record.get("nudge_delivery") or (last and (now - last).total_seconds() < NUDGE_COOLDOWN_SECONDS):
+            logger.info("Alert nudge suppressed id=%s reason=group_issue_nudge_cooldown", alert_id)
+            return
+        record["last_nudge_at"] = now.isoformat()
+        record["nudge_delivery"] = new_delivery(now)
+        if await self._save_delivery(alert_id, record):
+            logger.info("Alert queued id=%s kind=nudge", alert_id)
+            self._spawn_bg(self.process_alert(ctx, alert_id, record, schedule=False))
+
+    async def _delivery_recipients(self, kind, batch):
+        if kind == "escalation":
+            if batch.get("round", 1) >= ESCALATION_MAX_ROUNDS:
+                admins = await asyncio.to_thread(
+                    lambda: [u for u in get_all_user_dicts() if u.get("role") == "super_admin"]
+                )
+            else:
+                admins = await asyncio.to_thread(get_all_admins)
+        else:
+            admins = await asyncio.to_thread(lambda: get_on_shift_admins() or get_all_admins())
+        return sorted({int(a["id"]) for a in admins})
+
+    def _delivery_text(self, kind, record, batch):
+        group = esc_html(record.get("group_name", "Driver Group"))
+        driver = esc_html(record.get("driver_name", "—"))
+        issue = esc_html((record.get("text") or "")[:200])
+        if kind == "initial":
+            return (
+                f"🔔 You have been mentioned in <b>{group}</b>\n\n"
+                f"👤 <b>Reported by:</b> {driver}\n📝 <b>Issue:</b> {issue}"
+            )
+        if kind == "nudge":
+            return (
+                f"⚠️ <b>Case still unassigned!</b>\n\n"
+                f"👤 <b>Driver:</b> {driver} keeps reporting this issue.\n"
+                f"📌 <b>Group:</b> {group}\n📝 <b>Issue:</b> {issue}\n\nPlease assign it."
+            )
+        created = parse_timestamp(record.get("created_at"))
+        age = int((utc_now() - created).total_seconds() // 60) if created else 0
+        return (
+            f"🔔 <b>Unassigned Alert — {age}m old</b> "
+            f"(reminder {batch['round']}/{ESCALATION_MAX_ROUNDS})\n\n"
+            f"📌 <b>Group:</b> {group}\n👤 <b>Driver:</b> {driver}\n📝 {issue}\n\n"
+            "⚠️ <b>Please respond!</b>"
+        )
+
+    async def _deliver_batch(self, ctx, alert_id, record, kind, batch):
+        """Persist recipient targets before sending and retry only failures."""
+        if batch.get("pending") is None:
+            targets = await self._delivery_recipients(kind, batch)
+            if targets:
+                batch["pending"] = targets
+        if not await self._save_delivery(alert_id, record):
+            return
+        pending = batch.get("pending") or []
+        if not pending:
+            finish_attempt(batch, [], utc_now())
+            await self._save_delivery(alert_id, record)
+            logger.warning("Alert failed id=%s kind=%s reason=no_recipients retry_at=%s", alert_id, kind, batch["next_at"])
+            return
+
+        text = self._delivery_text(kind, record, batch)
         kb = self._make_kb(self._register_alert(alert_id))
-        recipients = await asyncio.to_thread(lambda: get_on_shift_admins() or get_all_admins())
-        dm_text = (
-            f"🔔 You have been mentioned in <b>{esc_html(chat_title)}</b>\n\n"
-            f"👤 <b>Reported by:</b> {esc_html(driver_name)}\n"
-            f"📝 <b>Issue:</b> {esc_html(text[:200])}"
-        )
 
-        async def notify_admin(admin):
+        async def send_one(recipient):
             try:
-                if photo:
-                    sent = await ctx.bot.send_photo(
-                        admin["id"],
-                        photo=photo.file_id,
-                        caption=dm_text,
-                        parse_mode=_HTML_MODE,
-                        reply_markup=kb,
-                    )
+                photo_id = batch.get("photo_id") if kind == "initial" else None
+                if photo_id:
+                    try:
+                        msg = await ctx.bot.send_photo(
+                            recipient, photo=photo_id, caption=text, parse_mode=_HTML_MODE, reply_markup=kb
+                        )
+                    except BadRequest:
+                        logger.warning("Alert photo rejected id=%s recipient=%s; trying text", alert_id, recipient)
+                        msg = await safe_send_message(ctx.bot, recipient, text, reply_markup=kb)
                 else:
-                    sent = await safe_send_message(
-                        ctx.bot,
-                        admin["id"],
-                        dm_text,
-                        reply_markup=kb,
-                    )
-                if sent:
-                    record["recipients"].setdefault(admin["id"], []).append(sent.message_id)
-                return bool(sent)
-            except TelegramError as exc:
-                logger.warning("Could not DM admin %s: %s", admin["id"], exc)
-                return False
+                    msg = await safe_send_message(ctx.bot, recipient, text, reply_markup=kb)
+                if not msg:
+                    raise RuntimeError("Telegram returned no message")
+                logger.info("Alert delivered id=%s kind=%s recipient=%s message=%s", alert_id, kind, recipient, msg.message_id)
+                return recipient, msg.message_id
+            except Exception as exc:
+                logger.warning("Alert failed id=%s kind=%s recipient=%s error=%s", alert_id, kind, recipient, type(exc).__name__)
+                return None
 
-        notified = 0
-        if recipients:
-            results = await asyncio.gather(*(notify_admin(a) for a in recipients), return_exceptions=True)
-            notified = sum(result is True for result in results)
+        results = await asyncio.gather(*(send_one(recipient) for recipient in pending))
+        successes = [result for result in results if result is not None]
 
-        await async_upsert_active_alert(alert_id, record)
-        if notified == 0:
-            logger.warning("No admins could be reached for alert!")
+        async with self._get_lock(alert_id):
+            for recipient, message_id in successes:
+                # JSON-loaded keys are strings; avoid duplicated recipient entries.
+                recipients = record.setdefault("recipients", {})
+                key = str(recipient)
+                ids = recipients.setdefault(key, [])
+                for previous in recipients.pop(recipient, []):
+                    if previous not in ids:
+                        ids.append(previous)
+                if message_id not in ids:
+                    ids.append(message_id)
+            first_success = not batch.get("delivered") and bool(successes)
+            complete = finish_attempt(batch, [recipient for recipient, _ in successes], utc_now())
+            if not batch.get("delivered") and batch["attempts"] % 3 == 0:
+                # Refresh routing after repeated total failure (e.g. a shift
+                # change or corrected recipient list).
+                batch["pending"] = None
+            if kind == "escalation" and first_success:
+                record["escalation_count"] = batch["round"]
+                record["last_escalated_at"] = utc_now().isoformat()
+                logger.info("Alert %s escalation #%d delivered", alert_id, batch["round"])
+
+            # An escalation must not stall forever on one unreachable agent
+            # after somebody got it. The next escalation includes all eligible
+            # recipients again; initial alerts keep retrying until handled.
+            partial_expired = (
+                kind == "escalation" and batch.get("delivered")
+                and batch["attempts"] >= PARTIAL_ESCALATION_MAX_ATTEMPTS
+            )
+            if complete or partial_expired:
+                record.pop(f"{kind}_delivery", None)
+            if not complete:
+                logger.warning(
+                    "Alert %s id=%s kind=%s remaining=%d attempts=%d next_at=%s",
+                    "partial_delivery" if partial_expired else "retry_scheduled",
+                    alert_id, kind, len(batch.get("pending") or []), batch["attempts"], batch["next_at"],
+                )
+
+            saved = await self._save_delivery(alert_id, record)
+
+        # Assignment may have won the race while transport was awaiting a
+        # response. Remove late DMs instead of resurrecting a claimed case.
+        if not saved and successes:
+            await asyncio.gather(
+                *(safe_delete_message(ctx.bot, recipient, mid) for recipient, mid in successes),
+                return_exceptions=True,
+            )
 
     @background_telegram
-    async def _nudge_if_unassigned(self, driver_id: int, ctx: ContextTypes.DEFAULT_TYPE):
-        alert_id = self._driver_last_alert.get(driver_id)
-        if not alert_id:
-            return
+    async def process_alert(self, ctx, alert_id, record, *, schedule):
         with self._state_lock:
-            record = self._alerts.get(alert_id)
-        if not record or record.get("taken_by") is not None:
-            return
-
-        now = utc_now()
-        last_nudge = self._last_nudge_at.get(alert_id)
-        if last_nudge and (now - last_nudge).total_seconds() < UNASSIGNED_NUDGE_COOLDOWN_SECONDS:
-            return
-        self._last_nudge_at[alert_id] = now
-
-        kb = self._make_kb(self._register_alert(alert_id))
-        text = (
-            "⚠️ <b>Case still unassigned!</b>\n\n"
-            f"👤 <b>Driver:</b> {esc_html(record.get('driver_name', '—'))} keeps reporting "
-            "this issue and no one has picked it up yet.\n"
-            f"📌 <b>Group:</b> {esc_html(record.get('group_name', '—'))}\n"
-            f"📝 <b>Issue:</b> {esc_html((record.get('text') or '—')[:200])}\n\n"
-            "Please assign it."
-        )
-
-        recipients = await asyncio.to_thread(lambda: get_on_shift_admins() or get_all_admins())
-
-        async def send_nudge(admin):
-            try:
-                sent = await safe_send_message(ctx.bot, admin["id"], text, reply_markup=kb)
-                if sent:
-                    record["recipients"].setdefault(admin["id"], []).append(sent.message_id)
-            except TelegramError as exc:
-                logger.warning("Could not nudge admin %s: %s", admin["id"], exc)
-
-        if recipients:
-            await asyncio.gather(*(send_nudge(a) for a in recipients), return_exceptions=True)
-
-        await async_upsert_active_alert(alert_id, record)
+            if alert_id in self._delivery_in_flight or record.get("taken_by") is not None:
+                return
+            self._delivery_in_flight.add(alert_id)
+        try:
+            async with self._delivery_slots:
+                now = utc_now()
+                if schedule:
+                    created = parse_timestamp(record.get("created_at"))
+                    if created and now - created >= timedelta(minutes=ESCALATION_FIRST_MINUTES):
+                        if not record.get("missed_checked"):
+                            await async_mark_missed(alert_id)
+                            record["missed_checked"] = True
+                        last = parse_timestamp(record.get("last_escalated_at"))
+                        count = int(record.get("escalation_count", 0))
+                        if (
+                            not record.get("escalation_delivery")
+                            and count < ESCALATION_MAX_ROUNDS
+                            and (last is None or now - last >= timedelta(minutes=ESCALATION_REPEAT_MINUTES))
+                        ):
+                            record["escalation_delivery"] = new_delivery(now, round=count + 1)
+                            if not await self._save_delivery(alert_id, record):
+                                return
+                            logger.info("Alert queued id=%s kind=escalation round=%s", alert_id, count + 1)
+                for kind in ("initial", "nudge", "escalation"):
+                    if record.get("taken_by") is not None:
+                        return
+                    batch = record.get(f"{kind}_delivery")
+                    if delivery_due(batch, utc_now(), parse_timestamp):
+                        await self._deliver_batch(ctx, alert_id, record, kind, batch)
+        finally:
+            with self._state_lock:
+                self._delivery_in_flight.discard(alert_id)
 
     # ── Assignment ────────────────────────────────────────────────────────────
 
