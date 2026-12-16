@@ -23,7 +23,7 @@ jobs:
   alert-delivery:
     runs-on: ubuntu-latest
     env:
-      DATA_DIR: ${{ runner.temp }}/kurtex-alert-delivery-tests
+      DATA_DIR: /tmp/kurtex-alert-delivery-tests
       BOT_TOKEN: '123456:TESTTOKEN'
     steps:
       - uses: actions/checkout@v4
