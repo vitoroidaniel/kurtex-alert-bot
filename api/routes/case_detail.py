@@ -1,5 +1,6 @@
 """Case details and expense resolution; existing serializers and access helpers are injected."""
 from flask import g, jsonify, request, session
+from time import perf_counter
 from backend.storage import case_store
 
 def register(app, logger, DataUnavailable, DATA_DIR, _using_default_snapshot, load_cases, normalize_case, serialize_case, _cached_case_intelligence_tags, _ki_case_id, fmt_dt, fmt_secs, _request_issue_categories, _workspace_can_move, _case_telegram_media, _normalize_case_notes, _current_viewer_role, _workspace_can_manage, _load_role_permissions, _workspace_actor_read, _request_expense_types=None):
@@ -8,6 +9,8 @@ def register(app, logger, DataUnavailable, DATA_DIR, _using_default_snapshot, lo
         if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
         case_id = request.args.get("id","").strip()
         if not case_id: return jsonify({"error":"no id"}), 400
+        started = perf_counter()
+        lookup_ms = serialize_ms = expense_ms = intelligence_ms = 0.0
         try:
             if _using_default_snapshot() and case_store._storage_dir().resolve() == DATA_DIR.resolve():
                 raw_case, ambiguous = case_store.get_case_or_prefix(case_id)
@@ -20,16 +23,24 @@ def register(app, logger, DataUnavailable, DATA_DIR, _using_default_snapshot, lo
                 matches = [c for c in cases if c["id"] == case_id]
                 if not matches: matches = [c for c in cases if c["id"].startswith(case_id)]
                 if len(matches) > 1: return jsonify({"error":"Ambiguous case ID. Use the full ID."}), 409
+            lookup_ms = (perf_counter() - started) * 1000
             for c in matches:
                 if c:
+                    phase_start = perf_counter()
                     data = serialize_case(c)
+                    serialize_ms = (perf_counter() - phase_start) * 1000
                     from backend.ai.fleet_expenses import resolve_case_expense
+                    phase_start = perf_counter()
                     data['expense_resolution'] = resolve_case_expense(c)
+                    expense_ms = (perf_counter() - phase_start) * 1000
+                    phase_start = perf_counter()
                     try:
                         ki_tags = _cached_case_intelligence_tags()
                         data["ki_tags"] = ki_tags.get(_ki_case_id(c), [])
                     except Exception:
                         data["ki_tags"] = []
+                    finally:
+                        intelligence_ms = (perf_counter() - phase_start) * 1000
                     viewer_role = _current_viewer_role(session["user"])
                     can_manage = _workspace_can_manage(c, session["user"])
                     data.update({
@@ -94,7 +105,11 @@ def register(app, logger, DataUnavailable, DATA_DIR, _using_default_snapshot, lo
                     if data["can_edit"]:
                         data["edit_base_fields"] = case_store.workspace_edit_base(c)
                     data["revision"] = workspace_revision(c)
-                    return jsonify(data)
+                    response = jsonify(data)
+                    total_ms = (perf_counter() - started) * 1000
+                    if total_ms >= 500:
+                        logger.warning("case_detail_slow total_ms=%.1f lookup_ms=%.1f serialize_ms=%.1f expense_ms=%.1f intelligence_ms=%.1f", total_ms, lookup_ms, serialize_ms, expense_ms, intelligence_ms)
+                    return response
             return jsonify({"error":"not found"}), 404
         except DataUnavailable:
             raise
