@@ -30,6 +30,8 @@ def register(app, logger, DataUnavailable, DATA_DIR, _using_default_snapshot, lo
                         data["ki_tags"] = ki_tags.get(_ki_case_id(c), [])
                     except Exception:
                         data["ki_tags"] = []
+                    viewer_role = _current_viewer_role(session["user"])
+                    can_manage = _workspace_can_manage(c, session["user"])
                     data.update({
                         "full_description": c.get("description",""),
                         "full_notes":       c.get("notes","") or "",
@@ -69,17 +71,17 @@ def register(app, logger, DataUnavailable, DATA_DIR, _using_default_snapshot, lo
                         "card_color": c.get("card_color") or "",
                         "workspace_notes": _normalize_case_notes(c.get("workspace_notes") or []),
                         "workspace_attachments": c.get("workspace_attachments") or [],
-                        "workspace_history": (c.get("workspace_history") or []) if _current_viewer_role(session["user"]) in ("developer", "super_admin") else [],
-                        "can_view_history": _current_viewer_role(session["user"]) in ("developer", "super_admin"),
+                        "workspace_history": (c.get("workspace_history") or []) if viewer_role in ("developer", "super_admin") else [],
+                        "can_view_history": viewer_role in ("developer", "super_admin"),
                         "is_test": bool(c.get("is_test") or c.get("is_testing")),
                         "test_marked_by_name": c.get("test_marked_by_name") or "",
                         "test_marked_at": fmt_dt(c.get("test_marked_at")),
-                        "can_toggle_test": _current_viewer_role(session["user"]) == "developer",
-                        "can_manage": _workspace_can_manage(c, session["user"]),
-                        "can_comment": (not bool(c.get("is_test") or c.get("is_testing"))) or (_current_viewer_role(session["user"]) == "developer"),
-                        "can_pin": _workspace_can_manage(c, session["user"]),
-                        "can_moderate": (_current_viewer_role(session["user"]) in ("developer", "super_admin")) and ((not bool(c.get("is_test") or c.get("is_testing"))) or (_current_viewer_role(session["user"]) == "developer")),
-                        "viewer_role": _current_viewer_role(session["user"]),
+                        "can_toggle_test": viewer_role == "developer",
+                        "can_manage": can_manage,
+                        "can_comment": (not bool(c.get("is_test") or c.get("is_testing"))) or (viewer_role == "developer"),
+                        "can_pin": can_manage,
+                        "can_moderate": (viewer_role in ("developer", "super_admin")) and ((not bool(c.get("is_test") or c.get("is_testing"))) or (viewer_role == "developer")),
+                        "viewer_role": viewer_role,
                         "viewer_id": str(session["user"]["id"]),
                     })
                     from backend.storage.case_store import case_delete_permissions, workspace_revision
