@@ -1,4 +1,7 @@
 """Case detail HTTP contract shared by the SQLite and PostgreSQL applications."""
+from time import perf_counter
+
+from backend.core.case_autosave import workspace_edit_base
 from flask import g, jsonify, request, session
 
 
@@ -52,19 +55,26 @@ def register_with_lookup(app, logger, data_unavailable, *, lookup_case, viewer, 
             return jsonify(error="no id"), 400
 
         try:
+            started = perf_counter()
             c, ambiguous = lookup_case(case_id)
+            looked_up = perf_counter()
             if ambiguous:
                 return jsonify(error="Ambiguous case ID. Use the full ID."), 409
             if not c:
                 return jsonify(error="not found"), 404
             role = viewer_role(user)
+            manage = can_manage(c, user)
+            before_serialization = perf_counter()
             data = serialize_case(c)
+            serialized = perf_counter()
             from backend.ai.fleet_expenses import resolve_case_expense
             data['expense_resolution'] = resolve_case_expense(c)
+            resolved = perf_counter()
             try:
                 data["ki_tags"] = intelligence_tags(c)
             except Exception:
                 data["ki_tags"] = []
+            tagged = perf_counter()
             data.update({
                 "full_description": c.get("description",""),
                 "full_notes":       c.get("notes","") or "",
@@ -109,9 +119,9 @@ def register_with_lookup(app, logger, data_unavailable, *, lookup_case, viewer, 
                 "test_marked_by_name": c.get("test_marked_by_name") or "",
                 "test_marked_at": format_date(c.get("test_marked_at")),
                 "can_toggle_test": role == "developer",
-                "can_manage": can_manage(c, user),
+                "can_manage": manage,
                 "can_comment": (not bool(c.get("is_test") or c.get("is_testing"))) or (role == "developer"),
-                "can_pin": can_manage(c, user),
+                "can_pin": manage,
                 "can_moderate": (role in ("developer", "super_admin")) and ((not bool(c.get("is_test") or c.get("is_testing"))) or (role == "developer")),
                 "viewer_role": role,
                 "viewer_id": str(user["id"]),
@@ -119,7 +129,17 @@ def register_with_lookup(app, logger, data_unavailable, *, lookup_case, viewer, 
             data["can_delete_board"], data["can_delete_permanent"] = delete_permissions(c, role)
             data["can_edit"] = can_edit(c, user)
             data["revision"] = revision(c)
-            return jsonify(data)
+            if data["can_edit"]:
+                data["edit_base_fields"] = workspace_edit_base(c)
+            response = jsonify(data)
+            total = perf_counter() - started
+            if total >= 0.5:
+                logger.warning(
+                    "case_detail_slow total_ms=%.1f lookup_ms=%.1f serialize_ms=%.1f expense_ms=%.1f intelligence_ms=%.1f",
+                    total * 1000, (looked_up - started) * 1000, (serialized - before_serialization) * 1000,
+                    (resolved - serialized) * 1000, (tagged - resolved) * 1000,
+                )
+            return response
         except data_unavailable:
             raise
         except Exception as exc:

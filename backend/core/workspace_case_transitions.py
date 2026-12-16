@@ -4,6 +4,7 @@ The HTTP layer authenticates the actor and validates the request payload.
 The repository owns row locking, persistence, notification delivery state and
 transaction boundaries. No database driver or application side effects here.
 """
+from backend.core.case_autosave import autosave_base_matches
 from backend.core.test_case_rules import TEST_LANE_STAGE
 
 def write_workspace(tx,actor,payload,case_id,*,now_iso,is_maintenance_report,
@@ -98,10 +99,20 @@ def write_workspace(tx,actor,payload,case_id,*,now_iso,is_maintenance_report,
             return case,False
         if payload["action"] == "reopen" and case.get("status") != "done" and not case.get("closed_at"):
             return case,False
-        if action != "set_test" and payload.get("revision") != workspace_revision(case):
+        stale_revision = action != "set_test" and payload.get("revision") != workspace_revision(case)
+        strict_edit = action == "edit" and payload.get("strict_base_fields") is True
+        if strict_edit:
+            if not workspace_can_edit(case, actor):
+                raise PermissionError("You do not have permission to edit this case.")
+            fields = payload.get("fields") or {}
+            if not autosave_base_matches(case, fields, payload.get("base_fields")):
+                raise ValueError("This report changed. Review the latest field values before saving again.")
+            if stale_revision and set(fields) & {"vehicle_type", "load_type"}:
+                raise ValueError("Equipment or load changed concurrently. Refresh before saving.")
+        if stale_revision:
             # Allow field-level atomic merge when editing non-overlapping fields, or fractional rank updates.
             can_merge = False
-            if action == "rank" or payload.get("allow_concurrent_move"):
+            if strict_edit or action == "rank" or payload.get("allow_concurrent_move"):
                 can_merge = True
             elif action == "edit" and isinstance(payload.get("base_fields"), dict):
                 from backend.ai.fleet_expenses import normalize_expenses
@@ -118,7 +129,7 @@ def write_workspace(tx,actor,payload,case_id,*,now_iso,is_maintenance_report,
                 raise ValueError("This report changed. Refresh its details before saving again.")
         if action not in ("reopen", "set_test") and (case.get("status") not in ("open", "assigned", "reported") or case.get("closed_at")):
             raise ValueError("This report is already closed.")
-        if action == "edit" and not workspace_can_edit(case, actor):
+        if action == "edit" and not strict_edit and not workspace_can_edit(case, actor):
             raise PermissionError("You do not have permission to edit this case.")
         if payload["action"] == "close":
             close_record(case)
@@ -311,10 +322,11 @@ def write_workspace(tx,actor,payload,case_id,*,now_iso,is_maintenance_report,
                 case.get("load_type") or (case.get("report_data") or {}).get("load", ""),
             )
             new_equipment = fields.get("vehicle_type", case.get("vehicle_type", ""))
-            if new_load == "Empty":
-                fields.update({key: "" for key in ("pickup", "delivery", "setpoint", "current_temp", "temp_recorder")})
-            elif new_load == "" or new_equipment != "reefer":
-                fields.update({key: "" for key in ("setpoint", "current_temp", "temp_recorder")})
+            if "load_type" in fields or "vehicle_type" in fields:
+                if new_load == "Empty":
+                    fields.update({key: "" for key in ("pickup", "delivery", "setpoint", "current_temp", "temp_recorder")})
+                elif new_load == "" or new_equipment != "reefer":
+                    fields.update({key: "" for key in ("setpoint", "current_temp", "temp_recorder")})
             edit_changes = []
             for key, new_val in fields.items():
                 if key == "expenses":
