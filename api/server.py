@@ -7332,6 +7332,36 @@ api_smart_lists, api_smart_list, api_smart_list_entries, api_smart_lists_history
 from api.routes.fleet_sheets import register as register_fleet_sheets
 register_fleet_sheets(app, _smart_lists_actor)
 
+
+def _team_schedule_actor(*, write: bool = False):
+    from backend.storage.user_store import get_user
+    actor = session.get("user") or {}
+    if not actor.get("id"):
+        return None, (jsonify({"error": "Sign in required"}), 401)
+    if write:
+        token = session.get("workspace_csrf", "")
+        if not getattr(g, "mobile_authenticated", False) and (
+            not token or not hmac.compare_digest(token, request.headers.get("X-Workspace-CSRF", ""))
+        ):
+            return None, (jsonify({"error": "Invalid CSRF token"}), 403)
+    stored = get_user(actor["id"])
+    if not stored:
+        return None, (jsonify({"error": "Session not authorized"}), 403)
+    role = _website_role(stored.get("role"))
+    if role not in ("developer", "super_admin", "manager", "admin", "administrator", "owner"):
+        return None, (jsonify({"error": "Manager or developer access required"}), 403)
+    return {
+        "id": str(actor["id"]),
+        "role": role,
+        "name": str(stored.get("name") or actor.get("name") or stored.get("username") or actor.get("username") or actor["id"]),
+    }, None
+
+
+from api.routes.team_schedule import register as _register_team_schedule
+api_team_schedule_overview, api_team_schedule_create_block, api_team_schedule_modify_block = _register_team_schedule(
+    app, _team_schedule_actor, chicago_now
+)
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     run_api_server()
