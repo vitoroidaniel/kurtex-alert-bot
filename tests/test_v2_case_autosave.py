@@ -54,6 +54,33 @@ class AutosaveHTTP(unittest.TestCase):
                     module.copy_and_verify(pg, {key: [] for key in module.TABLES}, name)
                     created.append(name)
                 prepare(pg, domain, folder)
+                from backend.infrastructure.postgres_board_configuration import PostgresBoardConfiguration
+                from backend.infrastructure.postgres_team_schedule import TeamSchedule
+                from backend.infrastructure.postgres_active_alerts import PostgresActiveAlerts
+                from backend.infrastructure.postgres_case_lifecycle import PostgresCaseLifecycle
+                config = PostgresBoardConfiguration(pg, domain, core)
+                schedule = TeamSchedule(config)
+                block = schedule.create_block(dict(user_name="Test", start_date="2026-12-15"))
+                self.assertEqual(schedule.list_blocks("2026-12-15", "2026-12-16"), [block])
+                self.assertEqual(schedule.update_block(block["id"], {"title": "Duty"})["title"], "Duty")
+                self.assertTrue(schedule.delete_block(block["id"]))
+                with self.assertRaises(PermissionError):
+                    config.change_expense_types("POST", {"name": "Fuel"}, actor)
+                config.change_expense_types("POST", {"name": "Fuel"}, dict(actor, role="super_admin"))
+                self.assertIn("Fuel", config.expense_types())
+                cases = PostgresCaseLifecycle(pg, domain, core, is_maintenance_report=lambda *_: False)
+                queue = PostgresActiveAlerts(pg, suffix)
+                def deliver(record):
+                    return cases.create_case("telegram", "Driver", "", "Group", "Help", alert_record=record)
+                with self.assertRaises(ValueError):
+                    deliver("invalid")
+                self.assertIsNone(cases.get_case("telegram"))
+                with ThreadPoolExecutor(2) as pool:
+                    self.assertEqual(sum(map(bool, pool.map(deliver, [{}, {}]))), 1)
+                self.assertIn("telegram", queue.load_active_alerts())
+                self.assertTrue(queue.save_unassigned_alert_delivery("telegram", {}))
+                cases.assign_case("telegram", 13, "Synthetic", "")
+                self.assertFalse(queue.save_unassigned_alert_delivery("telegram", {}))
                 workspace = PostgresWorkspace(pg, domain, core)
                 with pg.transaction() as conn:
                     PostgresWorkspaceTransaction(conn, domain, core).save(

@@ -44,7 +44,7 @@ def register(app, logger, DataUnavailable, DATA_DIR, _using_default_snapshot, lo
 def register_with_lookup(app, logger, data_unavailable, *, lookup_case, viewer, serialize_case,
                          viewer_role, intelligence_tags, format_date, format_duration, issue_categories,
                          can_move, telegram_media, normalize_notes, can_manage, delete_permissions,
-                         can_edit, revision):
+                         can_edit, revision, expense_types=None):
     @app.get("/api/case")
     def api_case_detail():
         user = viewer()
@@ -92,6 +92,7 @@ def register_with_lookup(app, logger, data_unavailable, *, lookup_case, viewer, 
                 "issue_category":   data.get("issue_category", ""),
                 "issue_category_source": data.get("issue_category_source", ""),
                 "issue_categories": issue_categories(),
+                **({"expense_types": expense_types()} if expense_types else {}),
                 "board_stage":      c.get("board_stage", ""),
                 "shop_info":        c.get("shop_info", ""),
                 "amount":           c.get("amount", ""),

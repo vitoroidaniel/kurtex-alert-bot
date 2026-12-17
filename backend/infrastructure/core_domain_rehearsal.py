@@ -40,7 +40,21 @@ def run():
         snapshot(source/"kurtex.sqlite3",path)
         original=checksum(path)
         manifest=target/"manifest.json"
-        manifest.write_text(json.dumps({"files":[{"name":path.name,"size":path.stat().st_size,"sha256":original}]}))
+        import sqlite3
+        from contextlib import closing
+        from backend.infrastructure.core_domain_migration import SCHEDULE_SOURCE
+        schedule=target/SCHEDULE_SOURCE
+        with closing(sqlite3.connect(schedule)) as c:
+            c.execute("CREATE TABLE ts_member_colors(user_id TEXT PRIMARY KEY,user_name TEXT,color TEXT)")
+            c.execute("CREATE TABLE ts_blocks(id TEXT PRIMARY KEY,user_id TEXT,user_name TEXT,title TEXT,"
+                      "shift_kind TEXT,start_date TEXT,end_date TEXT,start_time TEXT,end_time TEXT,color TEXT,"
+                      "note TEXT,created_by TEXT,created_at TEXT,updated_at TEXT)")
+            c.execute("INSERT INTO ts_member_colors VALUES('101','QA','sky')")
+            c.execute("INSERT INTO ts_blocks VALUES('qa','101','QA','Duty','day','2026-12-10','2026-12-10',"
+                      "'08:00','16:00','sky','','QA',?,?)",(now,now))
+            c.commit()
+        manifest.write_text(json.dumps({"files":[{"name":p.name,"size":p.stat().st_size,"sha256":checksum(p)}
+                                                 for p in (path,schedule)]}))
         records=load(target,manifest)
         schema="kurtex_core_"+uuid.uuid4().hex
         assert all(len(x)>0 for x in records.values())

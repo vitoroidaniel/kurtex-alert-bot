@@ -124,6 +124,9 @@ def register(app, load_cases, is_history_test_case, is_test_group_name, serializ
             existing.get("oem_numbers") or [],
             limit=8,
         )
-        return jsonify({"ok": True, "items": items, "total": len(items)})
+        from backend.ai.parts_fleet_costs import matched_expense_lines
+        return jsonify(ok=True, items=items, total=len(items),
+                       matched_expense_lines=matched_expense_lines(items,existing.get("part_number") or ""))
+
 
     return (_find_cases_by_part_numbers, api_parts_manual_similar_cases_query, api_parts_manual_similar_cases,)

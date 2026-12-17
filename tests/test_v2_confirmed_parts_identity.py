@@ -18,6 +18,12 @@ class ConfirmedPartsIdentityTests(unittest.TestCase):
                 self.assertEqual(lookup.confirmed_identity(code, "Oil Filter"), identity)
         self.assertIsNone(lookup.confirmed_identity("SAK0431979"))
 
+    def test_exact_product_evidence(self):
+        exact={"title":"S-25395 Leveling Valve"}
+        rows=[exact,{"title":"S-253959 Leveling Valve"},{"title":"S-25395 Brake Chamber"},
+              {"title":"S-25395 Leveling Valve","url":"https://example.org/search?q=S-25395"}]
+        self.assertEqual(lookup.exact_identity_evidence("S-25395",rows,"Leveling Valve"),[exact])
+
     def test_exact_code_does_not_override_conflicting_photo_family(self):
         photo = {
             "image_url": "https://cdn.example.com/S-25395.jpg",

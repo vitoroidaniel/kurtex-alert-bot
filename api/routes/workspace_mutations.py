@@ -13,7 +13,7 @@ from backend.core.issue_categories import infer_issue_category
 
 def register(app,logger,*,actor_lookup,issue_categories,allowed_stage,users,
              resolve_active_agent,serialize_case,normalize_notes,workspace_revision,
-             write_case,undo_case):
+             write_case,undo_case,expense_options=None):
     @app.route("/api/workspace/cases", methods=["POST"])
     @app.route("/api/workspace/cases/<case_id>", methods=["PATCH"])
     def api_workspace_write(case_id=None):
@@ -332,7 +332,8 @@ def register(app,logger,*,actor_lookup,issue_categories,allowed_stage,users,
                                 raise ValueError("Enter a valid amount (for example, 125.50).")
                     normalized_expenses = None
                     if "expenses" in fields:
-                        normalized_expenses = normalize_expenses(fields["expenses"], strict=True)
+                        normalized_expenses = normalize_expenses(fields["expenses"], strict=True,
+                            allowed_types=expense_options(case_id) if expense_options else None)
                     if "load_type" in fields and fields["load_type"] not in (
                         "",
                         "JBS Load",

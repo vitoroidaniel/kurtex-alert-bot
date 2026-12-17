@@ -10,6 +10,7 @@ from psycopg import sql
 from backend.core.app_time import utc_now
 from backend.infrastructure.postgres_case_persistence import CasePersistence
 from backend.core.board_lane_rules import BUILTIN_STAGES, _sanitize_custom_lanes
+from backend.core.expense_options import EXPENSE_TYPES_KEY, MANAGERS, _sanitize_expense_types, change_options
 from backend.core.issue_categories import DEFAULT_ISSUE_CATEGORIES, _sanitize_issue_categories
 
 ORDER = "workspace_manual_order_v1"
@@ -18,7 +19,7 @@ DELETED = "workspace_deleted_builtin_lanes_v1"
 LABELS = "workspace_lane_labels_v1"
 COLORS = "workspace_lane_colors_v1"
 CATEGORIES = "workspace_issue_categories_v1"
-KEYS = (ORDER, CUSTOM, DELETED, LABELS, COLORS, CATEGORIES)
+KEYS = (ORDER, CUSTOM, DELETED, LABELS, COLORS, CATEGORIES, EXPENSE_TYPES_KEY)
 BUILTIN_NAMES = dict(zip(BUILTIN_STAGES, ("JBS Plant", "Meijer", "Dealer / Shop", "Monitoring", "To Yard", "At Yard", "Test")))
 
 
@@ -88,6 +89,7 @@ class PostgresBoardConfiguration:
                             if LABEL.fullmatch(k) and " ".join(str(v or "").split())},
             "lane_colors": {k: str(v).strip() for k,v in colors.items()
                             if LABEL.fullmatch(k) and re.fullmatch(r"#[0-9a-fA-F]{6}", str(v or "").strip())},
+            "expense_types": _sanitize_expense_types(value(EXPENSE_TYPES_KEY, None)),
             "issue_categories": _sanitize_issue_categories(value(CATEGORIES, list(DEFAULT_ISSUE_CATEGORIES))),
         }
 
@@ -229,6 +231,25 @@ class PostgresBoardConfiguration:
                 raise ValueError("Invalid lane update.")
             self._bump(conn)
             return {**result,"custom_lanes":lanes,"deleted_builtin_lanes":deleted,"lane_labels":labels,"lane_colors":colors}
+
+    def expense_types(self):
+        with self.pg.transaction(read_only=True) as conn:
+            row=conn.execute(sql.SQL("SELECT data_json FROM {} WHERE key=%s").format(self.state),
+                             (EXPENSE_TYPES_KEY,)).fetchone()
+            return _sanitize_expense_types(json.loads(row["data_json"]) if row else None)
+
+    def change_expense_types(self, method, data, actor):
+        if actor.get("role") not in MANAGERS:
+            raise PermissionError("Manager or developer access required.")
+        if not isinstance(data,dict):
+            raise ValueError("Invalid expense options.")
+        with self.pg.transaction() as conn:
+            lock_board(conn,self.core)
+            version,raw=self._records(conn).get(EXPENSE_TYPES_KEY,(0,None))
+            result=change_options(_sanitize_expense_types(raw),method,data)
+            self._store(conn,EXPENSE_TYPES_KEY,version+1,result)
+            self._bump(conn)
+            return result
 
     def change_categories(self, method, data, *, actor):
         if actor.get("role") not in ("super_admin", "developer"):

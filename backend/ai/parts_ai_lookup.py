@@ -474,6 +474,31 @@ def confirmed_identity(part_number, name=""):
     return (name if compatible else canonical, category)
 
 
+def exact_identity_evidence(part_number, rows, name=""):
+    """Reject search/listing noise and accessory pages before AI sees them."""
+    if not part_number:
+        return list(rows or [])
+    expected = _component_families(name)
+    out = []
+    for row in rows or []:
+        title = str(row.get("title") or "")
+        url = str(row.get("url") or "")
+        if not title or _is_category_or_search_url(url) or _PHOTO_OFF_TOPIC.search(title):
+            continue
+        if not (_photo_code_match(part_number, title) or
+                _photo_code_match(part_number, urlparse(url).path)):
+            continue
+        actual = _component_families(title)
+        if expected and actual and expected.isdisjoint(actual):
+            continue
+        if name and normalize_part_number(name) != normalize_part_number(part_number) and _is_mismatched_accessory(name, title):
+            continue
+        if not name and re.search(r"\b(?:fits|compatible with|replacement for|for use with)\b", title, re.I):
+            continue
+        out.append(row)
+    return out
+
+
 def photo_matches_product(photo: dict, part_number: str, name: str = "", manufacturer: str = "") -> bool:
     if not isinstance(photo, dict):
         return False
@@ -1429,6 +1454,8 @@ def enrich_part_with_ai(
         if img_fut:
             photos, img_provider = img_fut.result()
 
+    web_results = exact_identity_evidence(pn, web_results, nm)
+    shopping_results = exact_identity_evidence(pn, shopping_results, nm)
     # Prepend verified product photos parsed directly from user-submitted links
     combined_photos: list[dict] = []
     seen_photo_urls: set[str] = set()

@@ -80,6 +80,29 @@ def register(app,services):
             return None, (jsonify(error="Access denied."), 403)
         return actor, None
 
+    @app.route("/api/workspace/expense-types",methods=["GET","POST","PUT","PATCH","DELETE"])
+    def api_native_workspace_expense_types():
+        from backend.core.expense_options import MANAGERS
+        actor,error=read_actor() if request.method=="GET" else actor_lookup()
+        if error:return error
+        try:
+            options=configuration.expense_types() if request.method=="GET" else configuration.change_expense_types(
+                request.method,request.get_json(silent=True),actor)
+            return jsonify(ok=True,expense_types=options,can_manage=actor["role"] in MANAGERS)
+        except PermissionError as exc:
+            return jsonify(error=str(exc)),403
+        except ValueError as exc:
+            return jsonify(error=str(exc)),400
+
+    def expense_options_for_case(case_id):
+        options=configuration.expense_types()
+        if case_id:
+            case,ambiguous=lookup_case(case_id)
+            if case and not ambiguous:
+                options.extend(item["type"] for item in case.get("expenses") or []
+                               if isinstance(item,dict) and isinstance(item.get("type"),str))
+        return options
+
     @app.get("/api/workspace/agents")
     def api_native_workspace_agents():
         actor, error = read_actor()
@@ -307,7 +330,7 @@ def register(app,services):
         app, app.logger, DataUnavailable, lookup_case=lookup_case,
         viewer=lambda: g.native_actor, serialize_case=lambda case: case_serializer(g.native_actor)(case),
         viewer_role=lambda actor: actor["role"], intelligence_tags=lambda _case: [],
-        format_date=fmt_dt, format_duration=fmt_secs, issue_categories=categories,
+        format_date=fmt_dt, format_duration=fmt_secs, issue_categories=categories, expense_types=configuration.expense_types,
         can_move=can_move, telegram_media=telegram_media_metadata, normalize_notes=normalize_notes,
         can_manage=can_manage, delete_permissions=lambda case, _role: delete_permissions(case, g.native_actor),
         can_edit=workspace_can_edit, revision=workspace_revision,
@@ -331,7 +354,7 @@ def register(app,services):
                 return jsonify(error="Manager access required for full export."),403
 
     workspace_mutations.register(app,app.logger,actor_lookup=actor_lookup,
-        issue_categories=categories,allowed_stage=allowed_stage,
+        issue_categories=categories,expense_options=expense_options_for_case,allowed_stage=allowed_stage,
         users=services.roster.get_all_user_dicts,resolve_active_agent=active_agent,
         serialize_case=lambda case:case_serializer(g.native_actor)(case),
         normalize_notes=normalize_notes,
