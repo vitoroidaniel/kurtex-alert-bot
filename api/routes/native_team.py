@@ -14,6 +14,20 @@ def register(app,services):
         if actor["role"] not in ("developer","super_admin"):return None,(jsonify(error="Access denied."),403)
         return actor,None
 
+    from api.routes import team_schedule
+    from backend.core.app_time import chicago_now
+    from backend.infrastructure.postgres_team_schedule import TeamSchedule
+
+    def schedule_actor(*,write=False):
+        actor=getattr(g,"native_actor",None)
+        if not actor: return None,(jsonify(error="Sign in required"),401)
+        if actor.get("role") not in ("developer","super_admin","admin","manager"):
+            return None,(jsonify(error="Manager or developer access required"),403)
+        return actor,None
+
+    team_schedule.register(app,schedule_actor,chicago_now,services.roster.get_all_user_dicts,
+                           TeamSchedule(services.board_configuration))
+
     def change(actor,method,uid,data):
         try:return jsonify(team.change(actor,method,uid,data))
         except PermissionError as exc:return jsonify(error=str(exc)),403

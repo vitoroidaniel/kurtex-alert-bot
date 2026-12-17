@@ -42,6 +42,11 @@ def _sync(group,name):
     return invoke
 
 async_create_case=_async("lifecycle","create_case")
+async def async_create_alert_case(case_id,driver_name,driver_username,group_name,description,alert_record):
+    return await async_create_case(case_id,driver_name,driver_username,group_name,description,
+                                   alert_record=alert_record)
+
+async_save_unassigned_alert_delivery=_async("alerts","save_unassigned_alert_delivery")
 async_assign_case=_async("lifecycle","assign_case")
 async_get_case=_async("lifecycle","get_case")
 async_save_maintenance_report=_async("lifecycle","save_maintenance_report")

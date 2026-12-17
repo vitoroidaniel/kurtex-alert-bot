@@ -19,6 +19,7 @@ from backend.storage.migration_inventory import inventory
 def preflight(report):
     expected = {"kurtex.sqlite3", "kurtex-smart-lists.sqlite3", security.SOURCE, *ai.SOURCES, *auxiliary.SOURCES}
     actual = {d["name"] for d in report["databases"]}
+    if core.SCHEDULE_SOURCE in actual:expected.add(core.SCHEDULE_SOURCE)
     if actual != expected:
         raise ValueError("Snapshot coverage mismatch; missing=" +
                          ",".join(sorted(expected - actual)) + "; unmapped=" +

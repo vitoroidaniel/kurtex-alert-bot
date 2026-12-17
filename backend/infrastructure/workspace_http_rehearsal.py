@@ -398,6 +398,7 @@ def verify_native_login(pg, cases_schema, core_schema, security_schema, aux_sche
         with ThreadPoolExecutor(max_workers=8) as pool:
             outcomes=list(pool.map(lambda _:services.security.attempt("synthetic-shared-quota",limit=5,seconds=60),range(20)))
         assert sum(outcomes)==5
+    services.board_configuration = PostgresBoardConfiguration(pg,cases_schema,core_schema)
     verify_team(pg,services,cases_schema)
 
 
@@ -409,7 +410,8 @@ def verify_team(pg,services,cases_schema):
     services.roster.add_user(104,"Synthetic Developer","qa_dev","developer")
     app=Flask(__name__)
     app.config.update(TESTING=True,SECRET_KEY=secrets.token_urlsafe(32))
-    allow=(("POST","api_native_team_users"),("PATCH","api_native_team_user"),("DELETE","api_native_team_user"),
+    allow=(("POST","api_team_schedule_create_block"),("PUT","api_team_schedule_modify_block"),
+           ("DELETE","api_team_schedule_modify_block"),("POST","api_native_team_users"),("PATCH","api_native_team_user"),("DELETE","api_native_team_user"),
            ("PUT","api_native_team_permissions"),("POST","api_shifts"),("PATCH","api_shift_item"),
            ("DELETE","api_shift_item"),("PUT","api_shift_user_assignments"))
     register_session_guard(app,services,test_writes=allow)
@@ -430,6 +432,13 @@ def verify_team(pg,services,cases_schema):
     agent,ah,_=signed(101)
     manager,mh,_=signed(102)
     dev,dh,_=signed(104)
+    schedule="/api/team-schedule"
+    require_status(agent.get(schedule),403)
+    require_status(manager.get(schedule+"?month=2026-12"),200)
+    require_status(manager.post(schedule+"/blocks",json={}),403)
+    block=require_status(manager.post(schedule+"/blocks",headers=mh,
+        json={"user_name":"Synthetic","start_date":"2026-12-16"}),201)["block"]
+    require_status(manager.delete(schedule+"/blocks/"+block["id"],headers=mh),200)
     users="/api/developer/users"
     require_status(agent.get(users),403)
     require_status(manager.get(users),200)

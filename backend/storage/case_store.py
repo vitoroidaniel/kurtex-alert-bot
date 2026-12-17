@@ -199,7 +199,9 @@ def create_case(
     driver_username: Optional[str],
     group_name: str,
     description: str,
-) -> dict:
+    *,
+    alert_record: Optional[dict] = None,
+) -> Optional[dict]:
     case = {
         "id":              case_id,
         "driver_name":     driver_name,
@@ -220,7 +222,13 @@ def create_case(
     if should_auto_move_to_test_lane(case):
         case["board_stage"] = TEST_LANE_STAGE
     with db.write_tx(_storage_dir()) as conn:
+        if alert_record is not None and conn.execute(
+            "SELECT 1 FROM cases WHERE id=?", (case_id,)
+        ).fetchone():
+            return None
         _upsert_case_row(conn, case)
+        if alert_record is not None:
+            _upsert_active_alert_row(conn, case_id, alert_record)
     logger.info("Case %s created", case_id)
     return case
 
@@ -558,27 +566,40 @@ def _serialize_alert_record(record: dict) -> dict:
     return r
 
 
-def upsert_active_alert(alert_id: str, record: dict) -> None:
+def _upsert_active_alert_row(conn: sqlite3.Connection, alert_id: str, record: dict) -> None:
     rec = _serialize_alert_record(record)
     tb = rec.get("taken_by")
     tb_id = int(tb[0]) if isinstance(tb, (list, tuple)) and tb else None
+    conn.execute(
+        """INSERT INTO active_alerts(alert_id, created_at, taken_by_id, data_json, updated_at)
+           VALUES(?,?,?,?,?)
+           ON CONFLICT(alert_id) DO UPDATE SET
+               created_at=excluded.created_at,
+               taken_by_id=excluded.taken_by_id,
+               data_json=excluded.data_json,
+               updated_at=excluded.updated_at""",
+        (
+            str(alert_id), str(rec.get("created_at") or ""), tb_id,
+            json.dumps(rec, separators=(",", ":"), default=str), now_iso(),
+        ),
+    )
+
+
+def upsert_active_alert(alert_id: str, record: dict) -> None:
     with db.write_tx(_storage_dir()) as conn:
-        conn.execute(
-            """INSERT INTO active_alerts(alert_id, created_at, taken_by_id, data_json, updated_at)
-               VALUES(?,?,?,?,?)
-               ON CONFLICT(alert_id) DO UPDATE SET
-                   created_at=excluded.created_at,
-                   taken_by_id=excluded.taken_by_id,
-                   data_json=excluded.data_json,
-                   updated_at=excluded.updated_at""",
-            (
-                str(alert_id),
-                str(rec.get("created_at") or ""),
-                tb_id,
-                json.dumps(rec, separators=(",", ":"), default=str),
-                now_iso(),
-            ),
-        )
+        _upsert_active_alert_row(conn, alert_id, record)
+
+
+def save_unassigned_alert_delivery(alert_id: str, record: dict) -> bool:
+    """Do not resurrect an alert after the dashboard or an agent claims/closes it."""
+    with db.write_tx(_storage_dir()) as conn:
+        case = conn.execute(
+            "SELECT status, agent_id FROM cases WHERE id=?", (alert_id,)
+        ).fetchone()
+        if not case or case["status"] not in ("open", "missed") or case["agent_id"] is not None:
+            return False
+        _upsert_active_alert_row(conn, alert_id, record)
+        return True
 
 
 def delete_active_alert(alert_id: str) -> None:

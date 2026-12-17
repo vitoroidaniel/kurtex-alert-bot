@@ -36,10 +36,37 @@ OPTIONAL={"security_events"}
 # Presence contains live session identifiers and drafts; expire it during future cutover.
 EPHEMERAL={"workspace_presence"}
 
+SCHEDULE_SOURCE="kurtex-team-schedule.sqlite3"
+SCHEDULE={
+    "ts_blocks":(fields("id user_id user_name title shift_kind start_date end_date start_time end_time color note created_by created_at updated_at"),("id",)),
+    "ts_member_colors":(fields("user_id user_name color"),("user_id",)),
+}
+TABLES.update(SCHEDULE)
+
+
+def schedule_rows(root,databases):
+    source=next((d for d in databases if d["name"]==SCHEDULE_SOURCE),None)
+    if source is None:
+        return {name:[] for name in SCHEDULE}
+    tables={t["name"]:t for t in source["tables"]}
+    if set(tables)!=set(SCHEDULE):raise ValueError("Unexpected schedule tables")
+    rows={}
+    path=root/SCHEDULE_SOURCE
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
+        for name,(cols,keys) in SCHEDULE.items():
+            if {c["name"] for c in tables[name]["columns"]}!={k for k,_ in cols}:
+                raise ValueError("Unexpected schedule columns")
+            columns=",".join(identifier(k) for k,_ in cols)
+            rows[name]=list(db.execute("SELECT "+columns+" FROM "+identifier(name)+" ORDER BY "+identifier(keys[0])+" COLLATE BINARY"))
+    if checksum(path)!=source["sha256"]:raise ValueError("Schedule snapshot changed")
+    return rows
+
+
 def load(directory,manifest):
     if manifest is None:raise ValueError("Verified manifest required")
     root=Path(directory)
-    core=next(x for x in inventory(root,manifest)["databases"] if x["name"]=="kurtex.sqlite3")
+    databases=inventory(root,manifest)["databases"]
+    core=next(x for x in databases if x["name"]=="kurtex.sqlite3")
     source={t["name"]:t for t in core["tables"]}
     from backend.infrastructure.case_domain_migration import TABLES as CASE_TABLES
     from backend.infrastructure.sheets_migration import FLEET, EPHEMERAL as SHEET_EPHEMERAL
@@ -47,10 +74,12 @@ def load(directory,manifest):
     unmapped=set(source)-set(TABLES)-set(CASE_TABLES)-set(FLEET)-set(PARTS)-EPHEMERAL-SHEET_EPHEMERAL
     # Future schema additions must be reviewed, rather than silently excluded.
     if unmapped:raise ValueError("Unmapped core tables: "+",".join(sorted(unmapped)))
-    result={}
+    if set(source)&set(SCHEDULE):raise ValueError("Schedule tables in unexpected database")
+    result=schedule_rows(root,databases)
     with closing(sqlite3.connect((root/"kurtex.sqlite3").resolve().as_uri()+"?mode=ro&immutable=1",uri=True)) as c:
         c.execute("PRAGMA query_only=ON")
         for name,(cols,keys) in TABLES.items():
+            if name in SCHEDULE: continue
             if name not in source:
                 if name in OPTIONAL:result[name]=[];continue
                 raise ValueError("Missing core table: "+name)

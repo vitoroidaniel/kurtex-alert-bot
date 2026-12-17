@@ -44,7 +44,7 @@ class PostgresCaseLifecycle:
         with self.pg.transaction(read_only=True) as conn:
             return self._get(conn,case_id)
 
-    def create_case(self,case_id,driver_name,driver_username,group_name,description):
+    def create_case(self,case_id,driver_name,driver_username,group_name,description,*,alert_record=None):
         if not isinstance(case_id,str) or not 1<=len(case_id)<=160:
             raise ValueError("Invalid case ID")
         case={"id":case_id,"driver_name":driver_name,"driver_username":driver_username,
@@ -58,11 +58,17 @@ class PostgresCaseLifecycle:
             # Serialize retries by case ID, including the case's initial insertion.
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",("case:"+case_id,))
             existing=self._get(conn,case_id,True)
+            if existing and alert_record is not None:
+                return None
             if existing:
                 if any(existing.get(k)!=case[k] for k in ("driver_name","driver_username","group_name","description")):
                     raise ValueError("Case ID already exists with different source fields")
                 return existing
             self.persistence.save(conn,case,create=True,event="create")
+            if alert_record is not None:
+                from backend.infrastructure.postgres_active_alerts import PostgresActiveAlerts
+                queue=PostgresActiveAlerts(self.pg,self.core_schema.removeprefix("kurtex_core_"))
+                queue._store(conn,case_id,alert_record)
         return case
 
     def assign_case(self,case_id,agent_id,agent_name,agent_username,allow_reassign=False):
