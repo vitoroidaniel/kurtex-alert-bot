@@ -149,6 +149,61 @@ class TeamScheduleStoreTest(unittest.TestCase):
                 "Dev",
             )
 
+    def test_member_pay_rate_upsert_list_delete_and_validation(self):
+        from backend.storage import team_schedule_store as store
+
+        self.assertEqual(store.list_member_rates(), {})
+
+        saved = store.upsert_member_rate(
+            "101",
+            {"user_name": "Alex Rivera", "pay_mode": "hourly", "rate": 21.5, "night_rate": 25.25},
+            actor_name="Daniel",
+        )
+        self.assertEqual(saved["user_id"], "101")
+        self.assertEqual(saved["pay_mode"], "hourly")
+        self.assertEqual(saved["rate"], 21.5)
+        self.assertEqual(saved["night_rate"], 25.25)
+        self.assertEqual(saved["updated_by"], "Daniel")
+
+        rates = store.list_member_rates()
+        self.assertEqual(rates["101"]["rate"], 21.5)
+        self.assertEqual(rates["101"]["night_rate"], 25.25)
+
+        # Switch to per_shift and clear night_rate
+        updated = store.upsert_member_rate(
+            "101",
+            {"user_name": "Alex Rivera", "pay_mode": "per_shift", "rate": 160, "night_rate": ""},
+            actor_name="Maria",
+        )
+        self.assertEqual(updated["pay_mode"], "per_shift")
+        self.assertEqual(updated["rate"], 160.0)
+        self.assertIsNone(updated["night_rate"])
+
+        # Validation rejects invalid mode, missing/negative/bool/NaN/oversized rates
+        for bad in [
+            {"pay_mode": "hourly"},
+            {"pay_mode": "hourly", "rate": ""},
+            {"pay_mode": "weekly", "rate": 500},
+            {"pay_mode": "hourly", "rate": -5},
+            {"pay_mode": "hourly", "rate": True},
+            {"pay_mode": "hourly", "rate": "abc"},
+            {"pay_mode": "hourly", "rate": 200000},
+            {"pay_mode": "hourly", "rate": 20, "night_rate": -1},
+        ]:
+            with self.assertRaises(ValueError):
+                store.upsert_member_rate("101", bad, actor_name="Daniel")
+
+        # Long custom member slug stays <= 80 chars so rate keys match block user_ids
+        long_block = store.create_block(
+            {"user_name": "A" * 80, "start_date": "2026-12-16", "end_date": "2026-12-16"},
+            actor_name="Daniel",
+        )
+        self.assertLessEqual(len(long_block["user_id"]), 80)
+
+        self.assertTrue(store.delete_member_rate("101"))
+        self.assertFalse(store.delete_member_rate("101"))
+        self.assertEqual(store.list_member_rates(), {})
+
 
 class TeamScheduleApiTest(unittest.TestCase):
     def setUp(self):
@@ -318,6 +373,62 @@ class TeamScheduleApiTest(unittest.TestCase):
         dl = self.client.delete(f"/api/team-schedule/blocks/{b1['id']}", headers=hdr)
         self.assertEqual(dl.status_code, 200)
         self.assertEqual(self.client.delete(f"/api/team-schedule/blocks/{b1['id']}", headers=hdr).status_code, 404)
+
+    def test_member_rates_api_auth_csrf_and_persistence(self):
+        # Unauthenticated & regular agent blocked
+        self.assertEqual(self.client.put("/api/team-schedule/rates/101", json={"pay_mode": "hourly", "rate": 20}).status_code, 401)
+        self._login(101, "Alex Rivera", "agent")
+        self.assertEqual(
+            self.client.put(
+                "/api/team-schedule/rates/101",
+                json={"pay_mode": "hourly", "rate": 20},
+                headers={"X-Workspace-CSRF": "csrf-ok"},
+            ).status_code,
+            403,
+        )
+
+        # Manager missing CSRF blocked; with CSRF persists and appears in GET /api/team-schedule
+        self._login(102, "Maria Popescu", "super_admin")
+        hdr = {"X-Workspace-CSRF": "csrf-ok"}
+        self.assertEqual(self.client.put("/api/team-schedule/rates/101", json={"pay_mode": "hourly", "rate": 20}).status_code, 403)
+        self.assertEqual(
+            self.client.put("/api/team-schedule/rates/101", json={"pay_mode": "invalid", "rate": 20}, headers=hdr).status_code,
+            400,
+        )
+
+        res = self.client.put(
+            "/api/team-schedule/rates/101",
+            json={"user_name": "Alex Rivera", "pay_mode": "hourly", "rate": 22.5, "night_rate": 26},
+            headers=hdr,
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.get_json()["rate"]["rate"], 22.5)
+        self.assertEqual(res.get_json()["rate"]["night_rate"], 26.0)
+
+        ov = self.client.get("/api/team-schedule?month=2026-12")
+        self.assertEqual(ov.status_code, 200)
+        rates = ov.get_json()["rates"]
+        self.assertEqual(rates["101"]["pay_mode"], "hourly")
+        self.assertEqual(rates["101"]["rate"], 22.5)
+
+        # DELETE clears saved rate
+        dl = self.client.delete("/api/team-schedule/rates/101", headers=hdr)
+        self.assertEqual(dl.status_code, 200)
+        self.assertEqual(self.client.get("/api/team-schedule?month=2026-12").get_json()["rates"], {})
+
+        # Non-URL-safe user_id (containing '/') works cleanly via body/query fallback route
+        exotic = self.client.put(
+            "/api/team-schedule/rates",
+            json={"user_id": "team/a?1", "user_name": "Slash Member", "pay_mode": "hourly", "rate": 0, "night_rate": 25},
+            headers=hdr,
+        )
+        self.assertEqual(exotic.status_code, 200)
+        self.assertEqual(exotic.get_json()["rate"]["user_id"], "team/a?1")
+        self.assertEqual(exotic.get_json()["rate"]["rate"], 0.0)
+        self.assertEqual(exotic.get_json()["rate"]["night_rate"], 25.0)
+        exotic_del = self.client.delete("/api/team-schedule/rates?user_id=team%2Fa%3F1", headers=hdr)
+        self.assertEqual(exotic_del.status_code, 200)
+        self.assertTrue(exotic_del.get_json()["deleted"])
 
 
 if __name__ == "__main__":

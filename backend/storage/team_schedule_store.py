@@ -1,6 +1,7 @@
 """Persistent SQLite storage for Kurtex Team Schedule on the backend DATA_DIR volume."""
 from __future__ import annotations
 
+import math
 import os
 import re
 import secrets
@@ -40,6 +41,8 @@ KIND_DEFAULT_SUFFIX = {
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 MAX_BLOCK_SPAN_DAYS = 90
+VALID_PAY_MODES = frozenset({"hourly", "per_shift"})
+MAX_PAY_RATE = 100000.0
 
 _INIT_LOCK = threading.Lock()
 _INIT_PATHS: set[str] = set()
@@ -85,7 +88,7 @@ def _pick_color(seed: str) -> str:
 
 
 def _slug_member_id(name: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+    slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:73]
     return "member:" + (slug or secrets.token_hex(4))
 
 
@@ -123,6 +126,16 @@ def _db():
                     "user_id TEXT PRIMARY KEY, "
                     "user_name TEXT NOT NULL, "
                     "color TEXT NOT NULL)"
+                )
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS ts_member_rates ("
+                    "user_id TEXT PRIMARY KEY, "
+                    "user_name TEXT NOT NULL DEFAULT '', "
+                    "pay_mode TEXT NOT NULL DEFAULT 'hourly', "
+                    "rate REAL NOT NULL DEFAULT 0, "
+                    "night_rate REAL, "
+                    "updated_by TEXT NOT NULL DEFAULT '', "
+                    "updated_at TEXT NOT NULL)"
                 )
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_ts_blocks_dates "
@@ -353,4 +366,72 @@ def update_block(block_id: str, payload: dict) -> dict | None:
 def delete_block(block_id: str) -> bool:
     with _db() as conn:
         cur = conn.execute("DELETE FROM ts_blocks WHERE id=?", (block_id,))
+        return cur.rowcount > 0
+
+
+def _parse_money(value: object, label: str, *, allow_none: bool = False) -> float | None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        if allow_none:
+            return None
+        raise ValueError(f"{label.capitalize()} is required.")
+    if isinstance(value, bool):
+        raise ValueError(f"Invalid {label}.")
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid {label}.") from exc
+    if not math.isfinite(num) or num < 0 or num > MAX_PAY_RATE:
+        raise ValueError(f"{label.capitalize()} must be between 0 and {int(MAX_PAY_RATE)}.")
+    return round(num, 2)
+
+
+def list_member_rates() -> dict[str, dict]:
+    with _db() as conn:
+        rows = conn.execute("SELECT * FROM ts_member_rates").fetchall()
+        out: dict[str, dict] = {}
+        for r in rows:
+            item = dict(r)
+            uid = str(item["user_id"])
+            item["rate"] = round(float(item.get("rate") or 0), 2)
+            item["night_rate"] = round(float(item["night_rate"]), 2) if item.get("night_rate") is not None else None
+            out[uid] = item
+        return out
+
+
+def upsert_member_rate(user_id: str, payload: dict, actor_name: str = "") -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid pay rate payload.")
+    clean_uid = str(user_id or "").strip()[:80]
+    if not clean_uid:
+        raise ValueError("Team member ID is required.")
+    pay_mode = str(payload.get("pay_mode") or "hourly").strip().lower()
+    if pay_mode not in VALID_PAY_MODES:
+        raise ValueError("Pay mode must be 'hourly' or 'per_shift'.")
+    rate = _parse_money(payload.get("rate"), "rate", allow_none=False)
+    night_rate = _parse_money(payload.get("night_rate"), "night rate", allow_none=True)
+    user_name = str(payload.get("user_name") or "").strip()[:80]
+    iso = _utc_iso_now()
+    with _db() as conn:
+        conn.execute(
+            "INSERT INTO ts_member_rates(user_id, user_name, pay_mode, rate, night_rate, updated_by, updated_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET "
+            "user_name=CASE WHEN excluded.user_name<>'' THEN excluded.user_name ELSE ts_member_rates.user_name END, "
+            "pay_mode=excluded.pay_mode, rate=excluded.rate, night_rate=excluded.night_rate, "
+            "updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+            (clean_uid, user_name, pay_mode, rate, night_rate, str(actor_name or "")[:80], iso),
+        )
+        row = conn.execute("SELECT * FROM ts_member_rates WHERE user_id=?", (clean_uid,)).fetchone()
+        out = dict(row)
+        out["rate"] = round(float(out.get("rate") or 0), 2)
+        out["night_rate"] = round(float(out["night_rate"]), 2) if out.get("night_rate") is not None else None
+        return out
+
+
+def delete_member_rate(user_id: str) -> bool:
+    clean_uid = str(user_id or "").strip()[:80]
+    if not clean_uid:
+        return False
+    with _db() as conn:
+        cur = conn.execute("DELETE FROM ts_member_rates WHERE user_id=?", (clean_uid,))
         return cur.rowcount > 0

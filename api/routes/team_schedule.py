@@ -98,6 +98,7 @@ def register(app, _team_schedule_actor, chicago_now, roster_loader=None):
 
         sorted_roster = sorted(roster.items(), key=lambda kv: (kv[1]["name"].casefold(), kv[0]))
         colors_map = store.resolve_member_colors_batch([(uid, info["name"]) for uid, info in sorted_roster])
+        rates_map = store.list_member_rates()
         members_out = [
             {
                 "id": uid,
@@ -118,6 +119,7 @@ def register(app, _team_schedule_actor, chicago_now, roster_loader=None):
             "range_end": range_end,
             "members": members_out,
             "blocks": blocks,
+            "rates": rates_map,
             "summary": {
                 "scheduled_today": scheduled_today,
                 "off_today": off_today,
@@ -165,5 +167,30 @@ def register(app, _team_schedule_actor, chicago_now, roster_loader=None):
         if not updated:
             return jsonify({"error": "Schedule block not found."}), 404
         return jsonify({"ok": True, "block": updated})
+
+    @app.route("/api/team-schedule/rates", methods=["PUT", "DELETE"])
+    @app.route("/api/team-schedule/rates/<user_id>", methods=["PUT", "DELETE"])
+    def api_team_schedule_member_rate(user_id=None):
+        actor, err = _team_schedule_actor(write=True)
+        if err:
+            return err
+        from backend.storage import team_schedule_store as store
+
+        if request.method == "DELETE":
+            target_uid = user_id if user_id is not None else str(request.args.get("user_id") or "").strip()
+            if not target_uid:
+                return jsonify({"error": "Team member ID is required."}), 400
+            deleted = store.delete_member_rate(target_uid)
+            return jsonify({"ok": True, "user_id": target_uid, "deleted": deleted})
+
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"error": "Invalid pay rate payload."}), 400
+        target_uid = user_id if user_id is not None else str(body.get("user_id") or "").strip()
+        try:
+            saved = store.upsert_member_rate(target_uid, body, actor_name=actor.get("name", ""))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"ok": True, "rate": saved})
 
     return api_team_schedule_overview, api_team_schedule_create_block, api_team_schedule_modify_block
