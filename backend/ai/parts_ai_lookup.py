@@ -1408,6 +1408,7 @@ def enrich_part_with_ai(
     ai_fn=None,
     visual_registry=None,
     force_visual=False,
+    identity_lookup=None,
 ) -> dict:
     """Run parallel user-link parsing + web search + Google Images search + AI structured extraction."""
     pn = (part_number or "").strip()
@@ -1417,7 +1418,8 @@ def enrich_part_with_ai(
     eq_type = (equipment_type or "").strip().lower()
     rel_ctx = (related_context or "").strip()
     extra = (notes or "").strip()
-    known = confirmed_identity(pn, nm)
+    verified = identity_lookup(pn) if pn and identity_lookup else None
+    known = verified or confirmed_identity(pn, nm)
     if known:
         nm, cat = known
     user_urls = extract_urls(source_urls)
@@ -1562,7 +1564,7 @@ def enrich_part_with_ai(
                 "summary": "Identity confirmed by an agent; verify technical details and fitment against an exact OEM or supplier listing.",
             }
             ai_used = False
-        draft["name"], draft["category"] = confirmed_identity(pn, str(draft.get("name") or nm))
+        draft["name"], draft["category"] = verified or confirmed_identity(pn, str(draft.get("name") or nm))
         draft["part_number"] = pn
 
     # Preserve explicit user-supplied fields if AI omitted them

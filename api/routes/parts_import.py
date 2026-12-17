@@ -432,6 +432,7 @@ def register(app, logger, _current_viewer_role, _parts_manual_ai_call, ai_config
                 notes=str(body.get("notes") or ""),
                 source_urls=body.get("source_urls") or "",
                 ai_fn=ai_callable, visual_registry=visuals,
+                identity_lookup=getattr(catalog, "get_verified_identity", None),
             )
             draft = res["draft"]
             # Re-check after enrichment in case canonical OEM/PN matches an existing catalog item

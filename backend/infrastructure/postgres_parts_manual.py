@@ -57,6 +57,14 @@ class PostgresPartsManual:
     def write_tx(self):
         return self._connection(False)
 
+    def get_verified_identity(self, part_number):
+        with self.read_conn() as db:
+            if not db.execute("SELECT to_regclass('parts_verified_identity') AS tab").fetchone()["tab"]:
+                return None
+            row = db.execute("SELECT name,category FROM parts_verified_identity WHERE part_number_norm=%s",
+                             (normalize_part_number(part_number),)).fetchone()
+            return (row["name"], row["category"]) if row else None
+
     def list_parts(self,q: str = "", category: str = "all") -> list[dict]:
 
         cat = (category or "all").strip().lower()

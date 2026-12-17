@@ -128,6 +128,7 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured, *, catalo
                 notes=body.get("notes") or "",
                 source_urls=body.get("source_urls") or "",
                 ai_fn=ai_callable, visual_registry=visuals,
+                identity_lookup=getattr(catalog, "get_verified_identity", None),
             )
             return jsonify({"ok": True, **result})
         except ValueError as exc:

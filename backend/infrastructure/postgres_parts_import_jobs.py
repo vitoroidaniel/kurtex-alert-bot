@@ -176,7 +176,8 @@ class PostgresPartsImportJobs:
                 try:
                     if not self.catalog.find_existing_part(item["part_number"]):
                         draft=enrich_part_with_ai(**{k:item.get(k,"") for k in
-                            ("part_number","name","manufacturer","equipment_type","related_context","source_urls")},ai_fn=ai_fn,visual_registry=self.visual_registry)["draft"]
+                            ("part_number","name","manufacturer","equipment_type","related_context","source_urls")},ai_fn=ai_fn,visual_registry=self.visual_registry,
+                            identity_lookup=self.catalog.get_verified_identity)["draft"]
                         clean_payload(draft)
                 except Exception:
                     failed=True

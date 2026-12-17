@@ -80,8 +80,8 @@ def load(directory,manifest):
     source={t["name"]:t for t in core["tables"]}
     from backend.infrastructure.case_domain_migration import TABLES as CASE_TABLES
     from backend.infrastructure.sheets_migration import FLEET, EPHEMERAL as SHEET_EPHEMERAL
-    from backend.infrastructure.auxiliary_domain_migration import PARTS
-    unmapped=set(source)-set(TABLES)-set(CASE_TABLES)-set(FLEET)-set(PARTS)-EPHEMERAL-SHEET_EPHEMERAL
+    from backend.infrastructure.auxiliary_domain_migration import PARTS, OPTIONAL_PARTS
+    unmapped=set(source)-set(TABLES)-set(CASE_TABLES)-set(FLEET)-set(PARTS)-set(OPTIONAL_PARTS)-EPHEMERAL-SHEET_EPHEMERAL
     # Future schema additions must be reviewed, rather than silently excluded.
     if unmapped:raise ValueError("Unmapped core tables: "+",".join(sorted(unmapped)))
     if set(source)&set(SCHEDULE):raise ValueError("Schedule tables in unexpected database")

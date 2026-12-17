@@ -37,6 +37,13 @@ def bundle(root):
             conn.execute("INSERT INTO fleet_sheet_rows(id,sheet_id,position,values_json) VALUES('qa-row','qa-sheet',9,'{}')")
             content=b"%PDF-fixture"
             conn.execute("INSERT INTO fleet_sheet_files(id,sheet_id,row_id,actor,name,size,data,kind,actor_name) VALUES('qa-file','qa-sheet','qa-row','101','invoice.pdf',?,?,'invoice','QA')",(len(content),content))
+            conn.execute("CREATE TABLE parts_verified_identity(part_number_norm TEXT PRIMARY KEY,name TEXT,"
+                         "category TEXT,confirmed_by TEXT,confirmed_at TEXT)")
+            conn.execute("INSERT INTO parts_verified_identity VALUES('xyz123','Fixture','other','101','2026-12-10')")
+            conn.execute("CREATE TABLE parts_deleted_gallery_archive(identity TEXT,photos_json TEXT,"
+                         "checked_at REAL,expires_at REAL,archived_at)")
+            for _ in range(2):
+                conn.execute("INSERT INTO parts_deleted_gallery_archive VALUES('fixture','[]',1.0,2.0,'2026-12-10')")
             for name,columns in aux.PARTS.items():
                 key={"parts_visual_assets":"digest","parts_visual_gallery":"identity"}.get(name,"id")
                 table(conn,name,[(col,"text") for col in columns.split()],(key,))

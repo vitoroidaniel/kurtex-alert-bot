@@ -12,7 +12,7 @@ def register(app, load_cases, is_history_test_case, is_test_group_name, serializ
         from backend.storage.parts_manual_store import get_part as part_lookup
     def _find_cases_by_part_numbers(part_number: str = "", oem_numbers=None, limit: int = 8) -> list[dict]:
         from backend.ai.parts_ai_lookup import _text_matches_part_number
-        from backend.storage.parts_manual_store import normalize_part_number
+        from backend.core.parts_manual_rules import normalize_part_number
 
         raw_codes: list[str] = []
         if part_number:

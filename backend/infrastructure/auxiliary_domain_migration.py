@@ -22,6 +22,33 @@ PARTS = {
     "parts_visual_assets": "digest size source_url created_at",
     "parts_visual_gallery": "identity photos_json checked_at expires_at",
 }
+# Later snapshots include supplier configuration, job evidence and recovery archives.
+OPTIONAL_PARTS = {
+    "parts_verified_identity":"part_number_norm name category confirmed_by confirmed_at",
+    "parts_identity_archive":"id part_id original_json reason archived_at",
+    "parts_identity_migrations":"name applied_at",
+    "parts_suppliers":"domain enabled priority browser_enabled adapter",
+    "parts_supplier_migrations":"id",
+    "parts_supplier_audit":"id domain actor previous_enabled previous_priority enabled priority created",
+    "parts_search_cache":"key payload expires",
+    "parts_confirmed_details":"identity fields actor updated",
+    "parts_image_fingerprints":"identity image_url digest",
+    "parts_correction_log":"id part_id actor changes created",
+    "parts_benchmark_runs":"run_id status results updated",
+    "parts_optional_usage":"provider day requests",
+    "parts_engine_events":"id kind status duration_ms count created",
+    "parts_price_history":"identity source day observed_at price payload",
+    "parts_cross_reference_evidence":"identity code source_url payload",
+    "parts_image_feedback":"identity image_url decision actor created",
+    "parts_maintenance_state":"part_id next_check lease_until lease status checked_at",
+    "parts_maintenance_daily":"day jobs",
+    "parts_enrichment_jobs":"id actor fingerprint payload status stage progress result error lease lease_until attempts created updated",
+    "parts_visual_verdicts":"cache_key verdict checked_at",
+    "parts_provider_usage":"day requests",
+    "parts_deleted_photo_archive":"id part_id position data url digest actor_id created_at archived_at",
+    "parts_deleted_gallery_archive":"identity photos_json checked_at expires_at archived_at",
+}
+ARCHIVES = {"parts_deleted_photo_archive", "parts_deleted_gallery_archive"}
 SOURCES = {
     "attachment_bucket_migration.sqlite3": {"verified": "object_key size mtime_ns sha256"},
     "mobile_auth.sqlite3": {"mobile_codes": "jti expires", "mobile_tokens": "hash user_id expires"},
@@ -52,6 +79,8 @@ def migrate(pg, directory, manifest, schema):
             path=root/dbname
             with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro&immutable=1",uri=True)) as source:
                 source.execute("PRAGMA query_only=ON")
+                if dbname=="kurtex.sqlite3":
+                    mapping={**mapping, **{k:v for k,v in OPTIONAL_PARTS.items() if k in actual}}
                 for name,expected_cols in mapping.items():
                     table=actual.get(name)
                     if not table or table["kind"]!="table":
@@ -60,9 +89,15 @@ def migrate(pg, directory, manifest, schema):
                     if {c["name"] for c in cols}!=set(expected_cols.split()) or any(c["hidden"] for c in cols):
                         raise ValueError("Auxiliary column mismatch: "+name)
                     keys=[c["name"] for c in sorted((c for c in cols if c["pk"]),key=lambda c:c["pk"])]
+                    # CREATE TABLE AS archives have no key. Retain duplicates and their source order.
+                    archive=name in ARCHIVES
+                    if archive:
+                        if keys: raise ValueError("Unexpected archive key")
+                        cols=[*cols,dict(name="rowid",type="INTEGER",notnull=True)]
+                        keys=["rowid"]
                     if not keys:
                         raise ValueError("Auxiliary table without primary key: "+name)
-                    kinds={c["name"]:TYPES[c["type"].upper()] for c in cols}
+                    kinds={c["name"]:("text" if archive and c["name"]=="archived_at" and not c["type"] else TYPES[c["type"].upper()]) for c in cols}
                     names=[c["name"] for c in cols]
                     dest=name if dbname=="kurtex.sqlite3" else dbname.removesuffix(".sqlite3")+"_"+name
                     ident=sql.Identifier(schema,dest)

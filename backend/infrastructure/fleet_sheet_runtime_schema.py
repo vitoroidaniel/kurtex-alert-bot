@@ -28,14 +28,11 @@ def prepare(pg,schema):
             conn.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN actor_name SET DEFAULT ''").format(t(table)))
         for table in ("fleet_sheet_files","fleet_sheet_sheet_files"):
             conn.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN kind SET DEFAULT 'attachment'").format(t(table)))
-        # Audit IDs are immutable cursor values. Continue after the largest
-        # existing ID, rather than starting a second sequence from one.
-        start=conn.execute(sql.SQL("SELECT coalesce(max(id),0)+1 AS n FROM {}").format(t("fleet_sheet_audit"))).fetchone()["n"]
-        seq=t("fleet_sheet_audit_seq")
-        conn.execute(sql.SQL("CREATE SEQUENCE {} AS bigint START WITH {}").format(seq,sql.Literal(start)))
-        conn.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN id SET DEFAULT nextval({}::regclass)")
-                     .format(t("fleet_sheet_audit"),sql.Literal(seq.as_string(conn))))
-        conn.execute(sql.SQL("ALTER SEQUENCE {} OWNED BY {}.id").format(seq,t("fleet_sheet_audit")))
+        # The importer already owns the audit sequences. Never reset a cursor or allocate a second sequence.
+        for audit in ("fleet_sheet_audit","fleet_sheet_ownership_audit"):
+            if not conn.execute("SELECT pg_get_serial_sequence(%s,'id') AS seq",
+                                (t(audit).as_string(conn),)).fetchone()["seq"]:
+                raise ValueError("Missing imported audit sequence")
         for table,col,parent,pcol,cascade in (
             ("fleet_sheet_rows","sheet_id","fleet_sheets","id",False),
             ("fleet_sheet_settings","sheet_id","fleet_sheets","id",False),
