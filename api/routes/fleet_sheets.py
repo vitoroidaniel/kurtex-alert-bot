@@ -37,6 +37,7 @@ def register(app, actor):
                 return jsonify(can_manage=False, allowed=True)
             from backend.storage.user_store import get_all_user_dicts
             profiles = [{"id":str(p["id"]), "name":p.get("name") or p.get("username") or str(p["id"]),
+                         "username":str(p.get("username") or "").lstrip("@"),
                          "role":p.get("role") or "agent", "allowed":store.workspace_access_granted(p["id"])}
                         for p in get_all_user_dicts()]
             return jsonify(can_manage=True, allowed=True, users=profiles)
