@@ -20,16 +20,122 @@ def register(app, actor, repository=None, user_list=None):
         if need=="full" and lvl in ("read","limited"): raise PermissionError("Your access level does not allow this action")
         return lvl
 
+    def _with_creator_names(records, user):
+        # Only resolve identities for records already authorized by the store.
+        ids={str(row.get(key) or "") for row in records for key in ("created_by","owner_id")}
+        profiles={}
+        if ids - {""}:
+            try:
+                profiles={str(u["id"]):u for u in user_list() if str(u["id"]) in ids}
+            except Exception:
+                app.logger.warning("Fleet Sheets creator directory unavailable")
+        result=[]
+        for row in records:
+            uid=str(row.get("created_by") or "")
+            profile=profiles.get(uid,{})
+            name=profile.get("name") or (user.get("name") if uid==str(user["id"]) else "")
+            username=profile.get("username") or ""
+            owner=str(row.get("owner_id") or uid)
+            owner_profile=profiles.get(owner,{})
+            owner_name=owner_profile.get("name") or (user.get("name") if owner==str(user["id"]) else "")
+            result.append({**row,"created_by_name":name or "","created_by_username":username,
+                           "owner_name":owner_name or "","owner_username":owner_profile.get("username") or ""})
+        return result
+
     @bp.route("/api/fleet-sheets",methods=["GET","POST"])
     def collection():
         user,error=actor(write=request.method=="POST")
         if error: return error
         if request.method=="GET":
-            return jsonify(sheets=store.list_sheets(user["id"],user["manager"]),can_manage=user["manager"])
+            return jsonify(sheets=_with_creator_names(store.list_sheets(user["id"],user["manager"]),user),can_manage=user["manager"])
         body=request.get_json(silent=True)
         if not isinstance(body,dict): return jsonify(error="Invalid request"),400
-        try: return jsonify(id=store.create(body.get("name"),user["id"])),201
+        try: return jsonify(id=store.create(body.get("name"),user["id"],body.get("folder_id") or None,user["manager"])),201
+        except store.Missing: return jsonify(error="Folder not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
+        except (ValueError,TypeError) as e: return jsonify(error=str(e)),400
+
+    @bp.route("/api/fleet-sheets/folders",methods=["GET","POST"])
+    def folders():
+        user,error=actor(write=request.method=="POST")
+        if error: return error
+        try:
+            if request.method=="GET":
+                return jsonify(folders=_with_creator_names(store.list_folders(user["id"],user["manager"]),user))
+            body=request.get_json(silent=True)
+            if not isinstance(body,dict): raise ValueError("Invalid request")
+            return jsonify(folder=store.create_folder(body.get("name"),user["id"],body.get("access"))),201
         except ValueError as e: return jsonify(error=str(e)),400
+
+    @bp.route("/api/fleet-sheets/folders/<fid>/sheets",methods=["GET"])
+    def folder_sheets(fid):
+        user,error=actor(write=False)
+        if error: return error
+        try:
+            data=store.folder_contents(fid,user["id"],user["manager"])
+            records=_with_creator_names([data["folder"],*data["sheets"]],user)
+            return jsonify(folder=records[0],sheets=records[1:])
+        except store.Missing: return jsonify(error="Folder not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
+
+    @bp.route("/api/fleet-sheets/folders/<fid>",methods=["GET","PATCH","DELETE"])
+    def folder_item(fid):
+        user,error=actor(write=request.method!="GET")
+        if error: return error
+        try:
+            if request.method=="GET":
+                f=next((f for f in store.list_folders(user["id"],user["manager"]) if f["id"]==fid),None)
+                if f is None: raise store.Missing()
+                result={"folder":_with_creator_names([f],user)[0]}
+                if f["access_level"]=="manage":
+                    result["users"]=[{"id":str(u["id"]),"name":u.get("name") or "User "+str(u["id"]),"username":u.get("username") or "","role":u.get("role") or "agent"} for u in user_list()]
+                return jsonify(result)
+            if request.method=="DELETE":
+                store.delete_folder(fid,user["id"],user["manager"])
+                return jsonify(ok=True)
+            body=request.get_json(silent=True)
+            if not isinstance(body,dict): raise ValueError("Invalid request")
+            return jsonify(folder=store.update_folder(fid,body,user["id"],user["manager"]))
+        except store.Missing: return jsonify(error="Folder not found"),404
+        except store.Conflict: return jsonify(error="Folder changed. Reload and retry."),409
+        except PermissionError as e: return jsonify(error=str(e)),403
+        except ValueError as e: return jsonify(error=str(e)),400
+
+    @bp.route("/api/fleet-sheets/folders/<rid>/ownership",methods=["GET","PUT"])
+    @bp.route("/api/fleet-sheets/<rid>/ownership",methods=["GET","PUT"])
+    def ownership(rid):
+        user,error=actor(write=request.method=="PUT")
+        if error: return error
+        kind="folder" if request.path.startswith("/api/fleet-sheets/folders/") else "sheet"
+        try:
+            profiles=[{"id":str(p["id"]),"name":p.get("name") or "", "username":p.get("username") or "", "role":p.get("role") or ""}
+                      for p in user_list() if p.get("role") in ("agent","developer","super_admin","manager","admin")]
+            if request.method=="GET":
+                return jsonify(store.ownership_options(kind,rid,user["id"],user["manager"],profiles))
+            body=request.get_json(silent=True)
+            if not isinstance(body,dict): raise ValueError("Invalid request")
+            target=next((p for p in profiles if p["id"]==str(body.get("owner_id") or "")),None)
+            if target is None: raise ValueError("Select a valid workspace user")
+            return jsonify(store.transfer_ownership(kind,rid,user["id"],user["manager"],target,body.get("revision"),user.get("name","")))
+        except store.Missing: return jsonify(error="Folder or sheet not found"),404
+        except store.Conflict: return jsonify(error="Ownership or resource changed. Reopen and retry."),409
+        except PermissionError as e: return jsonify(error=str(e)),403
+        except ValueError as e: return jsonify(error=str(e)),400
+
+    @bp.route("/api/fleet-sheets/<sid>/folder",methods=["PUT"])
+    def sheet_folder(sid):
+        user,error=actor(write=True,manager=True)
+        if error: return error
+        try:
+            body=request.get_json(silent=True)
+            if not isinstance(body,dict) or "folder_id" not in body: raise ValueError("Select a destination")
+            fid=body["folder_id"]
+            if fid is not None and (not isinstance(fid,str) or not fid): raise ValueError("Invalid folder")
+            return jsonify(sheet=store.move_sheet(sid,fid,user["id"],user["manager"]))
+        except store.Missing: return jsonify(error="Sheet or folder not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
+        except ValueError as e: return jsonify(error=str(e)),400
+
     @bp.route("/api/fleet-sheets/import-workbook",methods=["POST"])
     def import_workbook():
         user,error=actor(write=True)
@@ -37,6 +143,10 @@ def register(app, actor, repository=None, user_list=None):
         try:
             import json
             from openpyxl import load_workbook
+            from openpyxl.utils.exceptions import InvalidFileException
+            from xml.etree.ElementTree import ParseError
+            target=request.form.get("target") or None
+            if target: _require_access(target,user,"full")
             upload=request.files.get("file")
             if upload is None: raise ValueError("Select an Excel or CSV file")
             data=upload.stream.read(4*1024*1024+1)
@@ -45,14 +155,16 @@ def register(app, actor, repository=None, user_list=None):
             def clean_grid(name, records):
                 rows=[]
                 for row in records:
-                    if len(row)>100: raise ValueError("Maximum 100 columns per worksheet")
-                    vals=[None if v is None or v=="" else str(v) for v in row]
-                    if any(v is not None and len(v)>10000 for v in vals): raise ValueError("A cell exceeds 10,000 characters")
+                    row=list(row)
+                    while row and (row[-1] is None or row[-1]==""): row.pop()
+                    if not row: continue
+                    if len(row)>100: raise ValueError("Worksheet '"+name+"': maximum 100 columns")
+                    vals=[None if v is None or v=="" else v.date().isoformat() if isinstance(v,datetime) and v.time()==datetime.min.time() else str(v) for v in row]
+                    if any(v is not None and len(v)>10000 for v in vals): raise ValueError("Worksheet '"+name+"': a cell exceeds 10,000 characters")
                     rows.append(vals)
-                    if len(rows)>2001: raise ValueError("Maximum 2,000 data rows per worksheet")
-                if not rows: raise ValueError("Worksheet is empty")
+                    if len(rows)>10001: raise ValueError("Worksheet '"+name+"': maximum 10,000 data rows")
+                if not rows: return None
                 width=max(map(len,rows))
-                if not width: raise ValueError("Worksheet is empty")
                 heads=[str(v or ("Column "+str(i+1))) for i,v in enumerate(rows[0]+[None]*(width-len(rows[0])))]
                 headers=[];used=set()
                 for h in heads:
@@ -63,26 +175,46 @@ def register(app, actor, repository=None, user_list=None):
                 return (name[:100],headers,[r+[None]*(width-len(r)) for r in rows[1:]])
             if filename.lower().endswith(".csv"):
                 name=filename.rsplit(".",1)[0] or "Imported CSV"
-                grids=[clean_grid(name,csv.reader(io.StringIO(data.decode("utf-8-sig"))))]
+                if data.startswith((b"\xff\xfe",b"\xfe\xff")): decoded=data.decode("utf-16")
+                else:
+                    try: decoded=data.decode("utf-8-sig")
+                    except UnicodeDecodeError: decoded=data.decode("cp1252")
+                try: dialect=csv.Sniffer().sniff(decoded[:65536],delimiters=",;\t")
+                except csv.Error:
+                    first=next((l for l in decoded.splitlines() if l.strip()),"")
+                    delimiter=max((",", ";", "\t"),key=first.count)
+                    dialect=None
+                reader=csv.reader(io.StringIO(decoded),dialect,strict=True) if dialect else csv.reader(io.StringIO(decoded),delimiter=delimiter,strict=True)
+                grids=[clean_grid(name,reader)]
             elif filename.lower().endswith(".xlsx"):
                 with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                    if len(archive.infolist())>1000 or sum(x.file_size for x in archive.infolist())>30*1024*1024: raise ValueError("Workbook is too large")
+                    if len(archive.infolist())>1000 or sum(x.file_size for x in archive.infolist())>32*1024*1024: raise ValueError("Workbook is too large after decompression")
                 wb=load_workbook(io.BytesIO(data),read_only=True,data_only=False,keep_links=False)
                 try:
                     if len(wb.worksheets)>20: raise ValueError("Maximum 20 worksheets")
                     grids=[]
                     for ws in wb.worksheets:
-                        if (ws.max_row or 0)>2001 or (ws.max_column or 0)>100: raise ValueError("Worksheet "+ws.title+" exceeds import limits")
+                        ws.reset_dimensions()
                         grids.append(clean_grid(ws.title,ws.iter_rows(values_only=True)))
                 finally: wb.close()
-            else: raise ValueError("Use .xlsx or UTF-8 .csv")
+            else: raise ValueError("Use .xlsx or .csv; save older .xls files as .xlsx")
+            grids=[g for g in grids if g is not None]
+            if not grids: raise ValueError("No non-empty worksheets found")
             if sum(len(g[1])*len(g[2]) for g in grids)>200000: raise ValueError("Maximum 200,000 cells per workbook")
             if request.form.get("preview")=="1":
-                return jsonify(worksheets=[{"index":i,"name":g[0],"columns":len(g[1]),"rows":len(g[2]),"headers":g[1][:8]} for i,g in enumerate(grids)])
+                return jsonify(worksheets=[{"index":i,"name":g[0],"columns":len(g[1]),"rows":len(g[2]),"headers":g[1],"sample":g[2][:3]} for i,g in enumerate(grids)])
             selection=json.loads(request.form.get("selection","[]"))
             if not isinstance(selection,list) or not selection or any(type(i) is not int or not 0<=i<len(grids) for i in selection): raise ValueError("Select worksheets")
-            return jsonify(sheets=store.import_new_sheets([grids[i] for i in dict.fromkeys(selection)],user["id"],request.form.get("token"))),201
-        except (ValueError,UnicodeError,zipfile.BadZipFile,KeyError) as e: return jsonify(error=str(e)),400
+            if target:
+                if len(selection)!=1: raise ValueError("Select one worksheet when importing into an existing sheet")
+                mapping=json.loads(request.form.get("mapping","null"))
+                return jsonify(sheets=store.import_into_sheet(target,grids[selection[0]],user["id"],user["manager"],request.form.get("token"),user.get("name",""),mapping)),201
+            return jsonify(sheets=store.import_new_sheets([grids[i] for i in dict.fromkeys(selection)],user["id"],request.form.get("token"),request.form.get("folder_id") or None,user["manager"])),201
+        except store.Missing: return jsonify(error="Sheet not found"),404
+        except PermissionError as e: return jsonify(error=str(e)),403
+        except (zipfile.BadZipFile,InvalidFileException,ParseError,KeyError):
+            return jsonify(error="Invalid Excel file. Open it in Excel and save a new .xlsx copy."),400
+        except (ValueError,UnicodeError,csv.Error,TypeError,OverflowError) as e: return jsonify(error=str(e)),400
     @bp.route("/api/fleet-sheets/<sid>",methods=["GET","PATCH"])
     def item(sid):
         user,error=actor(write=request.method=="PATCH")
@@ -94,6 +226,7 @@ def register(app, actor, repository=None, user_list=None):
                 limit=max(1,min(200,request.args.get("limit",100,type=int)))
                 payload=store.detail(sid,offset,limit,request.args.get('q',''),request.args.get('sort',''),request.args.get('direction','asc'),request.args.get('filter_col',''))
                 payload["access_level"]=lvl
+                payload["sheet"]=_with_creator_names([payload["sheet"]],user)[0]
                 if user["manager"]:
                     payload["access"]=store.get_access(sid)["access"]
                 return jsonify(**payload)

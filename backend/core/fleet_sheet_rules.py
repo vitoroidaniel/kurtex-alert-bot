@@ -27,8 +27,11 @@ def clean_name(value):
         raise ValueError("Name must contain 1–100 characters")
     return value.strip()
 
+def owner_id(row):
+    return str(row["owner_id"] or row["created_by"])
+
 def meta(s):
-    return {"id":s["id"],"name":s["name"],"columns":json.loads(s["columns_json"]),"revision":s["revision"],"created_by":s["created_by"]}
+    return {"id":s["id"],"name":s["name"],"columns":json.loads(s["columns_json"]),"revision":s["revision"],"created_by":s["created_by"],"owner_id":owner_id(s),"folder_id":s["folder_id"]}
 
 def clean_access(raw):
     if not isinstance(raw,dict):
@@ -176,4 +179,3 @@ def protect_locked(cols,before,after,manager):
     if manager: return
     for c in cols:
         if c.get("locked") and before.get(c["id"])!=after.get(c["id"]): raise PermissionError("Column is locked")
-

@@ -27,6 +27,18 @@ def verify_http(pg,schema):
     app.config.update(TESTING=True,SECRET_KEY=secrets.token_urlsafe(32))
     smart=PostgresSmartLists(pg,schema)
     fleet=PostgresFleetSheets(pg,schema)
+    folder=fleet.create_folder("Dispatch","101")
+    sheet=fleet.create("Schedule","101",folder["id"])
+    assert fleet.folder_contents(folder["id"],"101")["sheets"][0]["id"]==sheet
+    assert fleet.effective_access(sheet,"103")=="none"
+    transfer=fleet.transfer_ownership("folder",folder["id"],"101",True,{"id":"102"},folder["revision"])
+    assert transfer["owner_id"]=="102"
+    assert fleet.folder_contents(folder["id"],"102")["sheets"][0]["id"]==sheet
+    fleet.move_sheet(sheet,None,"101",manager=True)
+    grid=("Budget",["Amount","Part"],[["12.50","XYZ"]])
+    imported=fleet.import_into_sheet(sheet,grid,"101",True,"append-check")
+    assert imported==fleet.import_into_sheet(sheet,grid,"101",True,"append-check")
+    fleet.delete_folder(folder["id"],"101",manager=True)
     def actor(*,write=False,manager=False):
         uid=request.headers.get("X-Fixture-UID")
         if uid not in ("101","102","103"):return None,(jsonify(error="Sign in required"),401)

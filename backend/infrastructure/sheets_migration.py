@@ -26,7 +26,9 @@ SMART = {
     "list_appearance": (columns("list_id color"),("list_id",)),
 }
 FLEET = {
-    "fleet_sheets": (columns("id name columns_json revision created_by archived","revision archived"),("id",)),
+    "fleet_sheet_folders": (columns("id name created_by access_json created_at modified_at revision description owner_id","revision"),("id",)),
+    "fleet_sheet_ownership_audit": (columns("id resource_type resource_id previous_owner new_owner actor created_at","id"),("id",)),
+    "fleet_sheets": (columns("id name columns_json revision created_by archived folder_id owner_id","revision archived"),("id",)),
     "fleet_sheet_rows": (columns("id sheet_id position values_json revision","position revision"),("id",)),
     "fleet_sheet_audit": (columns("id sheet_id actor action created_at actor_name","id"),("id",)),
     "fleet_sheet_settings": (columns("sheet_id data_json"),("sheet_id",)),
@@ -39,7 +41,7 @@ FLEET = {
     "fleet_sheet_import_receipts": (columns("actor token result_json"),("actor","token")),
     "fleet_sheet_deleted_rows": (columns("id sheet_id snapshot_json deleted_at"),("id",)),
 }
-OPTIONAL = {"fleet_sheet_import_receipts","fleet_sheet_deleted_rows"}
+OPTIONAL = {"fleet_sheet_folders","fleet_sheet_ownership_audit","fleet_sheet_import_receipts","fleet_sheet_deleted_rows"}
 EPHEMERAL = {"fleet_sheet_presence"}
 
 def fingerprint(row):
@@ -79,6 +81,9 @@ def copy_and_verify(pg, directory, manifest, schema):
             if table not in actual and table in OPTIONAL:
                 continue
             if table not in actual: raise ValueError("Missing sheets table: "+table)
+            if table=="fleet_sheets":
+                present={c["name"] for c in actual[table]["columns"]}
+                fields=tuple(pair for pair in fields if pair[0] in present or pair[0] not in ("folder_id","owner_id"))
             validated_table(actual[table],fields,keys)
     result={}
     with pg.transaction() as target:
@@ -100,7 +105,8 @@ def copy_and_verify(pg, directory, manifest, schema):
                     insert=sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(ident,names,sql.SQL(",").join(sql.Placeholder() for _ in target_fields))
                     expected=hashlib.sha256(); count=0
                     if table in actual:
-                        select="SELECT "+",".join(identifier(col) for col,_ in fields)+(",rowid" if extra else "")+" FROM "+identifier(table)+" ORDER BY "+",".join(identifier(k)+" COLLATE BINARY" for k in keys)
+                        available={r[1] for r in source.execute("PRAGMA table_info("+identifier(table)+")")}
+                        select="SELECT "+",".join(identifier(col) if col in available else "NULL" for col,_ in fields)+(",rowid" if extra else "")+" FROM "+identifier(table)+" ORDER BY "+",".join(identifier(k)+" COLLATE BINARY" for k in keys)
                         rows=source.execute(select)
                         batch_size=1 if any(kind==BLOB for _,kind in fields) else 250
                         with target.cursor() as cur:
@@ -142,21 +148,25 @@ def copy_and_verify(pg, directory, manifest, schema):
                 # Runtime defaults are installed only after exact source row
                 # reconciliation; no existing business data is rewritten.
                 for table,column,value in (
+                    ("fleet_sheet_folders","revision",sql.Literal(1)),
+                    ("fleet_sheet_folders","description",sql.Literal("")),
+                    ("fleet_sheet_folders","modified_at",sql.SQL("to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')")),
                     ("fleet_sheets","revision",sql.Literal(1)),
                     ("fleet_sheets","archived",sql.Literal(0)),
                     ("fleet_sheet_rows","revision",sql.Literal(1)),
                     *((table,"created_at",sql.SQL("to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')"))
-                      for table in ("fleet_sheet_audit","fleet_sheet_comments","fleet_sheet_files","fleet_sheet_sheet_files","fleet_sheet_notes")),
+                      for table in ("fleet_sheet_folders","fleet_sheet_ownership_audit","fleet_sheet_audit","fleet_sheet_comments","fleet_sheet_files","fleet_sheet_sheet_files","fleet_sheet_notes")),
                     ("fleet_sheet_deleted_rows","deleted_at",sql.SQL("to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')")),
                 ):
                     target.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN {} SET DEFAULT {}").format(
                         sql.Identifier(schema,table),sql.Identifier(column),value))
-                audit_table=sql.Identifier(schema,"fleet_sheet_audit")
-                maximum=target.execute(sql.SQL("SELECT coalesce(max(id),0) AS n FROM {}").format(audit_table)).fetchone()["n"]
-                sequence=sql.Identifier(schema,"fleet_sheet_runtime_audit_seq")
-                target.execute(sql.SQL("CREATE SEQUENCE {} AS bigint START WITH {}").format(sequence,sql.Literal(max(0,int(maximum))+1)))
-                target.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN id SET DEFAULT nextval({}::regclass)").format(audit_table,sql.Literal(sequence.as_string(target))))
-                target.execute(sql.SQL("ALTER SEQUENCE {} OWNED BY {}.id").format(sequence,audit_table))
+                for audit_name in ("fleet_sheet_audit","fleet_sheet_ownership_audit"):
+                    audit_table=sql.Identifier(schema,audit_name)
+                    maximum=target.execute(sql.SQL("SELECT coalesce(max(id),0) AS n FROM {}").format(audit_table)).fetchone()["n"]
+                    sequence=sql.Identifier(schema,audit_name+"_seq")
+                    target.execute(sql.SQL("CREATE SEQUENCE {} AS bigint START WITH {}").format(sequence,sql.Literal(max(0,int(maximum))+1)))
+                    target.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN id SET DEFAULT nextval({}::regclass)").format(audit_table,sql.Literal(sequence.as_string(target))))
+                    target.execute(sql.SQL("ALTER SEQUENCE {} OWNED BY {}.id").format(sequence,audit_table))
                 for table,cols in (
                     ("fleet_sheet_rows",("sheet_id","position","id")),
                     ("fleet_sheet_audit",("sheet_id","id")),

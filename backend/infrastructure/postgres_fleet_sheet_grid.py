@@ -16,8 +16,7 @@ class FleetSheetGrid:
         with self.write_tx() as db:
             s=self.sheet(db,sid)
             if not manager:
-                acc=_access_from_settings(self.settings(db,sid))
-                level=acc['members'].get(str(actor),acc['default_level'])
+                level=self._sheet_access(db,s,actor,manager)
                 if level in ('none','read'):
                     raise PermissionError('Sheet write access required')
                 if level=='limited' and op not in ('cell','restore','style'):
