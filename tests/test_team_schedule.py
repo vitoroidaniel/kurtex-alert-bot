@@ -204,6 +204,94 @@ class TeamScheduleStoreTest(unittest.TestCase):
         self.assertFalse(store.delete_member_rate("101"))
         self.assertEqual(store.list_member_rates(), {})
 
+    def test_bulk_create_year_counts_audit_log_payroll_settings_and_adjustments(self):
+        from backend.storage import team_schedule_store as store
+
+        # Atomic bulk create rolls back cleanly if any entry is invalid
+        with self.assertRaises(ValueError):
+            store.create_blocks_bulk(
+                [
+                    {"user_id": "101", "user_name": "Alex Rivera", "shift_kind": "morning", "start_date": "2026-12-01", "end_date": "2026-12-02"},
+                    {"user_id": "101", "user_name": "Alex Rivera", "shift_kind": "teleport", "start_date": "2026-12-03", "end_date": "2026-12-03"},
+                ],
+                actor_name="Daniel",
+            )
+        self.assertEqual(store.list_blocks("2026-12-01", "2026-12-31"), [])
+
+        # Valid bulk create inserts all blocks and logs audit entry
+        created = store.create_blocks_bulk(
+            [
+                {"user_id": "101", "user_name": "Alex Rivera", "shift_kind": "morning", "start_date": "2026-03-10", "end_date": "2026-03-12", "start_time": "06:00", "end_time": "14:00"},
+                {"user_id": "103", "user_name": "Daniel Dev", "shift_kind": "night", "start_date": "2026-03-11", "end_date": "2026-03-11", "start_time": "22:00", "end_time": "06:00"},
+                {"user_id": "102", "user_name": "Maria Popescu", "shift_kind": "day", "start_date": "2026-12-30", "end_date": "2027-01-02", "start_time": "08:00", "end_time": "17:00"},
+            ],
+            actor_name="Daniel",
+            summary_label="Copied 3 shifts",
+        )
+        self.assertEqual(len(created), 3)
+
+        # Year counts clips cross-year blocks and excludes developer IDs
+        counts_2026 = store.year_day_counts(2026, exclude_user_ids={"103"})
+        self.assertEqual(counts_2026.get("2026-03-10"), 1)
+        self.assertEqual(counts_2026.get("2026-03-11"), 1)  # Dev block excluded
+        self.assertEqual(counts_2026.get("2026-12-31"), 1)
+        self.assertNotIn("2027-01-01", counts_2026)
+
+        # Payroll settings default neutral and persist manager updates
+        defaults = store.get_payroll_settings()
+        self.assertEqual(defaults["break_minutes"], 0)
+        self.assertFalse(defaults["overtime_enabled"])
+        self.assertEqual(defaults["holiday_multiplier"], 1.0)
+        self.assertFalse(defaults["paid_vacation"])
+
+        updated_cfg = store.update_payroll_settings(
+            {
+                "break_minutes": 30,
+                "break_min_hours": 6,
+                "overtime_enabled": True,
+                "overtime_weekly_hours": 40,
+                "overtime_multiplier": 1.5,
+                "holiday_multiplier": 2.0,
+                "paid_vacation": True,
+                "paid_sick": True,
+                "paid_leave_hours": 8,
+            },
+            actor_name="Maria",
+        )
+        self.assertEqual(updated_cfg["break_minutes"], 30)
+        self.assertTrue(updated_cfg["overtime_enabled"])
+        self.assertEqual(updated_cfg["holiday_multiplier"], 2.0)
+        self.assertEqual(store.get_payroll_settings()["break_minutes"], 30)
+
+        with self.assertRaises(ValueError):
+            store.update_payroll_settings({"break_minutes": 500}, actor_name="Maria")
+        with self.assertRaises(ValueError):
+            store.update_payroll_settings({"holiday_multiplier": 0.5}, actor_name="Maria")
+
+        # Payroll adjustments create, list by period, validate, delete
+        adj = store.create_payroll_adjustment(
+            {"user_id": "101", "user_name": "Alex Rivera", "effective_date": "2026-12-14", "kind": "bonus", "amount": 125.5, "reason": "Weekend coverage"},
+            actor_name="Maria",
+        )
+        self.assertTrue(adj["id"].startswith("adj_"))
+        self.assertEqual(adj["amount"], 125.5)
+        self.assertEqual(len(store.list_payroll_adjustments("2026-12-01", "2026-12-15")), 1)
+        self.assertEqual(len(store.list_payroll_adjustments("2026-12-16", "2026-12-31")), 0)
+        with self.assertRaises(ValueError):
+            store.create_payroll_adjustment({"user_id": "101", "effective_date": "2026-12-14", "kind": "gift", "amount": 10}, "Maria")
+        with self.assertRaises(ValueError):
+            store.create_payroll_adjustment({"user_id": "101", "effective_date": "2026-12-14", "kind": "bonus", "amount": 0}, "Maria")
+        self.assertTrue(store.delete_payroll_adjustment(adj["id"], actor_name="Maria"))
+        self.assertFalse(store.delete_payroll_adjustment(adj["id"], actor_name="Maria"))
+
+        # Audit log captured actions in newest-first order
+        audit = store.list_audit_log(limit=20)
+        actions = [e["action"] for e in audit]
+        self.assertIn("bulk_create", actions)
+        self.assertIn("settings_update", actions)
+        self.assertIn("adjustment_add", actions)
+        self.assertIn("adjustment_delete", actions)
+
 
 class TeamScheduleApiTest(unittest.TestCase):
     def setUp(self):
@@ -429,6 +517,76 @@ class TeamScheduleApiTest(unittest.TestCase):
         exotic_del = self.client.delete("/api/team-schedule/rates?user_id=team%2Fa%3F1", headers=hdr)
         self.assertEqual(exotic_del.status_code, 200)
         self.assertTrue(exotic_del.get_json()["deleted"])
+
+    def test_bulk_year_counts_audit_payroll_settings_and_adjustments_api(self):
+        # Regular agent blocked on all new read & write routes
+        self._login(101, "Alex Rivera", "agent")
+        hdr = {"X-Workspace-CSRF": "csrf-ok"}
+        self.assertEqual(self.client.get("/api/team-schedule/year-counts?year=2026").status_code, 403)
+        self.assertEqual(self.client.get("/api/team-schedule/audit").status_code, 403)
+        self.assertEqual(self.client.put("/api/team-schedule/payroll-settings", json={"break_minutes": 30}, headers=hdr).status_code, 403)
+        self.assertEqual(self.client.post("/api/team-schedule/blocks/bulk", json={"blocks": []}, headers=hdr).status_code, 403)
+        self.assertEqual(self.client.post("/api/team-schedule/adjustments", json={}, headers=hdr).status_code, 403)
+
+        # Manager without CSRF blocked on writes
+        self._login(102, "Maria Popescu", "super_admin")
+        self.assertEqual(self.client.put("/api/team-schedule/payroll-settings", json={"break_minutes": 30}).status_code, 403)
+        self.assertEqual(self.client.post("/api/team-schedule/blocks/bulk", json={"blocks": []}).status_code, 403)
+
+        # Bulk create with valid CSRF
+        bulk = self.client.post(
+            "/api/team-schedule/blocks/bulk",
+            json={
+                "summary": "Copy week",
+                "blocks": [
+                    {"user_id": "101", "user_name": "Alex Rivera", "shift_kind": "morning", "start_date": "2026-04-06", "end_date": "2026-04-08", "start_time": "06:00", "end_time": "14:00"},
+                    {"user_id": "103", "user_name": "Daniel Dev", "shift_kind": "night", "start_date": "2026-04-07", "end_date": "2026-04-07", "start_time": "22:00", "end_time": "06:00"},
+                ],
+            },
+            headers=hdr,
+        )
+        self.assertEqual(bulk.status_code, 201)
+        self.assertEqual(bulk.get_json()["count"], 2)
+
+        # Year counts excludes developer (103) cleanly
+        yc = self.client.get("/api/team-schedule/year-counts?year=2026")
+        self.assertEqual(yc.status_code, 200)
+        self.assertEqual(yc.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(yc.get_json()["counts"].get("2026-04-07"), 1)
+        self.assertEqual(self.client.get("/api/team-schedule/year-counts?year=bad").status_code, 400)
+
+        # Update payroll settings and add adjustment -> reflected in GET /api/team-schedule
+        cfg_res = self.client.put(
+            "/api/team-schedule/payroll-settings",
+            json={"break_minutes": 30, "overtime_enabled": True, "holiday_multiplier": 1.5, "paid_vacation": True},
+            headers=hdr,
+        )
+        self.assertEqual(cfg_res.status_code, 200)
+        self.assertEqual(cfg_res.get_json()["payroll_settings"]["break_minutes"], 30)
+
+        adj_res = self.client.post(
+            "/api/team-schedule/adjustments",
+            json={"user_id": "101", "user_name": "Alex Rivera", "effective_date": "2026-12-16", "kind": "bonus", "amount": 75, "reason": "Holiday cover"},
+            headers=hdr,
+        )
+        self.assertEqual(adj_res.status_code, 201)
+        adj_id = adj_res.get_json()["adjustment"]["id"]
+
+        ov = self.client.get("/api/team-schedule?month=2026-12").get_json()
+        self.assertEqual(ov["payroll_settings"]["break_minutes"], 30)
+        self.assertEqual(len(ov["adjustments"]), 1)
+        self.assertEqual(ov["adjustments"][0]["reason"], "Holiday cover")
+
+        # Audit log returns recent entries
+        aud = self.client.get("/api/team-schedule/audit?limit=10")
+        self.assertEqual(aud.status_code, 200)
+        self.assertEqual(aud.headers.get("Cache-Control"), "no-store")
+        self.assertGreaterEqual(len(aud.get_json()["entries"]), 3)
+
+        # Delete adjustment
+        dl = self.client.delete(f"/api/team-schedule/adjustments/{adj_id}", headers=hdr)
+        self.assertEqual(dl.status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/team-schedule/adjustments/{adj_id}", headers=hdr).status_code, 404)
 
 
 if __name__ == "__main__":
