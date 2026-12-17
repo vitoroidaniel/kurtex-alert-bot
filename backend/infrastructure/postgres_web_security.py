@@ -22,11 +22,27 @@ class PostgresWebSecurity:
         self.settings = sql.Identifier(schema, "settings")
         self.totp = sql.Identifier(schema, "totp")
 
-    def issue(self, uid, client):
+        self.parents = sql.Identifier(schema,"session_parents")
+
+    def _active(self, fields):
+        return sql.SQL("SELECT " + fields + " FROM {} s LEFT JOIN {} link ON s.id=link.child_id "
+                       "LEFT JOIN {} p ON link.parent_id=p.id AND s.uid=p.uid AND p.client='backend' "
+                       "WHERE s.uid=%s AND s.revoked=0 AND s.expires>%s AND "
+                       "((s.client NOT IN ('desktop','live-board') AND link.child_id IS NULL) "
+                       "OR (p.revoked=0 AND p.expires>%s))").format(self.sessions,self.parents,self.sessions)
+
+    def issue(self, uid, client, *, parent_id=None):
         now = int(time.time())
         token = secrets.token_urlsafe(32)
         with self.pg.transaction() as conn:
             conn.execute(sql.SQL("DELETE FROM {} WHERE expires<%s").format(self.sessions), (now-7*86400,))
+            if client in ("desktop","live-board"):
+                if not parent_id or not conn.execute(sql.SQL(
+                        "SELECT id FROM {} WHERE id=%s AND uid=%s AND client='backend' AND revoked=0 AND expires>%s FOR SHARE")
+                        .format(self.sessions),(parent_id,int(uid),now)).fetchone():
+                    raise ValueError("Browser session expired")
+                conn.execute(sql.SQL("INSERT INTO {} (child_id,parent_id) VALUES(%s,%s)").format(self.parents),
+                             (digest(token),parent_id))
             conn.execute(sql.SQL("INSERT INTO {} (id,uid,client,created,seen,expires,revoked) "
                                  "VALUES(%s,%s,%s,%s,%s,%s,0)").format(self.sessions),
                          (digest(token), int(uid), str(client)[:24], now, now, now+TTL))
@@ -37,8 +53,8 @@ class PostgresWebSecurity:
         if not isinstance(token, str) or not token or len(token) > 128:
             return False
         with self.pg.transaction(read_only=True) as conn:
-            row = conn.execute(sql.SQL("SELECT 1 FROM {} WHERE id=%s AND uid=%s AND revoked=0 AND expires>%s")
-                               .format(self.sessions), (digest(token), int(uid), int(time.time()))).fetchone()
+            now = int(time.time())
+            row = conn.execute(self._active("1")+sql.SQL(" AND s.id=%s"), (int(uid), now, now, digest(token))).fetchone()
             return row is not None
 
     def valid(self, uid, token):
@@ -48,8 +64,8 @@ class PostgresWebSecurity:
                 row = conn.execute(sql.SQL("SELECT value FROM {} WHERE key='legacy_until'")
                                    .format(self.settings)).fetchone()
                 return bool(row and now < row["value"])
-            row = conn.execute(sql.SQL("SELECT seen FROM {} WHERE id=%s AND uid=%s AND revoked=0 AND expires>%s FOR UPDATE")
-                               .format(self.sessions), (digest(token), int(uid), now)).fetchone()
+            row = conn.execute(self._active("s.seen")+sql.SQL(" AND s.id=%s FOR UPDATE OF s"),
+                               (int(uid), now, now, digest(token))).fetchone()
             if not row:
                 return False
             if now-row["seen"] >= 300:
@@ -62,9 +78,9 @@ class PostgresWebSecurity:
 
     def list_sessions(self, uid, token):
         with self.pg.transaction(read_only=True) as conn:
-            rows = conn.execute(sql.SQL("SELECT id,client,created,seen,expires FROM {} "
-                                        "WHERE uid=%s AND revoked=0 AND expires>%s ORDER BY seen DESC LIMIT 100")
-                                .format(self.sessions), (int(uid), int(time.time()))).fetchall()
+            now = int(time.time())
+            rows = conn.execute(self._active("s.id,s.client,s.created,s.seen,s.expires")+
+                                sql.SQL(" ORDER BY s.seen DESC LIMIT 100"), (int(uid),now,now)).fetchall()
         return [dict(row, current=row["id"] == digest(token)) for row in rows]
 
     def revoke(self, uid, session_id):

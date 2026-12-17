@@ -11,6 +11,7 @@ from backend.storage.migration_inventory import inventory, identifier, checksum
 
 SOURCE = "web_security.sqlite3"
 TABLES = {
+    "session_parents": (fields("child_id parent_id"), ("child_id",)),
     "sessions": (fields("id uid client created seen expires revoked", "uid created seen expires revoked"), ("id",)),
     "limits": (fields("key window count", "window count"), ("key",)),
     "settings": (fields("key value", "value"), ("key",)),
@@ -28,7 +29,7 @@ def migrate(pg, directory, manifest, schema):
     if report is None:
         raise ValueError("Security database missing from verified snapshot")
     actual = {t["name"]: t for t in report["tables"]}
-    if set(actual) != set(TABLES):
+    if set(actual) not in (set(TABLES), set(TABLES) - {"session_parents"}):
         raise ValueError("Unmapped web security table")
     counts = {}
     path = root / SOURCE
@@ -37,6 +38,11 @@ def migrate(pg, directory, manifest, schema):
         with pg.transaction() as conn:
             conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             for name, (cols, keys) in TABLES.items():
+                if name=="session_parents" and name not in actual:
+                    conn.execute(sql.SQL("CREATE TABLE {} (child_id text PRIMARY KEY, parent_id text NOT NULL)")
+                                 .format(sql.Identifier(schema,name)))
+                    counts[name]=0
+                    continue
                 table = actual[name]
                 pk = tuple(c["name"] for c in sorted((c for c in table["columns"] if c["pk"]), key=lambda c: c["pk"]))
                 if table["kind"] != "table" or pk != keys or {c["name"] for c in table["columns"]} != {c for c, _ in cols}:

@@ -56,7 +56,7 @@ def register_native_login(app, services, *, bot_token, render_login):
         return services.permissions.load().get("super_admin" if role in ("manager","admin") else role, ())
 
     complete = register_web_sso(app, None, pages, tokens=services.tokens,
-                                user_lookup=lookup, issue_session=services.security.issue)
+                                user_lookup=lookup, issue_session=services.security.issue, registered=services.security.registered)
     complete_mobile=register_mobile_auth(app,None,pages,tokens=services.tokens,user_lookup=lookup,authenticate=False)
     def signer(salt):
         return URLSafeTimedSerializer(app.secret_key, salt=salt)
@@ -112,6 +112,9 @@ def register_native_login(app, services, *, bot_token, render_login):
         mobile_pending=session.get("mobile_oauth")
         previous = session.get("user")
         bearer = session.get("web_session_id")
+        prior = session.get("web_previous_browser_session")
+        if not previous and isinstance(prior, dict):
+            previous, bearer = {"id": prior.get("uid")}, prior.get("token")
         if isinstance(previous,dict) and previous.get("id") and isinstance(bearer,str) and bearer:
             services.security.revoke(int(previous["id"]), hashlib.sha256(bearer.encode()).hexdigest())
         session.clear()

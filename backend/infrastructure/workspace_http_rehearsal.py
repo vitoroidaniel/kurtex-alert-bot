@@ -233,6 +233,8 @@ def verify_native_sessions(pg, cases_schema, core_schema, security_schema):
     # Real security rows and signed Flask cookies, not the fixture actor shortcut.
     with pg.transaction() as conn:
         conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(security_schema)))
+        conn.execute(sql.SQL("CREATE TABLE {} (child_id text PRIMARY KEY, parent_id text NOT NULL)")
+                     .format(sql.Identifier(security_schema,"session_parents")))
         conn.execute(sql.SQL("CREATE TABLE {} (id text PRIMARY KEY, uid bigint NOT NULL, client text NOT NULL, "
                              "created bigint NOT NULL, seen bigint NOT NULL, expires bigint NOT NULL, revoked bigint NOT NULL)")
                      .format(sql.Identifier(security_schema, "sessions")))
@@ -257,6 +259,13 @@ def verify_native_sessions(pg, cases_schema, core_schema, security_schema):
     preview = make_app()
     url = "/api/workspace/preferences"
     require_status(app.test_client().get(url), 401)
+    from backend.storage.web_security import digest as browser_digest
+    parent = services.security.issue(101, "backend")
+    child = services.security.issue(101, "live-board", parent_id=browser_digest(parent))
+    assert services.security.active_session(101, child)
+    assert services.security.revoke(101, browser_digest(parent))
+    assert not services.security.active_session(101, child)
+    assert not services.security.registered(101, child)
     token = services.security.issue(101, "synthetic-browser")
     csrf = secrets.token_urlsafe(32)
     def signed(browser, uid=101, bearer=token):
@@ -389,6 +398,21 @@ def verify_native_login(pg, cases_schema, core_schema, security_schema, aux_sche
         frontend.set_cookie("session",exchanged["session_cookie"])
         assert require_status(frontend.get("/api/frontend/bootstrap"),200)["user"]["id"] == 101
         require_status(sso.post("/api/web/exchange",json=exchange),401)
+        with patch.dict(os.environ,{"LIVE_BOARD_PUBLIC_URL":"https://board.example.test"}):
+            start=sso.get("/auth/web/start",query_string={"client":"live-board","state":state,"challenge":_challenge(verifier)})
+            board_url=urlsplit(start.headers["Location"])
+            assert board_url.netloc=="board.example.test"
+            board_code=parse_qs(board_url.query)["code"][0]
+            board_cookie=require_status(sso.post("/api/web/exchange",json={
+                **exchange,"client":"live-board","code":board_code}),200)["session_cookie"]
+            board=app.test_client()
+            board.set_cookie("session",board_cookie)
+            assert require_status(board.get("/api/frontend/bootstrap"),200)["user"]["id"]==101
+            with sso.session_transaction() as state_data:
+                parent=hashlib.sha256(state_data["web_session_id"].encode()).hexdigest()
+            assert services.security.revoke(101,parent)
+            require_status(board.get("/api/frontend/bootstrap"),401)
+            require_status(frontend.get("/api/frontend/bootstrap"),401)
         replay_widget=app.test_client()
         require_status(replay_widget.get("/auth/telegram",query_string=data),405)
         require_status(replay_widget.post("/auth/telegram",data={"payload":json.dumps(data),"csrf":login_csrf(replay_widget)}),302)
