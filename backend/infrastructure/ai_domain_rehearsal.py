@@ -234,6 +234,8 @@ def verify_parts_http(pg):
                 elif name in integer and (name not in ("id","created_at") or (name=="id" and table=="parts_manual_import_lock") or (name=="created_at" and table=="parts_visual_assets")):kind="bigint"
                 columns.append(sql.SQL("{} {}{}").format(sql.Identifier(name),sql.SQL(kind),sql.SQL(" PRIMARY KEY" if name==key else "")))
             conn.execute(sql.SQL("CREATE TABLE {} ({})").format(sql.Identifier(schema,table),sql.SQL(",").join(columns)))
+        from backend.infrastructure.parts_recovery import prepare
+        prepare(conn,schema)
     try:
         parts=PartsRepositories.from_import(pg,ident)
         app=Flask(__name__)
@@ -278,6 +280,8 @@ def verify_parts_http(pg):
         assert unchanged["estimated_price"]=="$120" and unchanged["summary"]==edited["summary"]
         priced=parts.catalog.refresh_dynamic_fields(item["id"],edited,{"price_quotes":[{"shop":"Fixture supplier","price":"$130","price_num":130}],"estimated_price":"$130"})
         assert priced["estimated_price"]=="$130" and priced["summary"]==edited["summary"]
+        assert parts.catalog.refresh_dynamic_fields(item["id"],edited,{"price_quotes":priced["price_quotes"],"estimated_price":"$1"}) is None
+        assert parts.catalog.get_part(item["id"])["estimated_price"]=="$130"
         req("GET",base+"/import-sources",status=403,uid="101")
         source=req("GET",base+"/import-sources")["sources"][0]
         assert source["new_count"]==1
@@ -317,8 +321,51 @@ def verify_parts_http(pg):
         assert parts.jobs._finish_item(tid,lease,index,record,{"name":"Fixture two","part_number":"QA-9004"},False)
         assert parts.jobs._next_item(tid,lease) is None
         assert sum(p["part_number"]=="QA-9003" for p in parts.catalog.list_parts())==1
+        maintenance=base+"/maintenance"
+        def batches():
+            return req("GET",maintenance+"?recovery=1")["batches"]
+        def restore(batch, status=200, uid="102"):
+            return req("POST",maintenance,status=status,uid=uid,json={
+                "action":"restore","batch_id":batch,"confirmation":"RESTORE PARTS"})
+        req("GET",maintenance+"?recovery=1",status=403,uid="101")
+        assert not batches()
+        photo_id=uuid.uuid4().hex
+        raw=b"synthetic-photo-bytes"
+        with parts.catalog.write_tx() as db:
+            db.execute("INSERT INTO parts_manual_photos(id,part_id,position,data,url) VALUES(%s,%s,0,%s,'')",
+                       (photo_id,item["id"],raw))
+            db.execute("INSERT INTO parts_manual_photos(id,part_id,position,data,url) VALUES(%s,%s,1,%s,'')",
+                       (uuid.uuid4().hex,item["id"],b"second"))
+        req("POST",url+"/manual-photos",json={"action":"delete","photo_id":photo_id})
+        photo_batch=batches()[0]["id"]
+        assert parts.photos.read(photo_id) is None
+        restore(photo_batch,403,"101")
+        restore(photo_batch)
+        assert parts.photos.read(photo_id)==raw
+        assert parts.photos.list_many([item["id"]])[item["id"]][0]["manual_id"]==photo_id
         req("DELETE",url,uid="101")
         req("GET",url,status=404)
+        deleted=batches()[0]
+        assert deleted["actor_id"]=="101" and deleted["photo_count"]==2
+        restore(deleted["id"])
+        restore(deleted["id"],409)
+        assert parts.catalog.get_part(item["id"])==priced and parts.photos.read(photo_id)==raw
+        current=parts.catalog.list_parts()
+        with parts.catalog.write_tx() as db:
+            db.execute("INSERT INTO parts_visual_gallery VALUES('fixture','[]',1,2)")
+        req("POST",maintenance,json={"action":"delete_all","confirmation":"DELETE ALL PARTS","expected_count":len(current)})
+        clear=batches()[0]
+        assert not parts.catalog.list_parts() and clear["item_count"]==len(current)
+        # Force a conflict on the last table to prove item and photo inserts roll back together.
+        with parts.catalog.write_tx() as db:
+            db.execute("INSERT INTO parts_visual_gallery VALUES('fixture','[]',3,4)")
+        restore(clear["id"],409)
+        assert not parts.catalog.list_parts() and batches()[0]["id"]==clear["id"]
+        with parts.catalog.write_tx() as db:
+            assert db.execute("SELECT COUNT(*) FROM parts_manual_photos").fetchone()[0]==0
+            assert db.execute("DELETE FROM parts_visual_gallery WHERE checked_at=3").rowcount==1
+        restore(clear["id"])
+        assert parts.catalog.list_parts()==current and parts.photos.read(photo_id)==raw and not batches()
     finally:
         with pg.transaction() as conn:
             conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))

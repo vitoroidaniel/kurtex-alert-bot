@@ -12,6 +12,9 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured, *, catalo
         raise ValueError('All Parts Manual repositories must be supplied together')
     if catalog is None:
         from backend.storage import parts_manual_store as catalog, parts_manual_photos as photos, parts_visual_store as visuals
+    def deletion_actor(user):
+        return {"actor_id":user["id"]} if hasattr(catalog,"restore_batch") else {}
+
     pm_store=store=catalog
     present,present_many=visuals.present,visuals.present_many
     def _is_parts_manager(user):
@@ -71,7 +74,7 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured, *, catalo
                 if action=="add":
                     added=photos.add(part_id,str(user.get("id") or ""),url=body.get("url"))
                 else:
-                    photos.change(part_id,str(body.get("photo_id") or ""),action)
+                    photos.change(part_id,str(body.get("photo_id") or ""),action,**deletion_actor(user))
             return jsonify(ok=True,added=added,item=present(store.get_part(part_id)))
         except ValueError as exc:
             return jsonify(ok=False,error=str(exc)),400
@@ -152,7 +155,7 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured, *, catalo
         if request.method == "DELETE":
             if not (_is_parts_manager(user) or str(existing.get("created_by") or "") == str(user.get("id") or "")):
                 return jsonify({"ok": False, "error": "Only managers or the creator can delete this part."}), 403
-            pm_store.delete_part(part_id)
+            pm_store.delete_part(part_id,**deletion_actor(user))
             return jsonify({"ok": True})
         body = request.get_json(silent=True) or {}
         try:
@@ -225,13 +228,32 @@ def register(app, logger, _current_viewer_role, _cf_ai, ai_configured, *, catalo
             return jsonify(ok=False,error="Developer access required"),403
 
         if request.method == "GET":
+            if request.args.get("recovery")=="1" and hasattr(pm_store,"recovery_batches"):
+                offset=request.args.get("offset",0,type=int)
+                if not 0<=offset<=2147483647:
+                    return jsonify(ok=False,error="Invalid offset"),400
+                batches=pm_store.recovery_batches(limit=51,offset=offset)
+                response=jsonify(ok=True,batches=batches[:50],next_offset=offset+50 if len(batches)>50 else None)
+                response.headers["Cache-Control"]="no-store"
+                return response
             items=present_many(pm_store.list_parts())
             return jsonify(ok=True,total=len(items),ids=[i["id"] for i in items],missing_ids=[i["id"] for i in items if not i["photos"]])
         body=request.get_json(silent=True) or {}
+        if not isinstance(body,dict):
+            return jsonify(ok=False,error="Invalid catalog request"),400
+        if body.get("action")=="restore" and hasattr(pm_store,"restore_batch"):
+            batch=body.get("batch_id")
+            if not isinstance(batch,str) or not re.fullmatch(r"[a-f0-9]{32}",batch) or body.get("confirmation")!="RESTORE PARTS":
+                return jsonify(ok=False,error="Explicit restoration confirmation required"),400
+            try:
+                restored=pm_store.restore_batch(batch,user["id"])
+            except ValueError as exc:
+                return jsonify(ok=False,error=str(exc)),409
+            return jsonify(ok=True,restored=restored)
         if body.get("action") != "delete_all" or body.get("confirmation") != "DELETE ALL PARTS" or type(body.get("expected_count")) is not int:
             return jsonify(ok=False,error="Explicit deletion confirmation required"),400
         try:
-            count=pm_store.delete_all_parts(body["expected_count"])
+            count=pm_store.delete_all_parts(body["expected_count"],**deletion_actor(user))
         except ValueError as exc:
             return jsonify(ok=False,error=str(exc)),409
         logger.warning("Parts catalog cleared by developer %s; count=%d",user.get("id"),count)

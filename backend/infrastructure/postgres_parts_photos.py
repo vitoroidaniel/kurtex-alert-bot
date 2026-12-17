@@ -53,7 +53,7 @@ class PostgresPartsPhotos:
                     result.setdefault(row["part_id"],[]).append(dict(manual_id=row["id"],image_url=url,thumbnail_url=url,source_url=row["url"],title="Manually added photo",source="Manual upload" if not row["url"] else "Manual image link",verification="manual"))
         return result
 
-    def change(self,part_id,photo_id,action):
+    def change(self,part_id,photo_id,action,*,actor_id=""):
         with self.catalog.write_tx() as db:
 
             rows=db.execute("SELECT id FROM parts_manual_photos WHERE part_id=%s ORDER BY position,id",(part_id,)).fetchall()
@@ -62,6 +62,8 @@ class PostgresPartsPhotos:
                 raise ValueError("Photo not found")
             i=ids.index(photo_id)
             if action=="delete":
+                from backend.infrastructure.parts_recovery import archive
+                archive(db,"photo",actor_id,part_id=part_id,photo_id=photo_id)
                 db.execute("DELETE FROM parts_manual_photos WHERE part_id=%s AND id=%s",(part_id,photo_id))
                 ids.pop(i)
             elif action=="cover":

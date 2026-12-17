@@ -9,6 +9,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from psycopg import sql
+from backend.infrastructure import parts_recovery
 from backend.core.parts_manual_rules import (
     CATEGORIES, normalize_part_number, clean_payload, _row_to_dict, _score_part,
     _clean_text, _clean_photos, _clean_price_quotes
@@ -194,9 +195,29 @@ class PostgresPartsManual:
             )
         return self.get_part(part_id)
 
-    def delete_part(self,part_id: str) -> bool:
+    def recovery_batches(self,limit=50,offset=0):
+        with self.read_conn() as db:
+            return db.execute("SELECT * FROM parts_recovery_batches WHERE restored_at IS NULL "
+                              "ORDER BY created_at DESC,id LIMIT %s OFFSET %s",(limit,offset)).fetchall()
+
+    @staticmethod
+    def _require_idle(db):
+        lock=db.execute("SELECT updated_at FROM parts_manual_import_lock WHERE id=1").fetchone()
+        pending=db.execute("SELECT 1 FROM parts_import_jobs WHERE status IN ('queued','running') LIMIT 1").fetchone()
+        if pending or (lock and time.time()-float(lock["updated_at"] or 0)<=IMPORT_LOCK_TTL_SECS):
+            raise ValueError("A bulk import is active. Stop it before changing the catalog.")
+
+    def restore_batch(self,batch,actor_id):
+        with self.write_tx() as db:
+            self._require_idle(db)
+            return parts_recovery.restore(db,batch,actor_id)
+
+    def delete_part(self,part_id: str,*,actor_id="") -> bool:
 
         with self.write_tx() as db:
+            if not db.execute("SELECT 1 FROM parts_manual_items WHERE id=%s",(part_id,)).fetchone():
+                return False
+            parts_recovery.archive(db,"delete",actor_id,part_id=part_id)
             db.execute("DELETE FROM parts_manual_photos WHERE part_id=%s", (part_id,))
             cur = db.execute("DELETE FROM parts_manual_items WHERE id=%s", (part_id,))
             return cur.rowcount > 0
@@ -306,6 +327,11 @@ class PostgresPartsManual:
             row=db.execute("SELECT * FROM parts_manual_items WHERE id=%s",(part_id,)).fetchone()
             if not row or any(row[k]!=expected.get(k) for k in ("part_number","name","manufacturer")):
                 return None
+            current=_row_to_dict(row)
+            if changes.get("price_quotes") and any(current[k]!=expected.get(k) for k in ("estimated_price","price_quotes")):
+                return None
+            if changes.get("photos") and current["photos"]!=expected.get("photos"):
+                return None
             updates={}
             if changes.get("photos"):
                 from backend.ai.parts_ai_lookup import filter_product_photos
@@ -322,17 +348,15 @@ class PostgresPartsManual:
                 db.execute("UPDATE parts_manual_items SET "+",".join(k+"=%s" for k in updates)+",updated_at=to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS') WHERE id=%s",(*updates.values(),part_id))
         return self.get_part(part_id)
 
-    def delete_all_parts(self,expected_count):
+    def delete_all_parts(self,expected_count,*,actor_id=""):
         """Clear only Parts Manual catalog, guarded by exact count and active import lock."""
 
         with self.write_tx() as db:
-            lock=db.execute("SELECT updated_at FROM parts_manual_import_lock WHERE id=1").fetchone()
-            pending=db.execute("SELECT 1 FROM parts_import_jobs WHERE status IN ('queued','running') LIMIT 1").fetchone()
-            if pending or (lock and time.time()-float(lock["updated_at"] or 0)<=IMPORT_LOCK_TTL_SECS):
-                raise ValueError("A bulk import is active. Stop it before deleting.")
+            self._require_idle(db)
             count=db.execute("SELECT COUNT(*) FROM parts_manual_items").fetchone()[0]
             if count!=expected_count:
                 raise ValueError("Catalog changed. Reopen the menu and confirm again.")
+            parts_recovery.archive(db,"clear",actor_id)
             db.execute("DELETE FROM parts_manual_photos")
             db.execute("DELETE FROM parts_manual_items")
             db.execute("DELETE FROM parts_visual_gallery")

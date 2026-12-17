@@ -131,4 +131,6 @@ def migrate(pg, directory, manifest, schema):
                     counts[dest]=count
             if checksum(path)!=report["sha256"]:
                 raise ValueError("Auxiliary source snapshot changed")
+        from backend.infrastructure.parts_recovery import prepare
+        prepare(conn, schema)
     return {"tables":counts,"exact_rows_verified":True,"application_runtime_verified":False}
