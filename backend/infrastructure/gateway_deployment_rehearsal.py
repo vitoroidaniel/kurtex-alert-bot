@@ -54,21 +54,44 @@ def read(client,url,**kwargs):
     r=client.get(url,timeout=20,allow_redirects=False,**kwargs)
     return r
 
-def login(origin,api,cert,services):
-    browser=requests.Session();browser.verify=cert
-    auth=requests.Session();auth.verify=cert
-    start=read(browser,origin+"/login")
-    assert start.status_code==302
-    location=start.headers["Location"]
-    assert location.startswith(api+"/auth/web/start?")
-    assert read(auth,location).status_code==302
-    csrf=read(auth,api+"/login").json()["csrf"]
-    done=auth.post(api+"/auth/account-code",data={"code":services.tokens.issue_code(101),"csrf":csrf},timeout=20,allow_redirects=False)
-    assert done.status_code==302 and done.headers["Location"].startswith(origin+"/auth/complete?")
-    response=read(browser,done.headers["Location"])
-    assert response.status_code==302 and browser.cookies.get("session"),response.status_code
-    auth.close()
-    return browser
+def sign_in(browser, auth, origin, api, services, *, expected_id, query="", use_code=True):
+    start = read(browser, origin + "/login" + query)
+    assert start.status_code == 302
+    location = start.headers["Location"]
+    assert location.startswith(api + "/auth/web/start?")
+    done = read(auth, location)
+    assert done.status_code == 302
+    if use_code:
+        csrf = read(auth, api + "/login").json()["csrf"]
+        done = auth.post(api + "/auth/account-code",
+                         data={"code": services.tokens.issue_code(expected_id), "csrf": csrf},
+                         timeout=20, allow_redirects=False)
+    assert done.status_code == 302 and done.headers["Location"].startswith(origin + "/auth/complete?")
+    response = read(browser, done.headers["Location"])
+    assert response.status_code == 302 and browser.cookies.get("session")
+    assert read(browser, origin + "/api/frontend/bootstrap").json()["user"]["id"] == expected_id
+
+
+def verify_account_switch(origins, cert, api, services):
+    # Requests scopes cookies to hosts, not ports. Model each production host
+    # with a separate cookie jar while sharing the central sign-in session.
+    desktop, board = origins["desktop"], origins["live-board"]
+    with requests.Session() as auth, requests.Session() as dashboard, requests.Session() as live:
+        auth.verify = dashboard.verify = live.verify = cert
+        sign_in(dashboard, auth, desktop, api, services, expected_id=101)
+        sign_in(live, auth, board, api, services, expected_id=101, use_code=False)
+        previous = dashboard.cookies.get("session")
+        sign_in(dashboard, auth, desktop, api, services, expected_id=102, query="?force=1")
+        with requests.Session() as stale:
+            stale.verify = cert
+            stale.cookies.set("session", previous)
+            for client, origin in ((stale, desktop), (live, board)):
+                for path in ("/api/frontend/bootstrap", "/api/workspace/board"):
+                    rejected = read(client, origin + path)
+                    assert rejected.status_code == 401, (path, rejected.status_code)
+        sign_in(live, auth, board, api, services, query="?sync=1", expected_id=102, use_code=False)
+        assert read(live, board + "/api/workspace/board").status_code == 200
+
 
 def verify(app,services,root,desktop,mobile,browser_checks=False,load_seconds=0,load_clients=50):
     if os.getenv("GITHUB_ACTIONS")!="true" or os.getenv("KURTEX_VALIDATION_MODE")!="ci":
@@ -107,8 +130,11 @@ def verify(app,services,root,desktop,mobile,browser_checks=False,load_seconds=0,
                 logfile.seek(0);print(logfile.read()[-4000:],flush=True);raise
             anonymous=requests.get(origins[kind]+"/api/workspace/board",verify=cert,timeout=10)
             assert anonymous.status_code==401
-            client=login(origins[kind],api,cert,services)
-            stack.callback(client.close)
+            client = stack.enter_context(requests.Session())
+            client.verify = cert
+            with requests.Session() as auth:
+                auth.verify = cert
+                sign_in(client, auth, origins[kind], api, services, expected_id=101)
             html=read(client,origins[kind]+"/",headers={"User-Agent":"Kurtex CI Desktop"})
             assert html.status_code==200,(kind,html.status_code)
             assert "workspace-csrf" in html.text or kind=="mobile",(kind,"missing csrf")
@@ -131,6 +157,9 @@ def verify(app,services,root,desktop,mobile,browser_checks=False,load_seconds=0,
                 results[kind]={"html_bytes":len(html.content),"asset_bytes":len(decoded),"asset_wire_bytes":len(encoded),
                     "asset_encoding":asset.headers.get("Content-Encoding","identity")}
             clients[kind]=client
+        if "desktop" in targets:
+            verify_account_switch(origins, cert, api, services)
+            results["live-board"]["account_switch_verified"] = True
         # Each thread uses a separate requests session and a copy of a real SSO cookie.
         tasks=[kind for _ in range(30) for kind in targets]
         def probe(kind):
@@ -161,9 +190,14 @@ def verify(app,services,root,desktop,mobile,browser_checks=False,load_seconds=0,
                         response=page.goto(origin+"/",wait_until="domcontentloaded",timeout=30000)
                         assert response.status==200
                         assert page.locator("body").count()==1
-                        assert page.evaluate("async () => (await fetch('/api/workspace/board')).status")==200
+                        assert page.evaluate("""async () => {
+                            const bootstrap = await fetch('/api/frontend/bootstrap');
+                            const board = await fetch('/api/workspace/board');
+                            return bootstrap.ok && board.ok && (await bootstrap.json()).user.id === 101 &&
+                                (await board.json()).cases.some(c => c.full_id === 'cross-service-report');
+                        }"""), kind
                         page.wait_for_timeout(300)
-                        assert not any("SyntaxError" in e or "Unexpected token" in e or "already been declared" in e for e in errors),errors
+                        assert not errors, (kind, errors)
                         results[kind]["browser_page_errors"]=errors
                         results[kind]["dom_nodes"]=page.locator("*").count()
                         if load_seconds:
