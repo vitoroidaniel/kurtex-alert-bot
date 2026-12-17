@@ -58,15 +58,45 @@ class FleetSheetCatalog:
 
     def _sheet_access(self,db,sh,actor,manager=False):
         if manager: return "admin"
-        cfg=_access_from_settings(self.settings(db,sh["id"]))
-        direct=cfg["members"].get(str(actor),cfg["default_level"])
-        if not sh["folder_id"]: return direct
-        inherited=FOLDER_SHEET_LEVEL[self.folder_level(self.folder(db,sh["folder_id"]),actor)]
-        return min((direct,inherited),key=SHEET_LEVEL_RANK.get)
+        folder=self.folder(db,sh["folder_id"]) if sh["folder_id"] else None
+        settings=db.execute("SELECT data_json FROM fleet_sheet_settings WHERE sheet_id=%s",(sh["id"],)).fetchone()
+        return self._effective_level(settings["data_json"] if settings else None,folder,actor)
 
-    def catalog_sheet_meta(self,db,sh):
-        dates=db.execute("SELECT MIN(CASE WHEN action IN ('create','import_new_sheet') THEN created_at END) AS created_at, MAX(created_at) AS modified_at FROM fleet_sheet_audit WHERE sheet_id=%s",(sh["id"],)).fetchone()
-        return {**meta(sh),"created_at":dates["created_at"],"modified_at":dates["modified_at"]}
+    def _catalog(self,db,actor,manager,folder_id=None):
+        # One snapshot and a fixed query count regardless of the number of sheets.
+        folders={f["id"]:f for f in db.execute("SELECT * FROM fleet_sheet_folders")} if not manager else {}
+        where="s.archived=0" if folder_id is None else "s.archived=0 AND s.folder_id=%s"
+        ordering="s.name,s.id" if folder_id is None else "lower(s.name),s.id"
+        rows=db.execute("""
+            SELECT s.*,cfg.data_json AS config,history.created_at,history.modified_at
+            FROM fleet_sheets s
+            LEFT JOIN fleet_sheet_settings cfg ON cfg.sheet_id=s.id
+            LEFT JOIN (
+                SELECT sheet_id, min(created_at) FILTER (WHERE action IN ('create','import_new_sheet')) AS created_at,
+                       max(created_at) AS modified_at
+                FROM fleet_sheet_audit GROUP BY sheet_id
+            ) history ON history.sheet_id=s.id
+            WHERE """+where+" ORDER BY "+ordering,() if folder_id is None else (folder_id,))
+        visible=[]
+        for sheet in rows:
+            level="admin"
+            if not manager:
+                folder=folders.get(sheet["folder_id"])
+                if sheet["folder_id"] and not folder:
+                    continue
+                level=self._effective_level(sheet["config"],folder,actor)
+            if level!="none":
+                visible.append({**meta(sheet),"access_level":level,
+                                "created_at":sheet["created_at"],"modified_at":sheet["modified_at"]})
+        return visible
+
+    def _effective_level(self,config,folder,actor):
+        access=_access_from_settings(json.loads(config) if config is not None else {})
+        direct=access["members"].get(str(actor),access["default_level"])
+        if folder is None:
+            return direct
+        inherited=FOLDER_SHEET_LEVEL[self.folder_level(folder,actor)]
+        return min((direct,inherited),key=SHEET_LEVEL_RANK.get)
 
     def folder_meta(self,row,level,count=None):
         result={k:row[k] for k in ("id","name","created_by","created_at","modified_at","revision","description")}
@@ -78,22 +108,21 @@ class FleetSheetCatalog:
 
     def list_folders(self,actor,manager=False):
         with self.read_conn() as db:
-            result=[]
-            for row in db.execute("SELECT * FROM fleet_sheet_folders ORDER BY lower(name),id"):
-                level=self.folder_level(row,actor,manager)
-                if level=="none": continue
-                count=sum(self._sheet_access(db,s,actor,manager)!="none" for s in db.execute("SELECT * FROM fleet_sheets WHERE folder_id=%s AND archived=0",(row["id"],)))
-                result.append(self.folder_meta(row,level,count))
-            return result
+            folders={f["id"]:f for f in db.execute("SELECT * FROM fleet_sheet_folders ORDER BY lower(name),id")}
+            counts=dict.fromkeys(folders,0)
+            for sh in db.execute("SELECT s.folder_id,c.data_json FROM fleet_sheets s LEFT JOIN fleet_sheet_settings c "
+                                 "ON s.id=c.sheet_id WHERE s.archived=0 AND s.folder_id IS NOT NULL"):
+                folder=folders.get(sh["folder_id"])
+                if folder and (manager or self._effective_level(sh["data_json"],folder,actor)!="none"):
+                    counts[folder["id"]]+=1
+            return [self.folder_meta(f,level,counts[f["id"]]) for f in folders.values()
+                    if (level:=self.folder_level(f,actor,manager))!="none"]
 
     def folder_contents(self,fid,actor,manager=False):
         """Return only sheets visible to this actor, from a single database snapshot."""
         with self.read_conn() as db:
             row,level=self.require_folder(db,fid,actor,manager,"read")
-            visible=[]
-            for sh in db.execute("SELECT * FROM fleet_sheets WHERE folder_id=%s AND archived=0 ORDER BY lower(name),id",(fid,)):
-                access=self._sheet_access(db,sh,actor,manager)
-                if access!="none": visible.append({**self.catalog_sheet_meta(db,sh),"access_level":access})
+            visible=self._catalog(db,actor,manager,fid)
             return {"folder":self.folder_meta(row,level,len(visible)),"sheets":visible}
 
     def create_folder(self,name,actor,access=None):
@@ -191,16 +220,7 @@ class FleetSheetCatalog:
 
     def list_sheets(self,actor_id=None,is_manager=True):
         with self.read_conn() as db:
-            rows=db.execute("SELECT * FROM fleet_sheets WHERE archived=0 ORDER BY name,id").fetchall()
-            if is_manager or actor_id is None:
-                return [{**self.catalog_sheet_meta(db,s),"access_level":"admin"} for s in rows]
-            out=[]
-            uid=str(actor_id)
-            for s in rows:
-                lvl=self._sheet_access(db,s,uid)
-                if lvl!="none":
-                    out.append({**self.catalog_sheet_meta(db,s),"access_level":lvl})
-            return out
+            return self._catalog(db,actor_id,is_manager or actor_id is None)
 
     def create(self,name,actor,folder_id=None,manager=False):
         sid=uuid.uuid4().hex

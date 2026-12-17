@@ -9,11 +9,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-os.environ.setdefault("BOT_TOKEN", "123456:TESTTOKEN")
-
 from backend.core.app_time import parse_timestamp, utc_now
-from backend.storage import case_store
-from bot_app.handlers import alert_handler as alerts
+
+# Imports initialize the legacy data directory. Keep that path disposable in CI and locally.
+_fixture = tempfile.TemporaryDirectory()
+unittest.addModuleCleanup(_fixture.cleanup)
+with patch.dict(os.environ, {"BOT_TOKEN":"123456:TESTTOKEN","DATA_DIR":_fixture.name}):
+    from backend.storage import case_store
+    from bot_app.handlers import alert_handler as alerts
 from bot_app.handlers.alert_delivery import (
     issue_key, same_recent_issue, source_alert_id, retry_delay,
 )

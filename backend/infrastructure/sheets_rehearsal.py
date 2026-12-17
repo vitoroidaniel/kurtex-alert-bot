@@ -31,6 +31,9 @@ def verify_http(pg,schema):
     sheet=fleet.create("Schedule","101",folder["id"])
     assert fleet.folder_contents(folder["id"],"101")["sheets"][0]["id"]==sheet
     assert fleet.effective_access(sheet,"103")=="none"
+    assert sheet not in {s["id"] for s in fleet.list_sheets("103",False)}
+    assert folder["id"] not in {f["id"] for f in fleet.list_folders("103")}
+    assert next(f for f in fleet.list_folders("101") if f["id"]==folder["id"])["sheet_count"]==1
     transfer=fleet.transfer_ownership("folder",folder["id"],"101",True,{"id":"102"},folder["revision"])
     assert transfer["owner_id"]=="102"
     assert fleet.folder_contents(folder["id"],"102")["sheets"][0]["id"]==sheet
