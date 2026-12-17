@@ -43,8 +43,11 @@ TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 MAX_BLOCK_SPAN_DAYS = 90
 VALID_PAY_MODES = frozenset({"hourly", "per_shift"})
 VALID_ADJUSTMENT_KINDS = frozenset({"bonus", "deduction"})
+VALID_PAYOUT_STATUSES = frozenset({"pending", "approved", "paid"})
+PERIOD_KEY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$")
 MAX_PAY_RATE = 100000.0
 MAX_BULK_BLOCKS = 120
+MAX_BULK_PAYOUTS = 200
 MAX_AUDIT_ROWS = 500
 DEFAULT_PAYROLL_SETTINGS = {
     "break_minutes": 0,
@@ -183,6 +186,22 @@ def _db():
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_ts_adj_date "
                     "ON ts_payroll_adjustments(effective_date)"
+                )
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS ts_payroll_payouts ("
+                    "period_key TEXT NOT NULL, "
+                    "user_id TEXT NOT NULL, "
+                    "user_name TEXT NOT NULL DEFAULT '', "
+                    "status TEXT NOT NULL DEFAULT 'pending', "
+                    "note TEXT NOT NULL DEFAULT '', "
+                    "paid_at TEXT NOT NULL DEFAULT '', "
+                    "updated_by TEXT NOT NULL DEFAULT '', "
+                    "updated_at TEXT NOT NULL, "
+                    "PRIMARY KEY (period_key, user_id))"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_ts_payouts_period "
+                    "ON ts_payroll_payouts(period_key)"
                 )
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS ts_audit_log ("
@@ -810,6 +829,47 @@ def create_payroll_adjustment(payload: dict, actor_name: str = "") -> dict:
         return out
 
 
+def update_payroll_adjustment(adj_id: str, payload: dict, actor_name: str = "") -> dict | None:
+    clean_id = str(adj_id or "").strip()[:80]
+    if not clean_id:
+        return None
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid payroll adjustment payload.")
+    with _db() as conn:
+        existing = conn.execute("SELECT * FROM ts_payroll_adjustments WHERE id=?", (clean_id,)).fetchone()
+        if not existing:
+            return None
+        cur = dict(existing)
+        eff = parse_ymd(payload.get("effective_date", cur["effective_date"]))
+        if not eff:
+            raise ValueError("Provide a valid effective date (YYYY-MM-DD).")
+        kind = str(payload.get("kind", cur["kind"]) or "bonus").strip().lower()
+        if kind not in VALID_ADJUSTMENT_KINDS:
+            raise ValueError("Adjustment kind must be 'bonus' or 'deduction'.")
+        amount = _parse_money(payload.get("amount", cur["amount"]), "amount", allow_none=False)
+        if amount is None or amount <= 0:
+            raise ValueError("Adjustment amount must be greater than 0.")
+        reason = str(payload.get("reason", cur["reason"]) or "").strip()[:180]
+        conn.execute(
+            "UPDATE ts_payroll_adjustments SET effective_date=?, kind=?, amount=?, reason=? WHERE id=?",
+            (eff.isoformat(), kind, amount, reason, clean_id),
+        )
+        label = cur.get("user_name") or cur.get("user_id")
+        sign = "+" if kind == "bonus" else "-"
+        _log_audit(
+            conn,
+            "adjustment_update",
+            "adjustment",
+            clean_id,
+            f"Updated {kind} {sign}${amount:.2f} for {label} ({eff.isoformat()})",
+            actor_name,
+        )
+        row = conn.execute("SELECT * FROM ts_payroll_adjustments WHERE id=?", (clean_id,)).fetchone()
+        out = dict(row)
+        out["amount"] = round(float(out.get("amount") or 0), 2)
+        return out
+
+
 def delete_payroll_adjustment(adj_id: str, actor_name: str = "") -> bool:
     clean_id = str(adj_id or "").strip()[:80]
     if not clean_id:
@@ -831,3 +891,128 @@ def delete_payroll_adjustment(adj_id: str, actor_name: str = "") -> bool:
             )
             return True
         return False
+
+
+def _validate_period_key(period_key: object) -> str:
+    raw = str(period_key or "").strip()
+    m = PERIOD_KEY_RE.match(raw)
+    if not m:
+        raise ValueError("Invalid payroll period key (expected YYYY-MM-DD..YYYY-MM-DD).")
+    d1 = parse_ymd(m.group(1))
+    d2 = parse_ymd(m.group(2))
+    if not d1 or not d2 or d2 < d1:
+        raise ValueError("Invalid payroll period date bounds.")
+    return f"{d1.isoformat()}..{d2.isoformat()}"
+
+
+def list_payouts(period_key: str) -> dict[str, dict]:
+    clean_period = _validate_period_key(period_key)
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM ts_payroll_payouts WHERE period_key=?",
+            (clean_period,),
+        ).fetchall()
+        return {str(r["user_id"]): dict(r) for r in rows}
+
+
+def upsert_payout(period_key: str, user_id: str, payload: dict, actor_name: str = "") -> dict:
+    clean_period = _validate_period_key(period_key)
+    clean_uid = str(user_id or "").strip()[:80]
+    if not clean_uid:
+        raise ValueError("Team member ID is required.")
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid payout payload.")
+    status = str(payload.get("status") or "pending").strip().lower()
+    if status not in VALID_PAYOUT_STATUSES:
+        raise ValueError("Payout status must be 'pending', 'approved', or 'paid'.")
+    note = str(payload.get("note") or "").strip()[:180]
+    uname = str(payload.get("user_name") or "").strip()[:80]
+    iso = _utc_iso_now()
+    with _db() as conn:
+        existing = conn.execute(
+            "SELECT status, paid_at, user_name FROM ts_payroll_payouts WHERE period_key=? AND user_id=?",
+            (clean_period, clean_uid),
+        ).fetchone()
+        if status == "paid":
+            paid_at = existing["paid_at"] if (existing and existing["status"] == "paid" and existing["paid_at"]) else iso
+        else:
+            paid_at = ""
+        final_name = uname or (existing["user_name"] if existing else "")
+        conn.execute(
+            "INSERT INTO ts_payroll_payouts(period_key, user_id, user_name, status, note, paid_at, updated_by, updated_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(period_key, user_id) DO UPDATE SET "
+            "user_name=CASE WHEN excluded.user_name<>'' THEN excluded.user_name ELSE ts_payroll_payouts.user_name END, "
+            "status=excluded.status, note=excluded.note, paid_at=excluded.paid_at, "
+            "updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+            (clean_period, clean_uid, final_name, status, note, paid_at, str(actor_name or "")[:80], iso),
+        )
+        _log_audit(
+            conn,
+            "payout_update",
+            "payout",
+            f"{clean_period}:{clean_uid}",
+            f"Marked {final_name or clean_uid} as {status} ({clean_period})",
+            actor_name,
+        )
+        row = conn.execute(
+            "SELECT * FROM ts_payroll_payouts WHERE period_key=? AND user_id=?",
+            (clean_period, clean_uid),
+        ).fetchone()
+        return dict(row)
+
+
+def bulk_upsert_payouts(period_key: str, members: list, status: str, note: str = "", actor_name: str = "") -> dict[str, dict]:
+    clean_period = _validate_period_key(period_key)
+    clean_status = str(status or "").strip().lower()
+    if clean_status not in VALID_PAYOUT_STATUSES:
+        raise ValueError("Payout status must be 'pending', 'approved', or 'paid'.")
+    if not isinstance(members, list) or not members:
+        raise ValueError("Provide at least one team member to update.")
+    if len(members) > MAX_BULK_PAYOUTS:
+        raise ValueError(f"Cannot update more than {MAX_BULK_PAYOUTS} payouts at once.")
+    clean_note = str(note or "").strip()[:180]
+    iso = _utc_iso_now()
+    prepared: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for item in members:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid member entry in bulk payout update.")
+        uid = str(item.get("user_id") or "").strip()[:80]
+        if not uid:
+            raise ValueError("Every payout entry requires a user_id.")
+        if uid in seen:
+            continue
+        seen.add(uid)
+        prepared.append((uid, str(item.get("user_name") or "").strip()[:80]))
+    with _db() as conn:
+        for uid, uname in prepared:
+            existing = conn.execute(
+                "SELECT status, paid_at, note, user_name FROM ts_payroll_payouts WHERE period_key=? AND user_id=?",
+                (clean_period, uid),
+            ).fetchone()
+            if clean_status == "paid":
+                paid_at = existing["paid_at"] if (existing and existing["status"] == "paid" and existing["paid_at"]) else iso
+            else:
+                paid_at = ""
+            final_note = clean_note if clean_note else (existing["note"] if existing else "")
+            final_name = uname or (existing["user_name"] if existing else "")
+            conn.execute(
+                "INSERT INTO ts_payroll_payouts(period_key, user_id, user_name, status, note, paid_at, updated_by, updated_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(period_key, user_id) DO UPDATE SET "
+                "user_name=CASE WHEN excluded.user_name<>'' THEN excluded.user_name ELSE ts_payroll_payouts.user_name END, "
+                "status=excluded.status, note=excluded.note, paid_at=excluded.paid_at, "
+                "updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+                (clean_period, uid, final_name, clean_status, final_note, paid_at, str(actor_name or "")[:80], iso),
+            )
+        _log_audit(
+            conn,
+            "payout_bulk",
+            "payout",
+            clean_period,
+            f"Marked {len(prepared)} agents as {clean_status} ({clean_period})",
+            actor_name,
+        )
+        rows = conn.execute("SELECT * FROM ts_payroll_payouts WHERE period_key=?", (clean_period,)).fetchall()
+        return {str(r["user_id"]): dict(r) for r in rows}

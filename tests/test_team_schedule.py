@@ -583,10 +583,99 @@ class TeamScheduleApiTest(unittest.TestCase):
         self.assertEqual(aud.headers.get("Cache-Control"), "no-store")
         self.assertGreaterEqual(len(aud.get_json()["entries"]), 3)
 
+        # Edit adjustment via PUT
+        ed = self.client.put(
+            f"/api/team-schedule/adjustments/{adj_id}",
+            json={"kind": "deduction", "amount": 40.25, "effective_date": "2026-12-17", "reason": "Cash advance"},
+            headers=hdr,
+        )
+        self.assertEqual(ed.status_code, 200)
+        self.assertEqual(ed.get_json()["adjustment"]["kind"], "deduction")
+        self.assertEqual(ed.get_json()["adjustment"]["amount"], 40.25)
+        self.assertEqual(ed.get_json()["adjustment"]["reason"], "Cash advance")
+        self.assertEqual(self.client.put("/api/team-schedule/adjustments/missing", json={"amount": 10}, headers=hdr).status_code, 404)
+
         # Delete adjustment
         dl = self.client.delete(f"/api/team-schedule/adjustments/{adj_id}", headers=hdr)
         self.assertEqual(dl.status_code, 200)
         self.assertEqual(self.client.delete(f"/api/team-schedule/adjustments/{adj_id}", headers=hdr).status_code, 404)
+
+    def test_payroll_payout_statuses_store_and_api(self):
+        # Regular agent blocked on payout read & write
+        self._login(101, "Alex Rivera", "agent")
+        hdr = {"X-Workspace-CSRF": "csrf-ok"}
+        period = "2026-12-01..2026-12-31"
+        self.assertEqual(self.client.get(f"/api/team-schedule/payouts?period_key={period}").status_code, 403)
+        self.assertEqual(self.client.put("/api/team-schedule/payouts", json={"period_key": period, "user_id": "101", "status": "paid"}, headers=hdr).status_code, 403)
+        self.assertEqual(self.client.post("/api/team-schedule/payouts/bulk", json={"period_key": period, "members": [], "status": "paid"}, headers=hdr).status_code, 403)
+
+        # Manager without CSRF blocked
+        self._login(102, "Maria Popescu", "super_admin")
+        self.assertEqual(self.client.put("/api/team-schedule/payouts", json={"period_key": period, "user_id": "101", "status": "paid"}).status_code, 403)
+
+        # Validation rejects bad period keys / status
+        self.assertEqual(self.client.get("/api/team-schedule/payouts?period_key=bad").status_code, 400)
+        self.assertEqual(self.client.put("/api/team-schedule/payouts", json={"period_key": period, "user_id": "101", "status": "wired"}, headers=hdr).status_code, 400)
+
+        # Single payout upsert: pending -> approved -> paid (sets paid_at) -> paid note edit (preserves paid_at) -> pending (clears paid_at)
+        r1 = self.client.put(
+            "/api/team-schedule/payouts",
+            json={"period_key": period, "user_id": "101", "user_name": "Alex Rivera", "status": "approved", "note": "Verified hours"},
+            headers=hdr,
+        )
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r1.get_json()["payout"]["status"], "approved")
+        self.assertEqual(r1.get_json()["payout"]["paid_at"], "")
+
+        r2 = self.client.put(
+            "/api/team-schedule/payouts",
+            json={"period_key": period, "user_id": "101", "user_name": "Alex Rivera", "status": "paid", "note": "ACH #991"},
+            headers=hdr,
+        )
+        self.assertEqual(r2.status_code, 200)
+        paid_at_1 = r2.get_json()["payout"]["paid_at"]
+        self.assertTrue(paid_at_1.endswith("Z"))
+
+        r3 = self.client.put(
+            "/api/team-schedule/payouts",
+            json={"period_key": period, "user_id": "101", "user_name": "Alex Rivera", "status": "paid", "note": "ACH #991 updated"},
+            headers=hdr,
+        )
+        self.assertEqual(r3.get_json()["payout"]["paid_at"], paid_at_1)
+
+        # Bulk mark paid for multiple agents
+        bulk = self.client.post(
+            "/api/team-schedule/payouts/bulk",
+            json={
+                "period_key": period,
+                "status": "paid",
+                "note": "Batch Dec",
+                "members": [
+                    {"user_id": "101", "user_name": "Alex Rivera"},
+                    {"user_id": "102", "user_name": "Maria Popescu"},
+                ],
+            },
+            headers=hdr,
+        )
+        self.assertEqual(bulk.status_code, 200)
+        self.assertEqual(bulk.get_json()["count"], 2)
+        self.assertEqual(bulk.get_json()["payouts"]["102"]["status"], "paid")
+        self.assertEqual(bulk.get_json()["payouts"]["102"]["note"], "Batch Dec")
+
+        # GET payouts returns persisted map with Cache-Control: no-store
+        got = self.client.get(f"/api/team-schedule/payouts?period_key={period}")
+        self.assertEqual(got.status_code, 200)
+        self.assertEqual(got.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(got.get_json()["payouts"]["101"]["status"], "paid")
+        self.assertEqual(got.get_json()["payouts"]["102"]["status"], "paid")
+
+        # Reset single agent back to pending clears paid_at
+        r4 = self.client.put(
+            "/api/team-schedule/payouts",
+            json={"period_key": period, "user_id": "102", "user_name": "Maria Popescu", "status": "pending", "note": ""},
+            headers=hdr,
+        )
+        self.assertEqual(r4.get_json()["payout"]["paid_at"], "")
 
 
 if __name__ == "__main__":

@@ -283,16 +283,81 @@ def register(app, _team_schedule_actor, chicago_now, roster_loader=None):
             return jsonify({"error": str(exc)}), 400
         return jsonify({"ok": True, "adjustment": created}), 201
 
-    @app.route("/api/team-schedule/adjustments/<adj_id>", methods=["DELETE"])
-    def api_team_schedule_delete_adjustment(adj_id):
+    @app.route("/api/team-schedule/adjustments/<adj_id>", methods=["PUT", "DELETE"])
+    def api_team_schedule_adjustment_item(adj_id):
         actor, err = _team_schedule_actor(write=True)
         if err:
             return err
         from backend.storage import team_schedule_store as store
 
+        if request.method == "PUT":
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict):
+                return jsonify({"error": "Invalid adjustment payload."}), 400
+            try:
+                updated = store.update_payroll_adjustment(adj_id, body, actor_name=actor.get("name", ""))
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+            if not updated:
+                return jsonify({"error": "Payroll adjustment not found."}), 404
+            return jsonify({"ok": True, "adjustment": updated})
+
         if not store.delete_payroll_adjustment(adj_id, actor_name=actor.get("name", "")):
             return jsonify({"error": "Payroll adjustment not found."}), 404
         return jsonify({"ok": True, "id": adj_id})
+
+    @app.route("/api/team-schedule/payouts", methods=["GET", "PUT"])
+    def api_team_schedule_payouts():
+        actor, err = _team_schedule_actor(write=(request.method == "PUT"))
+        if err:
+            return err
+        from backend.storage import team_schedule_store as store
+
+        if request.method == "GET":
+            period_key = str(request.args.get("period_key") or "").strip()
+            try:
+                payouts = store.list_payouts(period_key)
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+            resp = jsonify({"period_key": period_key, "payouts": payouts})
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"error": "Invalid payout payload."}), 400
+        try:
+            saved = store.upsert_payout(
+                str(body.get("period_key") or ""),
+                str(body.get("user_id") or ""),
+                body,
+                actor_name=actor.get("name", ""),
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"ok": True, "payout": saved})
+
+    @app.route("/api/team-schedule/payouts/bulk", methods=["POST"])
+    def api_team_schedule_payouts_bulk():
+        actor, err = _team_schedule_actor(write=True)
+        if err:
+            return err
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"error": "Invalid bulk payout payload."}), 400
+        from backend.storage import team_schedule_store as store
+
+        try:
+            payouts = store.bulk_upsert_payouts(
+                str(body.get("period_key") or ""),
+                body.get("members"),
+                str(body.get("status") or ""),
+                note=str(body.get("note") or ""),
+                actor_name=actor.get("name", ""),
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"ok": True, "period_key": str(body.get("period_key") or ""), "count": len(payouts), "payouts": payouts})
 
     @app.route("/api/team-schedule/rates", methods=["PUT", "DELETE"])
     @app.route("/api/team-schedule/rates/<user_id>", methods=["PUT", "DELETE"])
