@@ -52,6 +52,14 @@ def run():
             c.execute("INSERT INTO ts_member_colors VALUES('101','QA','sky')")
             c.execute("INSERT INTO ts_blocks VALUES('qa','101','QA','Duty','day','2026-12-10','2026-12-10',"
                       "'08:00','16:00','sky','','QA',?,?)",(now,now))
+            c.execute("CREATE TABLE IF NOT EXISTS ts_member_rates (user_id TEXT PRIMARY KEY, user_name TEXT NOT NULL DEFAULT '', pay_mode TEXT NOT NULL DEFAULT 'hourly', rate REAL NOT NULL DEFAULT 0, night_rate REAL, updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)")
+            c.execute("INSERT INTO ts_member_rates VALUES(?,?,?,?,?,?,?)",('sample', 'sample', 'sample', 1.25, 1.25, 'sample', 'sample'))
+            c.execute("CREATE TABLE IF NOT EXISTS ts_payroll_settings (id TEXT PRIMARY KEY, break_minutes INTEGER NOT NULL DEFAULT 0, break_min_hours REAL NOT NULL DEFAULT 6.0, overtime_enabled INTEGER NOT NULL DEFAULT 0, overtime_weekly_hours REAL NOT NULL DEFAULT 40.0, overtime_multiplier REAL NOT NULL DEFAULT 1.5, holiday_multiplier REAL NOT NULL DEFAULT 1.0, paid_vacation INTEGER NOT NULL DEFAULT 0, paid_sick INTEGER NOT NULL DEFAULT 0, paid_leave_hours REAL NOT NULL DEFAULT 8.0, updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)")
+            c.execute("INSERT INTO ts_payroll_settings VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",('sample', 1, 1.25, 1, 1.25, 1.25, 1.25, 1, 1, 1.25, 'sample', 'sample'))
+            c.execute("CREATE TABLE IF NOT EXISTS ts_payroll_adjustments (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, user_name TEXT NOT NULL DEFAULT '', effective_date TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'bonus', amount REAL NOT NULL, reason TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
+            c.execute("INSERT INTO ts_payroll_adjustments VALUES(?,?,?,?,?,?,?,?,?)",('sample', 'sample', 'sample', 'sample', 'sample', 1.25, 'sample', 'sample', 'sample'))
+            c.execute("CREATE TABLE IF NOT EXISTS ts_audit_log (id TEXT PRIMARY KEY, action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL, actor_name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
+            c.execute("INSERT INTO ts_audit_log VALUES(?,?,?,?,?,?,?)",('sample', 'sample', 'sample', 'sample', 'sample', 'sample', 'sample'))
             c.commit()
         manifest.write_text(json.dumps({"files":[{"name":p.name,"size":p.stat().st_size,"sha256":checksum(p)}
                                                  for p in (path,schedule)]}))

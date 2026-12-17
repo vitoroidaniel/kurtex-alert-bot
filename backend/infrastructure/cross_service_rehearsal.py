@@ -38,6 +38,9 @@ def verify(pg,services,app,root,redis_url,private):
             payload={"client":kind,"state":state,"verifier":verifier,"code":parse_qs(urlsplit(result.headers["Location"]).query)["code"][0]}
             client=app.test_client()
             exchanged=client.post("/api/web/exchange",json=payload)
+            if kind=="admin":
+                assert exchanged.status_code==403, "Only developers may access the admin portal"
+                continue
             assert exchanged.status_code==200,(kind,exchanged.status_code)
             client.set_cookie("session",exchanged.get_json()["session_cookie"])
             assert client.post("/api/web/exchange",json=payload).status_code==401

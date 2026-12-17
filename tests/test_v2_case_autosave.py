@@ -64,6 +64,16 @@ class AutosaveHTTP(unittest.TestCase):
                 self.assertEqual(schedule.list_blocks("2026-12-15", "2026-12-16"), [block])
                 self.assertEqual(schedule.update_block(block["id"], {"title": "Duty"})["title"], "Duty")
                 self.assertTrue(schedule.delete_block(block["id"]))
+                schedule.create_blocks_bulk([dict(user_name="Test",start_date="2026-12-15")])
+                self.assertEqual(schedule.year_day_counts(2026)["2026-12-15"],1)
+                schedule.upsert_member_rate("13",dict(rate=12.5,user_name="Test"))
+                self.assertEqual(schedule.list_member_rates()["13"]["rate"],12.5)
+                schedule.update_payroll_settings({"break_minutes":15})
+                self.assertEqual(schedule.get_payroll_settings()["break_minutes"],15)
+                adjustment=schedule.create_payroll_adjustment(dict(user_id="13",user_name="Test",kind="bonus",
+                    effective_date="2026-12-15",amount=27.5))
+                self.assertTrue(schedule.delete_payroll_adjustment(adjustment["id"]))
+                self.assertTrue(schedule.list_audit_log())
                 with self.assertRaises(PermissionError):
                     config.change_expense_types("POST", {"name": "Fuel"}, actor)
                 config.change_expense_types("POST", {"name": "Fuel"}, dict(actor, role="super_admin"))

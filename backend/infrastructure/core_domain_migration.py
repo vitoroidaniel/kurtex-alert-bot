@@ -40,6 +40,10 @@ SCHEDULE_SOURCE="kurtex-team-schedule.sqlite3"
 SCHEDULE={
     "ts_blocks":(fields("id user_id user_name title shift_kind start_date end_date start_time end_time color note created_by created_at updated_at"),("id",)),
     "ts_member_colors":(fields("user_id user_name color"),("user_id",)),
+    "ts_member_rates":((("user_id", TEXT), ("user_name", TEXT), ("pay_mode", TEXT), ("rate", "double precision"), ("night_rate", "double precision"), ("updated_by", TEXT), ("updated_at", TEXT)),("user_id",)),
+    "ts_payroll_settings":((("id", TEXT), ("break_minutes", INT), ("break_min_hours", "double precision"), ("overtime_enabled", INT), ("overtime_weekly_hours", "double precision"), ("overtime_multiplier", "double precision"), ("holiday_multiplier", "double precision"), ("paid_vacation", INT), ("paid_sick", INT), ("paid_leave_hours", "double precision"), ("updated_by", TEXT), ("updated_at", TEXT)),("id",)),
+    "ts_payroll_adjustments":((("id", TEXT), ("user_id", TEXT), ("user_name", TEXT), ("effective_date", TEXT), ("kind", TEXT), ("amount", "double precision"), ("reason", TEXT), ("created_by", TEXT), ("created_at", TEXT)),("id",)),
+    "ts_audit_log":((("id", TEXT), ("action", TEXT), ("entity_type", TEXT), ("entity_id", TEXT), ("summary", TEXT), ("actor_name", TEXT), ("created_at", TEXT)),("id",)),
 }
 TABLES.update(SCHEDULE)
 
@@ -49,15 +53,21 @@ def schedule_rows(root,databases):
     if source is None:
         return {name:[] for name in SCHEDULE}
     tables={t["name"]:t for t in source["tables"]}
-    if set(tables)!=set(SCHEDULE):raise ValueError("Unexpected schedule tables")
+    base={"ts_blocks","ts_member_colors"}
+    if set(tables) not in (base, base|{"ts_member_rates"}, set(SCHEDULE)):
+        raise ValueError("Unexpected schedule tables")
     rows={}
     path=root/SCHEDULE_SOURCE
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
         for name,(cols,keys) in SCHEDULE.items():
+            if name not in tables:
+                rows[name]=[]
+                continue
             if {c["name"] for c in tables[name]["columns"]}!={k for k,_ in cols}:
                 raise ValueError("Unexpected schedule columns")
             columns=",".join(identifier(k) for k,_ in cols)
-            rows[name]=list(db.execute("SELECT "+columns+" FROM "+identifier(name)+" ORDER BY "+identifier(keys[0])+" COLLATE BINARY"))
+            order="rowid" if name=="ts_audit_log" else identifier(keys[0])+" COLLATE BINARY"
+            rows[name]=list(db.execute("SELECT "+columns+" FROM "+identifier(name)+" ORDER BY "+order))
     if checksum(path)!=source["sha256"]:raise ValueError("Schedule snapshot changed")
     return rows
 
@@ -105,12 +115,15 @@ def copy_and_verify(pg,rows,schema):
             declarations=[sql.SQL("{} {}").format(sql.Identifier(col),sql.SQL(kind)) for col,kind in cols]
             declarations.append(sql.SQL("PRIMARY KEY ({})").format(sql.SQL(",").join(map(sql.Identifier,keys))))
             c.execute(sql.SQL("CREATE TABLE {} ({})").format(table,sql.SQL(",").join(declarations)))
+            if name=="ts_audit_log":
+                c.execute(sql.SQL("ALTER TABLE {} ADD COLUMN audit_order bigint GENERATED ALWAYS AS IDENTITY").format(table))
             names=sql.SQL(",").join(sql.Identifier(x) for x,_ in cols)
             cmd=sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(table,names,sql.SQL(",").join(sql.Placeholder() for _ in cols))
             with c.cursor() as cur:
                 for offset in range(0,len(rows[name]),500):cur.executemany(cmd,rows[name][offset:offset+500])
             types=dict(cols)
             order=sql.SQL(",").join(sql.SQL('{} COLLATE "C"').format(sql.Identifier(k)) if types[k]==TEXT else sql.Identifier(k) for k in keys)
+            if name=="ts_audit_log":order=sql.Identifier("audit_order")
             actual=c.execute(sql.SQL("SELECT {} FROM {} ORDER BY {}").format(names,table,order)).fetchall()
             if summarize([tuple(row[col] for col,_ in cols) for row in actual])!=expected[name]:
                 raise ValueError("Core row reconciliation failed: "+name)
