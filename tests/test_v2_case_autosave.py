@@ -108,12 +108,12 @@ class AutosaveHTTP(unittest.TestCase):
                     intelligence_tags=lambda case: [], format_date=str, format_duration=str,
                     issue_categories=list, can_move=lambda *args: True, telegram_media=lambda case: [],
                     normalize_notes=list, can_manage=lambda *args: False, delete_permissions=lambda *args: (False, False),
-                    can_edit=workspace_can_edit, revision=workspace_revision)
+                    can_edit=workspace_can_edit, revision=workspace_revision, expense_types=config.expense_types)
                 workspace_mutations.register(
                     app, app.logger, actor_lookup=lambda: (actor, None), issue_categories=list,
                     allowed_stage=lambda stage: True, users=list, resolve_active_agent=None,
                     serialize_case=dict, normalize_notes=list, workspace_revision=workspace_revision,
-                    write_case=workspace.write, undo_case=None)
+                    write_case=workspace.write, undo_case=None, expense_options=lambda _: config.expense_types())
                 detail = app.test_client().get("/api/case?id=test").get_json()
                 base = detail["edit_base_fields"]
 
@@ -137,6 +137,14 @@ class AutosaveHTTP(unittest.TestCase):
                 self.assertEqual(stored["unit_number"], "42")
                 for field in ("pickup", "setpoint", "amount"):
                     self.assertEqual(stored[field], original[field])
+                latest=app.test_client().get("/api/case?id=test").get_json()
+                self.assertIn("Fuel", latest["expense_types"])
+                def save_type(label):
+                    return patch({"expenses":[{"type":label,"shop":"Test","amount":"120.50"}]},
+                                 latest["edit_base_fields"], latest["revision"])
+                self.assertEqual(save_type("Unknown choice").status_code,409)
+                self.assertEqual(save_type("Fuel").status_code,200)
+                self.assertEqual(lookup("test")[0]["expenses"][0]["type"],"Fuel")
             finally:
                 for name in created:
                     with pg.transaction() as conn:

@@ -20,19 +20,34 @@ from backend.storage.backup_ops import client, download, read_manifest, PREFIX
 from backend.storage import attachment_bucket as objects
 
 
+def case_snapshots(conn):
+    yield from conn.execute("SELECT id,data_json FROM cases")
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_recycle_bin'").fetchone():
+        for case_id,raw,digest in conn.execute("SELECT case_id,snapshot_json,sha256 FROM case_recycle_bin"):
+            if hashlib.sha256(raw.encode("utf-8")).hexdigest()!=digest:
+                raise ValueError("Archived case checksum mismatch")
+            yield case_id,raw
+
+
 def expected_objects(root):
     expected={}
     with closing(sqlite3.connect((root/"kurtex.sqlite3").resolve().as_uri()+"?mode=ro&immutable=1",uri=True)) as conn:
-        for case_id,raw in conn.execute("SELECT id,data_json FROM cases"):
+        for case_id,raw in case_snapshots(conn):
             case=json.loads(raw)
+            if not isinstance(case,dict) or str(case.get("id"))!=str(case_id):
+                raise ValueError("Case identity mismatch")
             for item in case.get("workspace_attachments") or []:
                 if not isinstance(item,dict):
                     raise ValueError("Invalid attachment reference")
                 for entry in (item,*(item.get("versions") or [])):
+                    if not isinstance(entry,dict):
+                        raise ValueError("Invalid attachment version")
                     blob=str(entry.get("blob_id") or entry.get("id") or "")
                     extension=str(entry.get("extension") or item.get("extension") or "")
                     key=objects.key(str(case_id),blob+extension)
                     size=int(entry.get("size") or 0)
+                    if size<=0:
+                        raise ValueError("Missing or invalid attachment size")
                     if key in expected and expected[key]!=size:
                         raise ValueError("Conflicting attachment sizes")
                     expected[key]=size
@@ -113,8 +128,10 @@ def run():
                         print("[ATTACHMENT PROGRESS] "+str(sum(totals.values())),flush=True)
             return {"backup_created_at":point["created_at"],"manifest_sha256":hashlib.sha256(json.dumps(point,sort_keys=True).encode("utf-8")).hexdigest(),"referenced_originals":len(expected),
                     "historical_checksum_receipts":len(ledger),"results":totals,
+                    "unreferenced_receipts":len(ledger.keys()-expected.keys()),
+                    "references_without_receipts":len(expected.keys()-ledger.keys()),
                     "all_originals_verified":totals.get("verified",0)==len(expected),
-                    "scope":"workspace attachment originals and historical versions; excludes Telegram and other media"}
+                    "scope":"active and recycled workspace originals and historical versions; excludes Telegram and other media"}
     finally:
         store.close()
 

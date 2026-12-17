@@ -56,6 +56,9 @@ jobs:
           export KURTEX_LOCAL_TEST_PG="$VALIDATION_DATABASE_URL"
           python -m unittest discover -s tests -p 'test_case_detail_contract.py' -v
           python -m unittest discover -s tests -p 'test_v2_case_autosave.py' -v
+          python -m unittest discover -s tests -p 'test_alert_delivery.py' -v
+          python -m unittest discover -s tests -p 'test_v2_confirmed_parts_identity.py' -v
+          python -m unittest discover -s tests -p 'test_parts_fleet_costs.py' -v
       - name: Transactional expense write rehearsal
         run: python -m backend.infrastructure.expense_write_rehearsal
 
