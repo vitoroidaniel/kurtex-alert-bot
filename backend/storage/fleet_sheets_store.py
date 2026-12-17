@@ -51,6 +51,8 @@ def init():
         if path in _ready: return
         with write_tx() as db:
             for sql in SCHEMA: db.execute(sql)
+            db.execute("CREATE TABLE IF NOT EXISTS fleet_sheet_workspace_access (user_id TEXT PRIMARY KEY, granted_by TEXT NOT NULL, granted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+            db.execute("CREATE TABLE IF NOT EXISTS fleet_sheet_workspace_access_audit (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, actor_id TEXT NOT NULL, action TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
             db.execute("CREATE TABLE IF NOT EXISTS fleet_sheet_folders (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_by TEXT NOT NULL, access_json TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, modified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, revision INTEGER NOT NULL DEFAULT 1)")
             if not any(row[1]=="description" for row in db.execute("PRAGMA table_info(fleet_sheet_folders)")):
                 db.execute("ALTER TABLE fleet_sheet_folders ADD COLUMN description TEXT NOT NULL DEFAULT ''")
@@ -85,6 +87,23 @@ def init():
                     db.execute("INSERT INTO fleet_sheet_audit(sheet_id,actor,action) VALUES(?,?,'remove_empty_defaults')",(sid,"system"))
                 db.execute("INSERT INTO meta(key,value) VALUES('fleet_sheets_remove_empty_defaults_v1','1')")
         _ready.add(path)
+
+def workspace_access_granted(user_id):
+    init()
+    with read_conn() as db:
+        row = db.execute("SELECT 1 FROM fleet_sheet_workspace_access WHERE user_id=?", (str(user_id),)).fetchone()
+        return bool(row)
+
+
+def set_workspace_access(user_id, allowed, actor_id):
+    init()
+    with write_tx() as db:
+        if allowed:
+            db.execute("INSERT OR REPLACE INTO fleet_sheet_workspace_access(user_id, granted_by, granted_at) VALUES(?,?,CURRENT_TIMESTAMP)", (str(user_id), str(actor_id)))
+        else:
+            db.execute("DELETE FROM fleet_sheet_workspace_access WHERE user_id=?", (str(user_id),))
+        db.execute("INSERT INTO fleet_sheet_workspace_access_audit(user_id, actor_id, action) VALUES(?,?,?)", (str(user_id), str(actor_id), "grant" if allowed else "revoke"))
+
 
 def append_blank_rows(db,sid,count):
     pos=db.execute("SELECT COALESCE(MAX(position),0)+1 FROM fleet_sheet_rows WHERE sheet_id=?",(sid,)).fetchone()[0]
