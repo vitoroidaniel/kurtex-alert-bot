@@ -589,6 +589,7 @@ def register_workspace_routes(server):
                         "expenses",
                         "report_driver",
                         "unit_number",
+                        "unit_equipment",
                         "vehicle_type",
                         "comments",
                         "group_name",

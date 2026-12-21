@@ -376,6 +376,7 @@ def serialize_case(c):
             "expenses":    c.get("expenses") if isinstance(c.get("expenses"), list) else [],
             "report_driver": c.get("report_driver") or c.get("driver_name") or "",
             "unit_number": c.get("unit_number") or "",
+            "unit_equipment": c.get("unit_equipment") or "",
             "vehicle_type": (c.get("vehicle_type") or "").lower(),
             "issue_text": c.get("issue_text") or "",
             "priority": c.get("priority") or "normal",

@@ -66,3 +66,40 @@ class UnitTagsTest(unittest.TestCase):
         self.assertFalse(self.db.in_transaction)
         self.assertEqual(self.db.execute("SELECT unit_number FROM cases").fetchone()[0], "257 +rt20")
         self.assertFalse(self.db.execute("SELECT 1 FROM meta").fetchone())
+
+    def test_equipment_upgrade_and_transaction(self):
+        db = self.db
+        tags._install_tags(db, self.path)
+        before = db.execute("SELECT * FROM case_units").fetchall()
+        with patch.object(tags, "_snapshot", side_effect=OSError):
+            with self.assertRaises(OSError):
+                tags.install(db, self.path)
+        self.assertEqual(before, db.execute("SELECT * FROM case_units").fetchall())
+        tags.install(db, self.path)
+        tags.install(db, self.path)
+        self.assertEqual(before, db.execute("SELECT case_id,position,unit_number,source_text FROM case_units").fetchall())
+        case = json.loads(db.execute("SELECT data_json FROM cases").fetchone()[0])
+        fields = {"unit_equipment": '[["257","truck"],["RT20","reefer"]]'}
+        tags.validate_unit_edit(case, fields)
+        case.update(fields)
+        db.execute("BEGIN")
+        db.execute("UPDATE cases SET data_json=?", (json.dumps(case),))
+        tags.flush(db)
+        self.assertEqual(db.execute("SELECT unit_number,equipment_type FROM case_units ORDER BY position").fetchall(),
+                         [("257","truck"),("RT20","reefer")])
+        self.assertEqual(db.execute("SELECT unit_number FROM cases").fetchone()[0], "257 +rt20")
+        db.rollback()
+        self.assertEqual(db.execute("SELECT equipment_type FROM case_units").fetchall(), [("",),("",)])
+
+    def test_equipment_validation(self):
+        case = {"unit_number":"257 + rt20", "vehicle_type":"truck"}
+        self.assertEqual(tags.equipment_map(case), {"257":"", "RT20":""})
+        self.assertEqual(tags.equipment_map(dict(case, unit_number="257")), {"257":"truck"})
+        for fields in ({"unit_number":"rt20 + RT20"}, {"unit_number":""},
+                       {"unit_equipment":'[["RT20","reefer"]]'},
+                       {"unit_equipment":'[["257","truck"],["RT20","car"]]'}):
+            with self.assertRaises(ValueError):
+                tags.validate_unit_edit(case, fields)
+        fields = {"unit_number":"RT20","unit_equipment":'[["RT20","reefer"]]'}
+        tags.validate_unit_edit(case, fields)
+        self.assertEqual(fields["vehicle_type"],"reefer")

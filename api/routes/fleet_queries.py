@@ -5,7 +5,7 @@ import re
 from flask import jsonify, request, session
 from backend.storage import db as kurtex_db
 
-from backend.storage.unit_tags import has_unit, unit_tags
+from backend.storage.unit_tags import equipment_map, has_unit, unit_tags
 
 
 def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chicago_now, load_cases, case_local_date, _resolve_case_category, serialize_case, fmt_dt):
@@ -53,8 +53,10 @@ def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chi
         try:
             all_cases = load_cases()
             unit_cases = [c for c in all_cases if has_unit(c.get("unit_number"), unit_number)]
+            def unit_type(c):
+                return equipment_map(c).get(unit_number.lstrip("#").strip().upper(), "")
             if vtype:
-                unit_cases = [c for c in unit_cases if (c.get("vehicle_type") or "").strip().lower() == vtype or len(unit_tags(c.get("unit_number"))) > 1]
+                unit_cases = [c for c in unit_cases if unit_type(c) in ("", vtype)]
             unit_cases.sort(key=lambda c: c.get("opened_at",""), reverse=True)
             total  = len(unit_cases)
             active = sum(1 for c in unit_cases if c.get("status") in ("open","assigned","reported","missed"))
@@ -63,7 +65,7 @@ def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chi
             issue_counts = Counter((c.get("issue_text","").strip() or "")[:60] for c in unit_cases if c.get("issue_text","").strip())
             return jsonify({
                 "unit": unit_number,
-                "vtype": (unit_cases[0].get("vehicle_type","") if unit_cases else ""),
+                "vtype": (unit_type(unit_cases[0]) if unit_cases else ""),
                 "total": total, "active": active, "done": done, "missed": missed,
                 "top_issues": [{"issue": iss, "count": cnt} for iss, cnt in issue_counts.most_common(5)],
                 "cases": [serialize_case(c) for c in unit_cases[:50]],
@@ -92,7 +94,7 @@ def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chi
             searchable_fields = ("unit_number","issue_text","description","report_driver","driver","vehicle_type","status","full_id","id","part_number","replaced_part_numbers","error_code","resolution","notes")
             for c in all_cases:
                 if not c.get("unit_number"): continue
-                if vtype and (c.get("vehicle_type") or "").strip().lower() != vtype: continue
+                if vtype and vtype not in equipment_map(c).values(): continue
                 values = [c.get(k, "") for k in searchable_fields]
                 # Include simple/list/dict values so case history and imported metadata are searchable too.
                 values.extend(v for k,v in c.items() if k not in searchable_fields and isinstance(v,(str,int,float)))
@@ -105,9 +107,12 @@ def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chi
             from collections import defaultdict
             by_unit = defaultdict(lambda: {"cases": [], "vtype": ""})
             for c, tags in matches:
-                ctype = (c.get("vehicle_type") or "").lower()
+                types = equipment_map(c)
                 for unit in tags:
-                    by_unit[(unit, ctype)]["vtype"] = c.get("vehicle_type","")
+                    ctype = types.get(unit, "")
+                    if vtype and ctype != vtype:
+                        continue
+                    by_unit[(unit, ctype)]["vtype"] = ctype
                     by_unit[(unit, ctype)]["cases"].append(c)
             results = []
             for (unit, _), d in by_unit.items():
@@ -139,9 +144,8 @@ def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chi
             truck_count   = sum(1 for c in cases if c.get("vehicle_type") == "truck")
             trailer_count = sum(1 for c in cases if c.get("vehicle_type") == "trailer")
             reefer_count  = sum(1 for c in cases if c.get("vehicle_type") == "reefer")
-            unit_counts = Counter((tag, c.get("vehicle_type","")) for c in cases for tag in unit_tags(c.get("unit_number")))
-            truck_breakdowns = Counter(tags[0] for c in cases if c.get("vehicle_type") == "truck"
-                                       and len(tags := unit_tags(c.get("unit_number"))) == 1)
+            unit_counts = Counter(pair for c in cases for pair in equipment_map(c).items())
+            truck_breakdowns = Counter({unit: count for (unit, kind), count in unit_counts.items() if kind == "truck"})
             load_counts   = Counter(c.get("load_type","").strip() for c in cases if c.get("load_type","").strip())
 
             active_statuses = {"open", "assigned", "reported", "missed"}
@@ -200,8 +204,8 @@ def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chi
                         db["active_count"] += 1
                     else:
                         db["resolved_count"] += 1
-                    for unit in unit_tags(c.get("unit_number")):
-                        db["units"][(unit, vtype)] += 1
+                    for unit, unit_kind in equipment_map(c).items():
+                        db["units"][(unit, unit_kind)] += 1
                     if vtype:
                         db["vtypes"][vtype] += 1
                     if clean_iss:
@@ -242,8 +246,8 @@ def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chi
                             ib["active_count"] += 1
                         else:
                             ib["resolved_count"] += 1
-                        for unit in unit_tags(c.get("unit_number")):
-                            ib["units"][(unit, vtype)] += 1
+                        for unit, unit_kind in equipment_map(c).items():
+                            ib["units"][(unit, unit_kind)] += 1
                         if vtype:
                             ib["vtypes"][vtype] += 1
                         if drv and not placeholder_re.match(drv):
@@ -299,8 +303,7 @@ def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chi
             latest_by_unit = {}
             active_by_unit = {}
             for c in sorted(cases, key=lambda x: x.get("opened_at","")):
-                vtype = c.get("vehicle_type","").strip()
-                for unit in unit_tags(c.get("unit_number")):
+                for unit, vtype in equipment_map(c).items():
                     latest_by_unit[(unit, vtype)] = c
                     if c["status"] in ("open","assigned","reported","missed"): active_by_unit[(unit,vtype)] = c
             fleet_status = []

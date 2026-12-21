@@ -485,7 +485,7 @@ def workspace_revision(case: dict) -> str:
 
 # Raw comparison values are deliberately separate from display defaults,
 # inferred categories and legacy driver aliases returned by serializers.
-_AUTOSAVE_FIELDS = ("unit_number", "vehicle_type", "report_driver", "group_name",
+_AUTOSAVE_FIELDS = ("unit_equipment", "unit_number", "vehicle_type", "report_driver", "group_name",
                     "issue_text", "issue_category", "issue_category_source", "location",
                     "shop_info", "amount", "expenses", "load_type", "pickup", "delivery",
                     "setpoint", "current_temp", "temp_recorder")
@@ -661,6 +661,8 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
             if payload["action"] == "reopen" and case.get("status") != "done" and not case.get("closed_at"):
                 return case
             stale_revision = payload.get("revision") != workspace_revision(case)
+            if stale_revision and action == "edit" and "unit_equipment" in (payload.get("fields") or {}):
+                raise ValueError("This case changed. Review the latest units before saving.")
             strict_edit = action == "edit" and payload.get("strict_base_fields") is True
             if strict_edit:
                 write_fields = payload.get("fields") or {}
@@ -917,6 +919,8 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
             elif payload["action"] == "edit":
                 from backend.ai.fleet_expenses import format_expenses_summary, normalize_expenses, case_total_cents, amount_cents
                 fields = dict(payload["fields"])
+                from backend.storage.unit_tags import validate_unit_edit
+                validate_unit_edit(case, fields)
                 if "amount" in fields or "expenses" in fields:
                     previous_total = case_total_cents(case)
                     proposed = dict(case, **fields)
@@ -945,7 +949,7 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
                 new_equipment = fields.get("vehicle_type", case.get("vehicle_type", ""))
                 # Partial edits to a driver's name, issue or cost must not
                 # normalize unrelated historical route/temperature values.
-                if "load_type" in fields or "vehicle_type" in fields:
+                if "load_type" in fields or ("vehicle_type" in fields and "unit_equipment" not in fields):
                     if new_load == "Empty":
                         fields.update({key: "" for key in ("pickup", "delivery", "setpoint", "current_temp", "temp_recorder")})
                     elif new_load == "" or new_equipment != "reefer":
