@@ -834,7 +834,7 @@ def get_events_since(cursor: int, limit: int = 120, data_dir: Path | str | None 
 
 
 
-def _ensure_ready(data_dir: Path | str | None = None, *, force_migrations: bool = False) -> tuple[sqlite3.Connection, Path]:
+def _ensure_schema(data_dir: Path | str | None = None, *, force_migrations: bool = False) -> tuple[sqlite3.Connection, Path]:
     d = get_data_dir(data_dir)
     db_path = d / "kurtex.sqlite3"
     marker = d / ".kurtex-db-initialized"
@@ -916,6 +916,22 @@ def _ensure_ready(data_dir: Path | str | None = None, *, force_migrations: bool 
     return conn, d
 
 
+_TAG_INSTALL_ATTEMPTS = set()
+
+
+def _ensure_ready(data_dir=None, *, force_migrations=False):
+    from backend.storage import unit_tags
+    conn, d = _ensure_schema(data_dir, force_migrations=force_migrations)
+    with _INIT_LOCK:
+        if d not in _TAG_INSTALL_ATTEMPTS or force_migrations:
+            try:
+                unit_tags.install(conn, d / "kurtex.sqlite3")
+            except (OSError, sqlite3.Error, ValueError):
+                logger.exception("Unit index deferred. Reading original unit numbers.")
+            _TAG_INSTALL_ATTEMPTS.add(d)
+    return conn, d
+
+
 @contextmanager
 def read_conn(data_dir: Path | str | None = None) -> Iterator[sqlite3.Connection]:
     from backend.core import ops_metrics
@@ -948,6 +964,9 @@ def write_tx(data_dir: Path | str | None = None) -> Iterator[sqlite3.Connection]
                 raise
         try:
             yield conn
+            if conn.execute("SELECT 1 FROM meta WHERE key='unit_tags_v1'").fetchone():
+                from backend.storage import unit_tags
+                unit_tags.flush(conn)
             conn.execute("COMMIT")
         except BaseException:
             try:
@@ -979,4 +998,5 @@ def get_version(key: str, data_dir: Path | str | None = None) -> int:
 def reset_init_cache() -> None:
     with _INIT_LOCK:
         _INITIALIZED_DBS.clear()
+    _TAG_INSTALL_ATTEMPTS.clear()
     close_all_connections()

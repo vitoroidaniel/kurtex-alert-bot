@@ -1,6 +1,9 @@
 """Case list, search and pagination API. Preserve the current filter contract."""
 from flask import jsonify, request, session
 
+from backend.storage.unit_tags import has_unit, unit_tags
+
+
 def register(app, logger, DataUnavailable, _current_allowed_pages, valid_date, load_cases, chicago_date_str, is_testing, chicago_now, _home_case_attention, case_local_date, today_str, week_start_str, is_history_test_case, _cached_case_intelligence_tags, serialize_case, _ki_case_id):
     @app.route("/api/cases")
     def api_cases():
@@ -51,6 +54,9 @@ def register(app, logger, DataUnavailable, _current_allowed_pages, valid_date, l
                 cases = [c for c in cases if c.get("status") == "done" and not c.get("board_hidden") and
                          any(isinstance(h, dict) and h.get("action") == "close"
                              for h in (c.get("workspace_history") or []))]
+            unit_tag = request.args.get("unit_tag", "").strip()
+            if unit_tag:
+                cases = [c for c in cases if has_unit(c.get("unit_number"), unit_tag)]
             agent_filter = request.args.get("agent", "").strip().casefold()[:120]
             if agent_filter:
                 cases = [c for c in cases if agent_filter in str(c.get("agent_name") or "").casefold()
@@ -131,9 +137,10 @@ def register(app, logger, DataUnavailable, _current_allowed_pages, valid_date, l
             serialized=[]
             for c in page:
                 row=serialize_case(c); cid=_ki_case_id(c); row["ki_tags"]=ki_tags.get(cid,[])
+                row["unit_tags"] = unit_tags(row.get("unit_number"))
                 serialized.append(row)
             return jsonify({
-                "cases": serialized,
+                "cases": serialized, "unit_tag": unit_tag,
                 "total": total, "offset": offset, "limit": limit,
                 "has_more": offset + limit < total,
                 "mobile_filters": {"start": start, "end": end, "equipment": equipment},
