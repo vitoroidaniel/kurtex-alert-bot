@@ -119,8 +119,9 @@ def normalize_expenses(raw_expenses, *, strict=False, allowed_types=None):
         shop_text = shop_text[:500]
         raw_amount = entry.get("amount")
         amount_text = "" if raw_amount is None else str(raw_amount).strip()
-        if not amount_text and not shop_text:
-            # Ignore completely blank rows so an accidental '+' click doesn't block saving.
+        # Only an explicit selection can create an unpriced type-only row.
+        type_only = not amount_text and not shop_text
+        if type_only and (entry.get("type_only") is not True or not str(entry.get("type") or "").strip()):
             continue
         amt_str = ""
         if amount_text:
@@ -147,7 +148,10 @@ def normalize_expenses(raw_expenses, *, strict=False, allowed_types=None):
             while eid in seen_ids:
                 eid = f"exp_{uuid.uuid4().hex[:8]}"
         seen_ids.add(eid)
-        items.append({"id": eid, "type": etype, "shop": shop_text, "amount": amt_str})
+        item = {"id": eid, "type": etype, "shop": shop_text, "amount": amt_str}
+        if type_only:
+            item["type_only"] = True
+        items.append(item)
     return items
 
 def expenses_total_str(expenses):
