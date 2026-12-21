@@ -918,6 +918,8 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
                     })
             elif payload["action"] == "edit":
                 from backend.ai.fleet_expenses import format_expenses_summary, normalize_expenses, case_total_cents, amount_cents
+                from backend.storage import case_versions
+                before_edit = case_versions.snapshot(case)
                 fields = dict(payload["fields"])
                 from backend.storage.unit_tags import validate_unit_edit
                 validate_unit_edit(case, fields)
@@ -1017,8 +1019,12 @@ def workspace_write(actor: dict, payload: dict, case_id: Optional[str] = None) -
                     "action": action, "author": actor["name"], "author_id": str(actor.get("id") or ""), "created_at": now,
                     "fields": sorted(payload.get("fields", {})) if action == "edit" else [],
                 }
-                if action == "edit" and edit_changes:
-                    history_entry["changes"] = edit_changes
+                if action == "edit":
+                    if edit_changes:
+                        history_entry["changes"] = edit_changes
+                    version_id = case_versions.record(conn, case, before_edit, actor, now)
+                    if version_id:
+                        history_entry["field_version"] = version_id
                 case.setdefault("workspace_history", []).append(history_entry)
         evt = "created" if case_id is None else str(payload.get("action") or "updated")
         _upsert_case_row(

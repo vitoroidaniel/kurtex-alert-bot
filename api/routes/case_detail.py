@@ -105,6 +105,18 @@ def register(app, logger, DataUnavailable, DATA_DIR, _using_default_snapshot, lo
                     if data["can_edit"]:
                         data["edit_base_fields"] = case_store.workspace_edit_base(c)
                     data["revision"] = workspace_revision(c)
+                    version = request.args.get("field_version", "").strip()
+                    if version:
+                        from backend.storage import case_versions, db
+                        if not (data["can_edit"] or data["can_view_history"]):
+                            return jsonify({"error":"Access denied."}), 403
+                        with db.read_conn(DATA_DIR) as conn:
+                            changes = case_versions.read(conn, c["id"], version, data["viewer_id"], data["can_view_history"])
+                        if not changes:
+                            return jsonify({"error":"Version unavailable."}), 404
+                        return jsonify({"field_version": version, "changes": changes,
+                                        "revision": data["revision"], "can_edit": data["can_edit"],
+                                        "current": {k: case_versions.snapshot(c)[k] for k in changes}})
                     response = jsonify(data)
                     total_ms = (perf_counter() - started) * 1000
                     if total_ms >= 500:

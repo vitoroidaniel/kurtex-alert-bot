@@ -702,6 +702,8 @@ def register_workspace_routes(server):
             if payload.get("action") == "edit":
                 from backend.storage.case_store import workspace_edit_base
                 resp["edit_base_fields"] = workspace_edit_base(case)
+                last_edit = (case.get("workspace_history") or [{}])[-1]
+                resp["field_version"] = last_edit.get("field_version")
             record = case.get("_board_move_undo") if payload.get("request_undo") else None
             if isinstance(record, dict) and record.get("actor") == str(actor["id"]) and record.get("expires_at", 0) > time.time():
                 resp["undo_token"] = record["token"]

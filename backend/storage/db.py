@@ -929,6 +929,12 @@ def _ensure_ready(data_dir=None, *, force_migrations=False):
             except (OSError, sqlite3.Error, ValueError):
                 logger.exception("Unit index deferred. Reading original unit numbers.")
             _TAG_INSTALL_ATTEMPTS.add(d)
+    if not force_migrations and not os.environ.get("PYTEST_CURRENT_TEST"):
+        from backend.storage import case_versions
+        try:
+            case_versions.schedule(d / "kurtex.sqlite3")
+        except (OSError, RuntimeError):
+            logger.warning("Case consistency check could not start", exc_info=True)
     return conn, d
 
 
