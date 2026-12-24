@@ -193,6 +193,24 @@ class OpsPermissions(unittest.TestCase):
                 tags=client.post("/api/ai/knowledge/tags",json={"title":"Torque","content":"Wheel nuts 475"},headers=headers).get_json()["tags"]
                 self.assertEqual(tags[:2],["wheels","torque"])
             self.assertEqual(upload(b"MZ","tool.exe").status_code,400)
+            # An older entry can get its original later.
+            old=client.post("/api/ai/knowledge",json={"title":"Old","content":"Imported long ago"},headers=headers).get_json()
+            again=client.post("/api/ai/knowledge/"+old["id"]+"/file",data={"file":(io.BytesIO(b"a,b"),"old.csv")},headers=headers)
+            self.assertEqual((again.status_code,again.get_json()["content"]),(200,"Imported long ago"))
+            self.assertEqual(client.get("/api/ai/knowledge/"+old["id"]+"/file").data,b"a,b")
+            self.assertEqual(client.post("/api/ai/knowledge/"+"0"*32+"/file",data={"file":(io.BytesIO(b"a"),"a.csv")},headers=headers).status_code,404)
+            # People delete only their own notifications.
+            from backend.storage import feedback_store
+            feedback_store.notify_feedback_users([102,101],title="Bell",message="Test",feedback_id="fb-bell",kind="issue_reply")
+            bell=[n["id"] for n in client.get("/api/notifications").get_json()["items"] if n.get("report_id")=="fb-bell"]
+            with server.kurtex_db.read_conn(server.DATA_DIR) as conn:
+                theirs=[r["id"] for r in conn.execute("SELECT id FROM notifications WHERE user_key='101' AND data_json LIKE '%fb-bell%'")]
+            self.assertEqual((len(bell),len(theirs)),(1,1))
+            self.assertEqual(client.post("/api/notifications/delete",json={"ids":[]},headers=headers).status_code,400)
+            self.assertEqual(client.post("/api/notifications/delete",json={"ids":bell+theirs},headers=headers).status_code,200)
+            self.assertEqual([n for n in client.get("/api/notifications").get_json()["items"] if n.get("report_id")=="fb-bell"],[])
+            with server.kurtex_db.read_conn(server.DATA_DIR) as conn:
+                self.assertEqual(conn.execute("SELECT count(*) FROM notifications WHERE id=?",(theirs[0],)).fetchone()[0],1)
             kept=Path(folder)/"ai_knowledge_files"/entry["file"]
             self.assertTrue(kept.is_file())
             self.assertEqual(client.delete("/api/ai/knowledge/"+entry["id"],headers=headers).status_code,200)

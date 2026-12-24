@@ -38,4 +38,15 @@ def register(app, DATA_DIR, _ai_user_key, _ai_is_trainer):
         return jsonify({"ok":True})
 
 
+    @app.route("/api/notifications/delete",methods=["POST"])
+    def api_notifications_delete():
+        """Remove the person's own notifications, on every device."""
+        if not session.get("user"):return jsonify({"error":"unauthorized"}),401
+        ids=(request.get_json(silent=True) or {}).get("ids")
+        if not isinstance(ids,list) or not 1<=len(ids)<=200 or not all(isinstance(i,str) and 0<len(i)<=120 for i in ids):
+            return jsonify({"error":"Choose what to delete."}),400
+        with kurtex_db.write_tx(DATA_DIR) as conn:
+            conn.executemany("DELETE FROM notifications WHERE id=? AND user_key=?",[(i,_ai_user_key()) for i in ids])
+        return jsonify({"ok":True})
+
     return api_notifications, api_notification_seen, api_notifications_seen_all
