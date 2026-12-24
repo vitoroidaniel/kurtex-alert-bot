@@ -98,6 +98,34 @@ class ExpenseTests(unittest.TestCase):
         self.assertEqual(sum(v["cents"] for v in result["trend"]),11200)
         self.assertEqual(result["signals"]["peak_day"]["cents"],11200)
 
+    def test_coverage_review_list_and_comparable_period(self):
+        def proof(name):return [{"id":"i","category":"proof","proof_type":"invoice","name":name}]
+        cases=[
+            {"id":"first","amount":"10","status":"done","shop_info":"A","date":"2026-11-23","workspace_attachments":proof("Invoice.pdf")},
+            {"id":"ok","amount":"100","status":"done","shop_info":"A","date":"2026-12-02","workspace_attachments":proof("Invoice.pdf")},
+            {"id":"est","amount":"300","status":"done","shop_info":"A","date":"2026-12-02","workspace_attachments":proof("Estimate_44.pdf")},
+            {"id":"bare","amount":"200","status":"done","date":"2026-12-02"},
+            {"id":"shop-only","status":"done","shop_info":"B","date":"2026-12-02"},
+            {"id":"open-shop","status":"assigned","shop_info":"B","date":"2026-12-02"},
+            {"id":"free","amount":"0","status":"done","shop_info":"B","date":"2026-12-02"},
+            {"id":"plain","status":"done","date":"2026-12-02"},
+            {"id":"lost","status":"missed","date":"2026-12-02"},
+        ]
+        x=report(cases,lambda c:c["date"],"2026-12-01","2026-12-24")
+        self.assertEqual((x["cases_total"],x["priced"],x["recording_since"]),(7,3,"2026-11-23"))
+        self.assertEqual([(r["id"],r["reasons"]) for r in x["review"]],[("est",["estimate"]),("bare",["no_receipt","no_shop"]),("shop-only",["no_amount"])])
+        self.assertFalse(x["previous"]["comparable"])
+        self.assertTrue(report(cases,lambda c:c["date"],"2026-12-02","2026-12-08")["previous"]["comparable"])
+
+    def test_tows_have_their_own_category(self):
+        def case(i,issue,**k):return dict({"id":i,"amount":"100","issue_text":issue,"issue_category":"Tires","issue_category_source":"ai"},**k)
+        cases=[case("a","Stucked"),case("b","Truck is stuck in the mud"),case("c","Slipped off the road"),case("d","Blocked in the snow"),
+               case("e","No power",expenses=[{"type":"Towing","amount":"80"},{"type":"Parts","amount":"20"}]),
+               case("f","Brakes stuck"),case("g","Blown tire on the road"),case("h","Stuck",issue_category_source="manual"),case("i","Rust stuck on lug nut")]
+        x=report(cases,lambda c:"2026-12-01","2026-12-01","2026-12-01")
+        self.assertEqual({r["id"] for r in x["rows"] if r["category"]=="Towing"},set("abcde"))
+        self.assertEqual(cases[0]["issue_category"],"Tires")
+
     def test_filter_no_invoice_and_empty_result(self):
         cases=[{"id":"a","amount":"100","date":"2026-12-01","vehicle_type":"truck","unit_number":"T1"}]
         result=report(cases,lambda c:c["date"],"2026-12-01","2026-12-01",filters={"invoice":"without"})
