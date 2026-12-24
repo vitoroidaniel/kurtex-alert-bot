@@ -1257,6 +1257,14 @@ _BOARD_SUMMARY_QUERY_RE = re.compile(
 )
 
 
+# "Board summary" means today's cases. Only a question about what is active covers the whole board.
+_WHOLE_BOARD_RE = re.compile(r"\bactive\b|\blive\b", re.I)
+
+
+def _is_today_summary(q):
+    return bool(re.search(r"\b(?:today'?s?|todays|daily)\b", q, re.I)) or not _WHOLE_BOARD_RE.search(q)
+
+
 def _strip_live_board_context(value):
     raw = str(value or "")
     cleaned = re.sub(r'\n*\[Live Board Summary\][\s\S]*$', '', raw, flags=re.I).strip()
@@ -1269,6 +1277,15 @@ def _try_fast_board_summary_answer(raw_msg, all_cases):
     if not q or not _BOARD_SUMMARY_QUERY_RE.match(q):
         return None, None
     active_statuses = {"open", "assigned", "reported", "missed"}
+    done_statuses = {"done", "resolved", "closed"}
+    today = chicago_now().date().isoformat() if _is_today_summary(q) else ""
+
+    def _on_summary(c):
+        status = str(c.get("status") or "").strip().lower()
+        if today:
+            return status in active_statuses | done_statuses and case_local_date(c) == today
+        return status in active_statuses and not c.get("board_hidden")
+
     pool = [
         _ai_case_record(c)
         for c in (all_cases or [])
@@ -1276,22 +1293,26 @@ def _try_fast_board_summary_answer(raw_msg, all_cases):
         and not is_testing(c)
         and not is_history_test_case(c)
         and not is_test_group_name(c.get("group_name") or c.get("group") or "")
-        and not c.get("board_hidden")
-        and str(c.get("status") or "").strip().lower() in active_statuses
+        and _on_summary(c)
     ]
+    if today and not pool:
+        return ("**Board Summary for Today** — no cases were opened today yet.\n\n"
+                "Ask for the **active board summary** to see everything that is still open."), ""
     if not pool:
         return None, None
 
+    done = [r for r in pool if r["status"].strip().lower() in done_statuses]
+    pool_all, pool = pool, [r for r in pool if r not in done]
     high = [r for r in pool if r["priority"] == "high"]
     med = [r for r in pool if r["priority"] == "medium"]
     low = [r for r in pool if r["priority"] not in ("high", "medium")]
     in_shop = [r for r in pool if r["board_stage"] == "dealer_shop" or bool(r["shop"])]
     unassigned = [r for r in pool if not r["agent"] and not r["board_stage"]]
-    priced = [(_parse_case_amount_usd(r["amount"]), r) for r in pool]
+    priced = [(_parse_case_amount_usd(r["amount"]), r) for r in pool_all]
     priced = [(amt, r) for amt, r in priced if amt is not None]
     total_spend = sum(amt for amt, _ in priced)
 
-    kpi_bits = [
+    kpi_bits = [f"**{len(pool_all)} opened**", f"**{len(done)} done**", f"**{len(pool)} still open**"] if today else [
         f"**{len(pool)} active cases**",
         f"**{len(high)} High**",
         f"**{len(med)} Medium**",
@@ -1301,7 +1322,8 @@ def _try_fast_board_summary_answer(raw_msg, all_cases):
     ]
     if total_spend > 0:
         kpi_bits.append(f"**${total_spend:,.2f}** logged")
-    lines = ["**Active Board Summary** — " + " · ".join(kpi_bits)]
+    title = f"Board Summary for Today ({chicago_now().strftime('%b')} {chicago_now().day})" if today else "Active Board Summary"
+    lines = [f"**{title}** — " + " · ".join(kpi_bits)]
 
     def _fmt_unit_bullet(r):
         u_lbl = r["unit"] or "No Unit"
@@ -1345,6 +1367,17 @@ def _try_fast_board_summary_answer(raw_msg, all_cases):
             lines.append(_fmt_unit_bullet(r))
         if len(med_rest) > 5:
             lines.append(f"- *…plus {len(med_rest) - 5} more medium-priority case(s).*")
+
+    if today:
+        shown = {id(r) for r in high[:8] + shop_non_high[:6] + med_rest[:5]}
+        rest = [r for r in pool if id(r) not in shown and r not in high and r not in shop_non_high and r not in med_rest]
+        for label, group in (("Other Open Cases", rest), ("Done", done)):
+            if group:
+                lines.append(f"\n### {label} ({len(group)})")
+                lines += [_fmt_unit_bullet(r) for r in group[:10]]
+                if len(group) > 10:
+                    lines.append(f"- *…plus {len(group) - 10} more.*")
+        return "\n".join(lines), ""
 
     stage_groups = Counter((r["board_stage"] or ("assigned" if r["agent"] else "unassigned")) for r in pool)
     lines.append("\n### Queue Breakdown")

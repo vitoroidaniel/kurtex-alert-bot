@@ -443,10 +443,30 @@ class AiChatStreamingAndIntentTests(unittest.TestCase):
         self.assertIn("\n- **Unit 289**", ans)
         self.assertNotIn("2. Unit", ans)
 
+    def test_board_summary_covers_only_cases_opened_today(self):
+        now = server.datetime.now(server.timezone.utc).isoformat()
+        cases = [
+            {"id": "t1", "unit_number": "501", "vehicle_type": "truck", "issue_text": "Blown tire", "priority": "high", "status": "assigned", "opened_at": now},
+            {"id": "t2", "unit_number": "502", "vehicle_type": "truck", "issue_text": "Air leak", "priority": "low", "status": "done", "amount": "$90", "opened_at": now},
+            {"id": "t3", "unit_number": "503", "vehicle_type": "truck", "issue_text": "Coolant leak", "priority": "high", "status": "assigned", "amount": "$700", "opened_at": "2026-01-02T10:00:00+00:00"},
+        ]
+        for q in ("Board summary for today", "Board summary", "today's board summary", "summarize the board"):
+            ans, _ = server._try_fast_board_summary_answer(q, cases)
+            self.assertIn("**2 opened** · **1 done** · **1 still open** · **$90.00** logged", ans)
+            self.assertIn("Unit 501", ans)
+            self.assertIn("### Done (1)", ans)
+            self.assertNotIn("503", ans)
+        whole, _ = server._try_fast_board_summary_answer("active board summary", cases)
+        self.assertIn("Unit 503", whole)
+        self.assertNotIn("502", whole)
+        empty, _ = server._try_fast_board_summary_answer("Board summary for today", cases[2:])
+        self.assertIn("no cases were opened today yet", empty)
+
     def test_board_summary_for_today_and_clean_history_persistence(self):
+        now = server.datetime.now(server.timezone.utc).isoformat()
         sample_cases = [
-            {"id": "b1", "unit_number": "R232", "vehicle_type": "truck", "issue_text": "No details", "priority": "low", "status": "reported", "board_stage": "", "agent_name": "Petru"},
-            {"id": "b2", "unit_number": "289", "vehicle_type": "truck", "issue_text": "Transmission leaks", "priority": "high", "status": "reported", "board_stage": "dealer_shop", "shop_info": "Freightliner Shop", "amount": "$1,200"},
+            {"id": "b1", "unit_number": "R232", "vehicle_type": "truck", "issue_text": "No details", "priority": "low", "status": "reported", "board_stage": "", "agent_name": "Petru", "opened_at": now},
+            {"id": "b2", "unit_number": "289", "vehicle_type": "truck", "issue_text": "Transmission leaks", "priority": "high", "status": "reported", "board_stage": "dealer_shop", "shop_info": "Freightliner Shop", "amount": "$1,200", "opened_at": now},
         ]
         with patch.object(server, "load_cases", return_value=sample_cases), patch.object(server, "_cf_ai") as mock_cf:
             r_clean = self.client.post(
