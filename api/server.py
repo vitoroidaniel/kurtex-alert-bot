@@ -6246,6 +6246,17 @@ _TRENDS_CACHE = {}
 _COMPARISON_CACHE = {}
 
 
+def _trend_series(cases,start,days,resolved_status):
+    """Cases per day (per week over long periods) for the small lines on the number cards."""
+    from datetime import timedelta
+    size=7 if days>60 else 1; count=-(-days//size); total=[0]*count; done=[0]*count
+    for c in cases:
+        try: i=(datetime.fromisoformat(case_local_date(c)).date()-start).days//size
+        except (TypeError,ValueError): continue
+        if 0<=i<count:
+            total[i]+=1; done[i]+=str(c.get("status") or "").lower() in resolved_status
+    return {"cases":total,"resolved":done}
+
 @app.route("/api/trends")
 def api_trends():
     if not session.get("user"): return jsonify({"error":"unauthorized"}),401
@@ -6294,7 +6305,7 @@ def api_trends():
         if aged: insights.append(f"{aged} open cases have been open for more than 7 days.")
         if incomplete: insights.append(f"{incomplete} reports are incomplete or pending and may need more information.")
         if not insights: insights=["No major repeat-problem or report-quality issue stands out in the selected period."]
-        payload=dict(metrics=metrics,categories=categories,recurring_hotspots=hotspots,equipment_mix=equipment_mix,data_quality=data_quality,insights=insights,sample_size=len(cur),period=days)
+        payload=dict(metrics=metrics,categories=categories,recurring_hotspots=hotspots,equipment_mix=equipment_mix,data_quality=data_quality,insights=insights,sample_size=len(cur),period=days,daily=_trend_series(cur,start,days,resolved_status))
         if len(_TRENDS_CACHE) > 24: _TRENDS_CACHE.clear()
         _TRENDS_CACHE[t_key] = payload
         return jsonify(payload)
@@ -6629,7 +6640,7 @@ def api_recurring_problems():
     if not session.get("user"): return jsonify({"error":"unauthorized"}),401
     try:
         from backend.ai.fleet_expenses import case_total_cents
-        cases=load_cases(); groups=defaultdict(list)
+        cases=[c for c in load_cases() if not is_testing(c)]; groups=defaultdict(list)
         active_statuses={"open","assigned","reported","missed"}
         for c in cases:
             unit=(c.get("unit_number") or "").strip()
@@ -6673,10 +6684,28 @@ def api_recurring_problems():
                 "latest":fmt_dt(latest) if latest else "",
                 "total_cost_cents":cost_cents,
                 "drivers":drivers[:3],
-                "cases":[serialize_case(x) for x in sorted(items,key=lambda z:z.get("opened_at","") or "",reverse=True)[:5]],
+                "case_ids":[str(x.get("id") or "") for x in items],
+                "_cases":sorted(items,key=lambda z:z.get("opened_at","") or "",reverse=True)[:5],
             })
         rows.sort(key=lambda x:(-x["open_count"],-x["count"],x["unit"]))
-        return jsonify({"items":rows[:60]})
+        # One case can match two problems, so a unit counts its different cases, never the sum.
+        by_unit={}
+        for x in rows:
+            u=by_unit.setdefault(x["unit"],{"ids":set(),"open":0,"cost":0}); u["ids"].update(x["case_ids"])
+        for unit,label in groups:
+            u=by_unit.get(unit)
+            if not u: continue
+            for c in groups[(unit,label)]:
+                cid=str(c.get("id") or "")
+                if cid in u["ids"] and cid not in u.setdefault("seen",set()):
+                    u["seen"].add(cid); u["cost"]+=case_total_cents(c)
+                    u["open"]+=(c.get("status") or "").strip().lower() in active_statuses
+        top=sorted(by_unit,key=lambda u:(-len(by_unit[u]["ids"]),-by_unit[u]["open"],u))[:100]
+        keep=set(top); items=[x for x in rows if x["unit"] in keep]
+        for x in items:
+            x["cases"]=[serialize_case(c) for c in x.pop("_cases")]
+            u=by_unit[x["unit"]]; x.update(unit_count=len(u["ids"]),unit_open=u["open"],unit_cost_cents=u["cost"])
+        return jsonify({"items":items,"total_units":len(by_unit),"many_units":sum(len(u["ids"])>=4 for u in by_unit.values())})
     except Exception as e:
         logger.error("recurring problems error: %s",e); return jsonify({"items":[]})
 

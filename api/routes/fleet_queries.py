@@ -165,11 +165,12 @@ def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chi
     def api_fleet():
         if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
         try:
-            cache_key = ("v2", str(DATA_DIR), kurtex_db.get_version("cases_version", DATA_DIR))
+            cache_key = ("v3", str(DATA_DIR), kurtex_db.get_version("cases_version", DATA_DIR))
             if _FLEET_CACHE["key"] == cache_key and _FLEET_CACHE["payload"] is not None:
                 return jsonify(_FLEET_CACHE["payload"])
-            from backend.ai.fleet_expenses import case_total_cents
-            cases = [c for c in load_cases() if c.get("vehicle_type")]
+            from backend.ai.fleet_expenses import case_total_cents, expense_test_case
+            # Test cases are not fleet reports, and their made-up amounts are not spending.
+            cases = [c for c in load_cases() if c.get("vehicle_type") and not expense_test_case(c)]
             total         = len(cases)
             truck_count   = sum(1 for c in cases if c.get("vehicle_type") == "truck")
             trailer_count = sum(1 for c in cases if c.get("vehicle_type") == "trailer")
