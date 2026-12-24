@@ -15,7 +15,8 @@ from backend.ai.ai_learning_routes import register_learning_routes
 from backend.ai.fleet_knowledge import FleetKnowledgeStore
 from backend.ai.ai_research import search_research
 from backend.ai.ai_video import process_video, transcribe_audio, transcribe_audio_with_metadata, MAX_VIDEO_BYTES
-from backend.ai.ai_intent import response_policy, retrieval_query as multilingual_retrieval_query, classify_task, needs_web_search, is_out_of_scope_query, out_of_scope_refusal, greeting_language, greeting_reply, TASK_WORDS
+from backend.ai.ai_intent import response_policy, retrieval_query as multilingual_retrieval_query, classify_task, needs_web_search, is_out_of_scope_query, TASK_WORDS
+from backend.ai import ai_settings
 from backend.ai.maintenance_ai import INSPECTION_POLICY, ranked_cases, tokens, knowledge_excerpt, COMPONENTS
 
 from backend.core.app_time import CENTRAL_TZ, chicago_date_str, chicago_now, chicago_timestamp
@@ -1349,15 +1350,11 @@ def _try_fast_board_summary_answer(raw_msg, all_cases):
 
 
 def _try_fast_case_query_answer(message, history):
-    """Instant (<30ms) deterministic response for greetings, board summary, analytics lookups, unit case lookups, recent cases, negated unit filters, symptom searches, and most-recent follow-ups."""
+    """Instant (<30ms) deterministic response for board summary, analytics lookups, unit case lookups, recent cases, negated unit filters, symptom searches, and most-recent follow-ups."""
     raw = str(message or "").strip()
     if not raw:
         return None, None
     q_only = _strip_live_board_context(raw)
-    # Checked without the Live Board data the dashboard attaches, or a greeting would reach the model.
-    greeted = greeting_language(q_only)
-    if greeted:
-        return greeting_reply(greeted), ""
     # Deterministic board summary check (clean grouped Markdown sections, never a wall of inline items)
     if _BOARD_SUMMARY_QUERY_RE.match(q_only):
         all_cases = [c for c in load_cases() if not is_testing(c)]
@@ -2014,6 +2011,33 @@ def api_ai_status():
     return jsonify({"configured":bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN),"model":KURTEX_AI_MODEL,"can_train":_ai_is_trainer(),"knowledge_count":len(_read_ai_knowledge()),"languages":["en","ro","ru","es"],"video_frame_sampling":True,"speech_configured":bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN)})
 
 
+def _ai_settings_store():
+    return DocumentState(DATA_DIR,"ai-settings",DATA_DIR/"ai_settings.json",dict)
+
+def _ai_settings():
+    try:return ai_settings.load(_ai_settings_store().read())
+    except Exception:
+        logger.exception("AI settings unreadable; using the defaults")
+        return ai_settings.load({})
+
+@app.route("/api/ai/settings",methods=["GET","PUT"])
+def api_ai_settings():
+    if not session.get("user"):return jsonify(error="unauthorized"),401
+    if not _ai_is_trainer():return jsonify(error="forbidden"),403
+    if request.method=="PUT":
+        denied=_feedback_csrf_error()
+        if denied:return denied
+        data=request.get_json(silent=True) or {}
+        try:fresh=ai_settings.clean(data.get("settings"))
+        except ValueError as error:return jsonify(error=str(error)),400
+        user=session.get("user") or {}
+        with _ai_settings_store().edit() as saved:
+            if str(saved.get("updated_at") or "")!=str(data.get("updated_at") or ""):
+                return jsonify(error="Someone else changed these settings. Reload to see them, then make your change again."),409
+            saved.clear();saved.update(fresh,updated_at=ai_settings.now(),updated_by=str(user.get("name") or user.get("first_name") or "Developer")[:120])
+    saved=_ai_settings_store().read()
+    return jsonify(settings=ai_settings.load(saved),updated_at=saved.get("updated_at") or "",updated_by=saved.get("updated_by") or "",defaults=ai_settings.defaults())
+
 def _ai_web_search(query, limit=5):
     return search_research(query,limit)
 
@@ -2217,6 +2241,8 @@ def _finalize_ai_chat(chat, history, chats, message, answer, active_ids, request
 @app.route("/api/ai/chats/<chat_id>/suggestions",methods=["POST"])
 def api_ai_followups(chat_id):
     if not session.get("user"):return jsonify(error="unauthorized"),401
+    settings=_ai_settings()
+    if not (settings["enabled"] and settings["followups"]):return jsonify(suggestions=[])
     chat=next((c for c in _user_chats() if str(c.get("id"))==chat_id),None)
     if not chat:return jsonify(error="Chat not found"),404
     data=request.get_json(silent=True) or {}
@@ -2295,7 +2321,8 @@ def api_ai_chat():
     task=response_contract["task"]
     visual_description_only=_ai_visual_description_request(display_message,bool(image_urls))
     wants_similar_cases=bool(data.get("similar_cases")) or _ai_explicit_similar_case_request(display_message)
-    web_search_enabled=(data.get("web_search") is True)
+    settings=_ai_settings()
+    web_search_enabled=(data.get("web_search") is True and settings["web_search"])
     wants_web=web_search_enabled and needs_web_search(display_message,task,bool(image_urls))
     wants_stream=bool(data.get("stream")) or ("text/event-stream" in str(request.headers.get("Accept") or "").lower())
     is_trainer=_ai_is_trainer()
@@ -2305,9 +2332,16 @@ def api_ai_chat():
     except Exception:
         logger.exception("Correction lookup failed");correction=None
 
-    # Deterministic Scope Guardrail: block off-topic / abuse queries before calling Workers AI
-    if not correction and is_out_of_scope_query(display_message, history_text=history_text, has_media=bool(image_urls or video_present or driver_reports)):
-        refusal_text = out_of_scope_refusal(response_contract["language"])
+    # Answered without Workers AI: a paused assistant, greetings, and off-topic / abuse queries
+    if not settings["enabled"]:
+        refusal_text=settings["paused_text"] or ai_settings.PAUSED
+    elif requested_attachment_ids or action_context:
+        refusal_text=None
+    else:
+        refusal_text=ai_settings.greeting(settings,display_message,correction)
+    if not refusal_text and not correction and is_out_of_scope_query(display_message, history_text=history_text, has_media=bool(image_urls or video_present or driver_reports)):
+        refusal_text=ai_settings.refusal(settings,response_contract["language"])
+    if refusal_text:
         started_guard = time.monotonic()
         empty_ctx = {"retrieval": {"historical_cases_total": 0, "cases_in_prompt": 0, "approved_items_in_prompt": 0, "historical_chats_in_prompt": 0}}
         empty_res = {"status": "skipped", "results": []}
@@ -2320,12 +2354,8 @@ def api_ai_chat():
         return jsonify(_finalize_ai_chat(chat, history, chats, display_message, refusal_text, active_ids, request_id, response_contract, display_message, empty_ctx, empty_res, image_urls, active_media, False, False, started_guard))
 
     # Deterministic Fast-Path (<30ms) for unit case lookups, recent cases, negated unit filters, and most-recent follow-ups
-    if not (image_urls or video_present or driver_reports or action_context):
-        if correction:
-            # A corrected greeting has no live data in it, so the approved words are the answer.
-            fast_answer = correction["content"] if correction["exact"] and greeting_language(display_message) else None
-        else:
-            fast_answer, _fast_unit = _try_fast_case_query_answer(message, history)
+    if not (image_urls or video_present or driver_reports or action_context or correction):
+        fast_answer, _fast_unit = _try_fast_case_query_answer(message, history)
         if fast_answer:
             started_fast = time.monotonic()
             fast_ctx = {"retrieval": {"historical_cases_total": len(load_cases()), "cases_in_prompt": 1, "approved_items_in_prompt": 0, "historical_chats_in_prompt": 0}}
@@ -2412,7 +2442,7 @@ def api_ai_chat():
             has_web=bool(research["results"]),
             response_contract=response_contract,
         )
-        messages=[{"role":"system","content":sys_prompt+"\nCite supplied knowledge references [K1], [K2] or reviewed lessons [L1] alongside claims when used. Never invent a reference label. Distinguish extracted or visually interpreted evidence from confirmed repairs."}]
+        messages=[{"role":"system","content":ai_settings.prompt(settings,sys_prompt)+"\nCite supplied knowledge references [K1], [K2] or reviewed lessons [L1] alongside claims when used. Never invent a reference label. Distinguish extracted or visually interpreted evidence from confirmed repairs."}]
         if correction:
             messages[0]["content"]+=("\nAPPROVED CORRECTION: a developer corrected an earlier answer to "+("this question" if correction["exact"] else "a very similar question")+". The right answer is [L1] under Reviewed Lessons. "
                 +("" if correction["exact"] else "If the user is really asking something different, answer that instead. ")+
@@ -2428,7 +2458,7 @@ def api_ai_chat():
             if role in ("user","assistant") and content:messages.append({"role":role,"content":content})
         messages.append({"role":"user","content":message})
         pass_images=[] if (observations and video_present) else image_urls
-        return messages, pass_images, retrieval_query, ctx, research, _ai_max_tokens_for(task)
+        return messages, pass_images, retrieval_query, ctx, research, ai_settings.tokens_for(settings,_ai_max_tokens_for(task))
 
     if wants_stream:
         def _stream_response():

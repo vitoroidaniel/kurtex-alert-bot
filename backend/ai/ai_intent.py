@@ -210,10 +210,14 @@ _GREETINGS = {
 _GREETING_RES = {lang: re.compile('(?:' + rx + ')') for lang, rx in _GREETINGS.items()}
 
 
+def plain_message(message):
+    """Lowercase words only, so "Test!!" and "test" are the same message."""
+    return re.sub(r'\s+', ' ', re.sub(r"[^\w\s-]+", ' ', _normalize(message))).strip()
+
+
 def greeting_language(message):
     """Language of a message that is only a greeting, a test or "what can you do"; '' for anything else."""
-    text = re.sub(r"[^\w\s-]+", ' ', _normalize(message))
-    text = re.sub(r'\s+', ' ', text).strip()
+    text = plain_message(message)
     return next((lang for lang, rx in _GREETING_RES.items() if rx.fullmatch(text)), '')
 
 

@@ -9,6 +9,8 @@ from api import server
 from backend.ai.ai_chat_store import ChatStore
 from backend.ai.ai_intent import greeting_language
 from backend.ai.ai_learning import LearningStore
+from backend.ai import ai_settings
+from backend.storage.document_state import DocumentState
 
 BOARD = "Current Live Board: 2 active cases\nUnit #308 (high)"
 FIX = "Torque hub-piloted wheels to 450-500 lb-ft, then recheck after 50 miles."
@@ -28,13 +30,15 @@ class GreetingAndCorrectionTests(unittest.TestCase):
             return "model answer"
 
         for p in (patch.object(server, "chat_store", ChatStore(folder)), patch.object(server, "learning_store", self.learning),
-                  patch.object(server, "load_cases", return_value=[]), patch.object(server.fleet_knowledge_store, "matches", return_value=[]),
+                  patch.object(server, "load_cases", return_value=[]), patch.object(server, "_ai_settings_store", lambda: DocumentState(folder, "ai-settings", folder / "ai_settings.json", dict)),
+                  patch.object(server.fleet_knowledge_store, "matches", return_value=[]),
                   patch.object(server, "_cf_ai", side_effect=model)):
             p.start()
             self.addCleanup(p.stop)
         self.client = server.app.test_client()
         with self.client.session_transaction() as sess:
             sess["user"] = {"id": 101, "name": "Daniel", "role": "developer"}
+            sess["workspace_csrf"] = "csrf"
 
     def ask(self, message, **more):
         res = self.client.post("/api/ai/chat", json={"message": message, **more})
@@ -93,6 +97,46 @@ class GreetingAndCorrectionTests(unittest.TestCase):
         self.learning.capture("rating:1", "agent_report", "Helpful: chat", "Agent question:\nwheel torque\n\nAI answer (unverified):\nwrong\n\nAgent rating: up")
         kept = self.learning.correction_for("wheel torque")
         self.assertEqual((kept["id"], kept["content"]), (ident, FIX))
+
+    def save(self, updated_at="", **change):
+        body = {"settings": {**ai_settings.DEFAULTS, **change}, "updated_at": updated_at}
+        return self.client.put("/api/ai/settings", json=body, headers={"X-Workspace-CSRF": "csrf"})
+
+    def test_settings_control_greeting_refusal_and_prompt(self):
+        first = self.save(name="Kurt", greeting={"en": "Welcome to the desk."}, phrases=["Yo Kurt"], refusal={"en": "Only trucks here."},
+                          instructions="Always mention the weekend line.", length="detailed")
+        self.assertEqual(first.status_code, 200, first.get_json())
+        self.correct("test", "An older correction for the test message.")
+        for text in ("test", "yo kurt!!"):
+            self.assertEqual(self.ask(text), "Welcome to the desk.")
+        self.assertIn("**Kurt**", self.ask("Salut"))
+        self.assertEqual(self.ask("Tell me a funny joke"), "Only trucks here.")
+        self.ask("Why does the ABS sensor keep failing after a wheel seal repair?")
+        for part in ("You are Kurt,", "Always mention the weekend line.", "ANSWER LENGTH"):
+            self.assertIn(part, self.prompts[-1])
+        self.assertNotIn("Kurtex Maintenance AI", self.prompts[-1])
+
+    def test_pause_and_switches(self):
+        with patch.object(server, "_ai_web_search", return_value={"status": "ok", "results": []}) as web:
+            self.save(web_search=False)
+            self.ask("Freightliner SPN 5246 FMI 0 check engine", web_search=True)
+            web.assert_not_called()
+        stamp = self.client.get("/api/ai/settings").get_json()["updated_at"]
+        self.assertEqual(self.save(stamp, enabled=False, paused_text="Back on Monday.").status_code, 200)
+        count = len(self.prompts)
+        for text in ("hi", "Why does the ABS lamp stay on?"):
+            self.assertEqual(self.ask(text), "Back on Monday.")
+        self.assertEqual(len(self.prompts), count)
+
+    def test_settings_are_checked_and_protected(self):
+        self.assertEqual(self.save(length="huge").status_code, 400)
+        self.assertEqual(self.save(greeting={"fr": "Bonjour"}).status_code, 400)
+        self.assertEqual(self.client.put("/api/ai/settings", json={}).status_code, 403)
+        self.assertEqual(self.save(name="One").status_code, 200)
+        self.assertEqual(self.save(name="Two").status_code, 409, "a stale page must not overwrite")
+        with self.client.session_transaction() as sess:
+            sess["user"] = {"id": 7, "name": "Alex", "role": "agent"}
+        self.assertEqual(self.client.get("/api/ai/settings").status_code, 403)
 
 
 if __name__ == "__main__":
