@@ -74,7 +74,7 @@
             <script>window.kurtexTelegramAuth=function(user){const form=document.getElementById('widget-auth-form');if(!form)return;document.getElementById('widget-payload').value=JSON.stringify(user);document.getElementById('widget-remember').value=document.getElementById('remember-me').checked?'1':'0';form.requestSubmit();};</script>
             <div class="telegram-widget" id="telegramLogin"><span id="telegramStatus" role="status">Loading Telegram sign-in…</span><div id="telegramNative" class="telegram-frame"><script async src="https://telegram.org/js/telegram-widget.js?22" data-telegram-login="{{ bot_username }}" data-size="large" data-radius="10" data-userpic="false" data-lang="en" data-onauth="kurtexTelegramAuth(user)" data-request-access="write"></script></div></div>
             <button type="button" id="telegramRetry" class="text-button" hidden><i class="ph ph-arrow-clockwise"></i> Retry Telegram sign-in</button>
-            <label class="remember-option"><input id="remember-me" type="checkbox"><span class="remember-copy"><strong>Remember me</strong><small>Keep this account on this browser.</small></span></label>
+            <label class="remember-option"><input id="remember-me" type="checkbox" {% if session.get('web_sso_pending', {}).get('client') == 'mobile' %}checked{% endif %}><span class="remember-copy"><strong>Remember me</strong><small>Keep this account on this browser.</small></span></label>
             <a class="secondary-action" href="{{ url_for('login', switch=1) }}"><i class="ph ph-users"></i><span>Use another account{% if accounts %} · {{ accounts|length }} saved{% endif %}</span><i class="ph ph-caret-right"></i></a>
             <a class="text-button" href="{{ url_for('login', account='new', method='code') }}"><i class="ph ph-key"></i> Sign in with a code instead</a>
           </div>
@@ -85,7 +85,7 @@
             <p class="field-hint">{% if selected %}Open Telegram using this profile.{% else %}Switch to the Telegram account you want to use first.{% endif %} Copy the code sent by Kurtex.</p>
             <label class="field-label" for="account-code">One-time code</label>
             <input id="account-code" class="code-input" name="code" type="text" maxlength="32" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="Enter 10-character code" required>
-            <label class="remember-option"><input id="remember-me" name="remember" value="1" type="checkbox" {% if selected %}checked{% endif %}><span class="remember-copy"><strong>Remember me</strong><small>Keep this account on this browser.</small></span></label>
+            <label class="remember-option"><input id="remember-me" name="remember" value="1" type="checkbox" {% if selected or session.get('web_sso_pending', {}).get('client') == 'mobile' %}checked{% endif %}><span class="remember-copy"><strong>Remember me</strong><small>Keep this account on this browser.</small></span></label>
             <button class="primary-action" type="submit">Continue <i class="ph ph-arrow-right"></i></button>
           </form>
           {% if accounts %}<a class="text-button" href="{{ url_for('login', switch=1) }}">Back to saved accounts</a>{% endif %}
