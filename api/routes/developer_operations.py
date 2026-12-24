@@ -80,7 +80,7 @@ def register(app, DATA_DIR, logger, csrf_check):
                     by_id[owner]={"id":owner,"name":"","username":"","role":"removed","sessions":[]}
                     people.append(by_id[owner])
                 by_id[owner]["sessions"].append(dict(item,current=item["id"] in mine))
-            return jsonify(people=[dict(person,id=str(person["id"]),me=str(person["id"])==str(uid)) for person in people])
+            return jsonify(can_end_unused=True,people=[dict(person,id=str(person["id"]),me=str(person["id"])==str(uid)) for person in people])
         if command=="end person sessions":
             if not configured or session.get("security_verified_until",0)<=time.time():
                 return jsonify(error="Enable and verify your authenticator first."),403
