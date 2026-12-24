@@ -132,7 +132,7 @@ class AiChatStreamingAndIntentTests(unittest.TestCase):
                 "unit_number": "308",
                 "vehicle_type": "truck",
                 "report_driver": "Bryan Caple",
-                "group_name": "Testing",
+                "group_name": "GR Caple",
                 "issue_text": "Brakes not holding",
                 "notes": "case reported",
                 "status": "done",
