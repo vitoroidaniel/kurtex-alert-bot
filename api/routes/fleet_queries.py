@@ -66,7 +66,7 @@ def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chi
         if key not in highlights:
             try:
                 raw=ai_text([{"role":"system","content":"You write for a truck fleet manager. Use only the given facts and copy every number exactly. Never calculate, guess causes or invent anything."},
-                             {"role":"user","content":"Write 2 or 3 short plain sentences in English about what matters most here. No greeting, no lists, no markdown. Facts:\n- "+"\n- ".join(facts)}],max_tokens=170,temperature=0.2)
+                             {"role":"user","content":"Write 2 or 3 short plain sentences in English that tell the manager where to look first: what takes the biggest share, which unit or repeat repair stands out, and missing receipts. The page already shows the total, the number of repairs and the average, so do not repeat them. No greeting, no lists, no markdown. Facts:\n- "+"\n- ".join(facts)}],max_tokens=170,temperature=0.2)
             except Exception as e:
                 logger.info("Fleet expense highlights fallback: %s",e)
                 return jsonify(text="")
