@@ -46,8 +46,9 @@ def _short(text, limit):
 
 def _who(record):
     driver, group = record.get("driver") or "", record.get("group") or ""
-    # "GR Stephan Bridges" only repeats the driver.
-    same = driver and set(driver.casefold().split()) <= set(group.casefold().replace("-", " ").split())
+    # "GR Sergei Steblev" only repeats the driver, often spelled a little differently.
+    names = {w for w in driver.casefold().split() if len(w) > 3}
+    same = bool(names & set(group.casefold().replace("-", " ").replace("/", " ").split())) or group.casefold() == driver.casefold()
     return " · ".join(x for x in (driver, "" if same else group) if x and x != "—")
 
 

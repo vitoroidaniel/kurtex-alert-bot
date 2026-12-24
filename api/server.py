@@ -481,8 +481,8 @@ def _cf_ai_prepare(messages, max_tokens=900, temperature=0.2, image_data_url=Non
         payload_body["stream"]=True
     if "gpt-oss" in chosen_model:
         # This model thinks first, and its thinking counts toward the limit.
-        payload_body["max_tokens"]=max_tokens+900
-        payload_body["reasoning_effort"]="low"
+        payload_body["max_tokens"]=max_tokens+1600
+        payload_body["reasoning_effort"]="medium" if max_tokens>300 else "low"
     if image_inputs:
         for i in range(len(payload_messages)-1,-1,-1):
             if payload_messages[i].get("role")=="user":
