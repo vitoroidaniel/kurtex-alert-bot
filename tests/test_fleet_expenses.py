@@ -7,6 +7,8 @@ from backend.ai.fleet_expenses import (
     normalize_expenses,
     report,
     summarize,
+    highlight_facts,
+    checked_highlight,
 )
 class ExpenseTests(unittest.TestCase):
     def test_amount(self):
@@ -122,6 +124,17 @@ class ExpenseTests(unittest.TestCase):
         x=report(cases,lambda c:"2026-12-01","2026-12-01","2026-12-01",filters={"type":"Truck"})
         self.assertEqual((x["total_cents"],x["priced"],x["cases_total"]),(1000,1,2))
         self.assertEqual({v["label"]:v["cents"] for v in x["types_all"]},{"Truck":1000,"Reefer":2000})
+
+    def test_ai_highlight_may_not_invent_numbers(self):
+        cases=[{"id":str(i),"amount":"100","date":"2026-12-02","vehicle_type":"truck","unit_number":"T1","issue_category":"Tires"} for i in range(3)]
+        facts=highlight_facts(report(cases,lambda c:c["date"],"2026-12-01","2026-12-02"))
+        self.assertIn("3 repairs with a recorded cost, $300.00 in total, $100.00 on average.",facts)
+        self.assertNotIn("period before"," ".join(facts))
+        good="Tires took 100% of the money: $300.00 over 3 repairs."
+        self.assertEqual(checked_highlight(good,facts),good)
+        self.assertEqual(checked_highlight("Spending rose 45% to $300.00 this month.",facts),"")
+        self.assertEqual(checked_highlight("**Tires** took 100% of the money.",facts),"")
+        self.assertEqual(highlight_facts(report([],lambda c:"","2026-12-01","2026-12-02")),[])
 
     def test_tows_have_their_own_category(self):
         def case(i,issue,**k):return dict({"id":i,"amount":"100","issue_text":issue,"issue_category":"Tires","issue_category_source":"ai"},**k)

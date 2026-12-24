@@ -8,7 +8,7 @@ from backend.storage import db as kurtex_db
 from backend.storage.unit_tags import equipment_map, has_unit, unit_tags
 
 
-def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chicago_now, load_cases, case_local_date, _resolve_case_category, serialize_case, fmt_dt):
+def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chicago_now, load_cases, case_local_date, _resolve_case_category, serialize_case, fmt_dt, ai_text=None):
     @app.route("/api/fleet_expenses")
     def api_fleet_expenses():
         if not session.get("user"):return jsonify(error="unauthorized"),401
@@ -43,6 +43,36 @@ def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chi
         if filters.get("min_cents", 0) > filters.get("max_cents", 1000000000):
             return jsonify(error="Minimum amount exceeds maximum"), 400
         return jsonify(report(cases,case_local_date,start,end,_resolve_case_category,filters))
+
+    highlights = {}
+
+    @app.route("/api/fleet_expenses/highlights")
+    def api_fleet_expense_highlights():
+        if not session.get("user"):return jsonify(error="unauthorized"),401
+        if "kurtex_intelligence" not in _current_allowed_pages() or "cases" not in _current_allowed_pages():return jsonify(error="forbidden"),403
+        from backend.ai.fleet_expenses import checked_highlight, highlight_facts, report
+        try:
+            start=request.args.get("start") or ""
+            end=request.args.get("end") or chicago_now().date().isoformat()
+            if start: datetime.strptime(start,"%Y-%m-%d")
+            datetime.strptime(end,"%Y-%m-%d")
+            if start and start>end:raise ValueError()
+        except ValueError:return jsonify(error="Invalid date range"),400
+        kind=request.args.get("type","").strip()[:40]
+        facts=highlight_facts(report([c for c in load_cases() if isinstance(c,dict)],case_local_date,start,end,_resolve_case_category,{"type":kind} if kind else {}))
+        if not facts or not ai_text:return jsonify(text="")
+        # The same facts give the same text, so the AI is asked again only when a number changes.
+        key="\n".join(facts)
+        if key not in highlights:
+            try:
+                raw=ai_text([{"role":"system","content":"You write for a truck fleet manager. Use only the given facts and copy every number exactly. Never calculate, guess causes or invent anything."},
+                             {"role":"user","content":"Write 2 or 3 short plain sentences in English about what matters most here. No greeting, no lists, no markdown. Facts:\n- "+"\n- ".join(facts)}],max_tokens=170,temperature=0.2)
+            except Exception as e:
+                logger.info("Fleet expense highlights fallback: %s",e)
+                return jsonify(text="")
+            if len(highlights)>200:highlights.clear()
+            highlights[key]=checked_highlight(raw,facts)
+        return jsonify(text=highlights[key])
 
     @app.route("/api/unit")
     def api_unit():

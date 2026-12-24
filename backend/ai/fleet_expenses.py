@@ -514,3 +514,41 @@ def report(cases,local_date,start,end,category_resolver=None,filters=None):
         first=date.fromisoformat(start); last=date.fromisoformat(end)
         current["trend"]=[{"label":(first+timedelta(days=i)).isoformat(),"cents":values.get((first+timedelta(days=i)).isoformat(),0)} for i in range((last-first).days+1)]
     return current
+
+
+def highlight_facts(x):
+    """Plain facts for the page's AI Highlights. Every number in the text must come from here."""
+    def usd(cents): return f"${cents / 100:,.2f}"
+    total = x["total_cents"]
+    if not x["priced"] or not total:
+        return []
+    def share(cents): return f"{round(cents / total * 100)}%"
+    facts = [f"{x['priced']} repairs with a recorded cost, {usd(total)} in total, {usd(x['average_cents'])} on average."]
+    before = x.get("previous") or {}
+    if before.get("comparable") and before.get("total_cents"):
+        change = round((total - before["total_cents"]) / before["total_cents"] * 100)
+        facts.append(f"The period before had {usd(before['total_cents'])}, so spending is {'up' if change > 0 else 'down'} {abs(change)}%." if change else "Spending is the same as in the period before.")
+    for c in [c for c in x["categories"] if c["label"] != "No issue category"][:2]:
+        facts.append(f"{c['label']}: {c['count']} repairs, {usd(c['cents'])}, {share(c['cents'])} of the money.")
+    if x["priced"] >= 10:
+        facts.append(f"The 5 most expensive repairs make up {share(sum(sorted((r['cents'] for r in x['rows']), reverse=True)[:5]))} of the money.")
+    if x["units"] and x["units"][0]["label"] != "Unknown":
+        u = x["units"][0]
+        facts.append(f"Unit {u['label']} cost the most: {usd(u['cents'])} in {u['count']} repairs.")
+    if x["repeats"]:
+        kind, unit, *what = x["repeats"][0]["label"].split(" · ")
+        facts.append(f"{kind} {unit} had the same kind of repair ({' · '.join(what)}) {x['repeats'][0]['count']} times.")
+    bare = [r for r in x["rows"] if not r["invoices"]]
+    if bare:
+        facts.append(f"{len(bare)} repairs have no receipt, {usd(sum(r['cents'] for r in bare))} together.")
+    return facts
+
+def _numbers(text):
+    return {n.replace(",", "").rstrip(".") for n in re.findall(r"\d[\d,]*(?:\.\d+)?", text)}
+
+def checked_highlight(text, facts):
+    """Return the AI text only when it is short, plain and uses no number that is not in the facts."""
+    text = re.sub(r"\s+", " ", str(text or "")).strip().strip('"')
+    if not 20 <= len(text) <= 420 or re.search(r"[*#`\[\]{}<>]", text) or not _numbers(text) <= _numbers(" ".join(facts)):
+        return ""
+    return text

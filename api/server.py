@@ -4737,7 +4737,7 @@ def api_kurtex_intelligence():
 
 
 from api.routes.fleet_queries import register as _register_fleet_queries
-api_fleet_expenses, api_unit, api_issue_search, api_fleet = _register_fleet_queries(app, logger, DataUnavailable, DATA_DIR, lambda *args, **kwargs: _current_allowed_pages(*args, **kwargs), lambda *args, **kwargs: chicago_now(*args, **kwargs), lambda *args, **kwargs: load_cases(*args, **kwargs), lambda *args, **kwargs: case_local_date(*args, **kwargs), lambda *args, **kwargs: _resolve_case_category(*args, **kwargs), lambda *args, **kwargs: serialize_case(*args, **kwargs), lambda *args, **kwargs: fmt_dt(*args, **kwargs))
+api_fleet_expenses, api_unit, api_issue_search, api_fleet = _register_fleet_queries(app, logger, DataUnavailable, DATA_DIR, lambda *args, **kwargs: _current_allowed_pages(*args, **kwargs), lambda *args, **kwargs: chicago_now(*args, **kwargs), lambda *args, **kwargs: load_cases(*args, **kwargs), lambda *args, **kwargs: case_local_date(*args, **kwargs), lambda *args, **kwargs: _resolve_case_category(*args, **kwargs), lambda *args, **kwargs: serialize_case(*args, **kwargs), lambda *args, **kwargs: fmt_dt(*args, **kwargs), lambda *args, **kwargs: _cf_ai(*args, **kwargs))
 
 @app.route("/api/kurtex_intelligence/state",methods=["POST"])
 def api_kurtex_intelligence_state():
