@@ -82,6 +82,58 @@ def detect_language(message, transcript=''):
     return 'en'
 
 
+# One of these settles the language. Words shared between languages are left out.
+_TELLING = {
+    'ro': {'nu','esti','ești','sunt','inteleg','înțeleg','intelegi','înțelegi','romana','română','romaneste','românește','engleza','engleză','pai','păi','vorbeste','vorbește','vorbesti','vorbești','vorbim','vreau','cine','cene','ce','unde','cand','când','cum','spune','spus','zici','ajuta','ajută','multumesc','mulțumesc','mersi','buna','bună','salut','asta','ăsta','acum','bine','deci','merge','porneste','pornește','camionul','remorca','pentru'},
+    'es': {'español','espanol','inglés','eres','entiendo','entiendes','hablas','habla','gracias','hola','quién','quien','cuándo','cuando','dime','ayúdame','ayudame','bien','pero','también','ahora','esto','eso','soy','estoy','muy'},
+    'en': {'the','what','who','why','how','where','when','you','your','is','are','do','does','not','english','thanks','please','understand','speak','tell','can','this','that','it','i','my','we','with','and','show','find','help','check','open','last','latest','recent','cases','case'},
+}
+_ASKED_FOR = {
+    'ro': r"\b(?:in|speak|reply|answer)\s+(?:in\s+)?romanian\b|\b(?:pe|in|în)\s+rom[aâ]n(?:a|ă|este|ește)\b|\bvorbe[sș]te\s+rom[aâ]n|\bnu\s+(?:[iî]n[tț]eleg|[sș]tiu)\s+englez",
+    'ru': r"\b(?:in|speak|reply|answer)\s+(?:in\s+)?russian\b|по-русски|на русском",
+    'es': r"\b(?:in|speak|reply|answer)\s+(?:in\s+)?spanish\b|\ben\s+espa[nñ]ol\b|\bno\s+(?:entiendo|hablo)\s+ingl[eé]s",
+    'en': r"\b(?:in|speak|reply|answer)\s+(?:in\s+)?english\b|\bpe\s+englez|\ben\s+ingl[eé]s\b|на английском|по-английски",
+}
+
+
+def sure_language(message):
+    """The language this message is clearly written in, or '' when it could be any ("308", "ok", "air leak")."""
+    text = _normalize(message)
+    for lang, rx in _ASKED_FOR.items():
+        if re.search(rx, text):
+            return lang
+    if re.search(r'[а-яё]', text):
+        return 'ru'
+    words = re.findall(r"[a-zăâîșşțţáéíóúüñ]+", text)
+    scores = {lang: 2 * sum(w in _TELLING[lang] for w in words) + sum(w in MARKERS[lang] for w in words) for lang in _TELLING}
+    scores['ro'] += 3 * bool(re.search('[ăâîșşțţ]', text))
+    scores['es'] += 3 * bool(re.search('[ñ¿¡]', text))
+    (best, top), (_, second) = sorted(scores.items(), key=lambda x: -x[1])[:2]
+    return best if top >= 2 and top > second else ''
+
+
+def chat_language(message, history=(), transcript=''):
+    """This message's language, else the one the person used earlier in the chat."""
+    turns = [message] + [m.get('content') for m in reversed(list(history)[-12:]) if m.get('role') == 'user']
+    return next((lang for lang in map(sure_language, turns) if lang), '') or detect_language(message, transcript)
+
+
+def is_small_talk(message, has_media=False):
+    """About the conversation itself ("I don't understand you", "why?"), with nothing to look up."""
+    text = _normalize(message)
+    return bool(text) and not has_media and not _MAINTENANCE_DOMAIN_RE.search(text) and not re.search(r'\d', text) and classify_task(text) == 'maintenance_question'
+
+
+def tidy_answer(answer):
+    """Put a list that the model wrote on one line ("I can: * One * Two") on lines of its own."""
+    lines = []
+    for line in str(answer or '').split('\n'):
+        if '`' not in line and len(re.findall(r'(?:^|\s)\*\s+(?=\S)', line)) >= 2:
+            line = re.sub(r'(?:^|\s+)\*\s+(?=\S)', '\n- ', line).lstrip('\n')
+        lines.append(line)
+    return '\n'.join(lines)
+
+
 def classify_task(message, has_video=False, has_images=False):
     text=_normalize(message)
     if has_video:return 'video_inspection'
@@ -131,8 +183,8 @@ def retrieval_query(message, transcript='', max_extra=8):
     return (value+' '+' '.join(extras)).strip()[:4000]
 
 
-def response_policy(message, has_video=False, has_images=False, transcript=''):
-    lang=detect_language(message,transcript)
+def response_policy(message, has_video=False, has_images=False, transcript='', language=''):
+    lang=language or detect_language(message,transcript)
     task=classify_task(message,has_video,has_images)
     sections={
         'board_ops':'Use ONLY the supplied Live Board / Active Case data. Format cleanly with Markdown headings (### High Priority, ### In Shop / Stage, ### Queue Overview) and ONE item per bullet line (- **Unit ...**). NEVER cram multiple numbered cases into one inline paragraph. Summarize large low-priority Monitoring queues as grouped counts.',
@@ -200,12 +252,12 @@ _SHORT_FOLLOWUP_RE = re.compile(
 
 # Greetings, connection tests and "what can you do": answered with an introduction, never a case search.
 _GREETINGS = {
-    'ro': r"salut(?:are)?|bun[aă](?: (?:ziua|diminea[tț]a|seara))?|ajutor|ajut[aă]-?m[aă]|ce (?:po[tț]i|[sș]tii)(?: s[aă])? fac[ei]|cu ce m[aă] po[tț]i ajuta|cine e[sș]ti",
-    'ru': r"привет|здравствуй(?:те)?|добр(?:ый день|ое утро|ый вечер)|тест|проверка|помощь|помоги|что ты умеешь|чем (?:ты )?можешь помочь|кто ты",
-    'es': r"hola|buen[oa]s (?:d[ií]as|tardes|noches)|prueba|ayuda|qu[eé] puedes hacer|c[oó]mo puedes ayudar(?:me)?|qui[eé]n eres",
+    'ro': r"salut(?:are)?|bun[aă](?: (?:ziua|diminea[tț]a|seara))?|ajutor|ajut[aă]-?m[aă]|ce (?:po[tț]i|[sș]tii)(?: s[aă])? fac[ei]|cu ce m[aă] po[tț]i ajuta|c[ei]ne e[sș]ti(?: tu)?|ce e[sș]ti(?: tu)?|ce faci|cum e[sș]ti",
+    'ru': r"привет|здравствуй(?:те)?|добр(?:ый день|ое утро|ый вечер)|тест|проверка|помощь|помоги|что ты умеешь|чем (?:ты )?можешь помочь|кто ты(?: такой)?|как дела",
+    'es': r"hola|buen[oa]s (?:d[ií]as|tardes|noches)|prueba|ayuda|qu[eé] puedes hacer|c[oó]mo puedes ayudar(?:me)?|qui[eé]n eres|c[oó]mo est[aá]s",
     'en': r"(?:hi|hello|hey|yo|sup)(?: there| kurtex(?: ai)?)?|good (?:morning|afternoon|evening)|help(?: me)?|"
           r"(?:(?:this is )?(?:just )?a )?test(?:ing)?(?: (?:test(?:ing)?|message|123|1 2 3))?|ping|are you there|"
-          r"what (?:can|do) you do|what can i (?:do|ask)(?: here)?|how can you help(?: me)?|who are you|what are you|how does this work",
+          r"what (?:can|do) you do|what can i (?:do|ask)(?: here)?|how can you help(?: me)?|who are you|what are you|how are you|how does this work",
 }
 _GREETING_RES = {lang: re.compile('(?:' + rx + ')') for lang, rx in _GREETINGS.items()}
 

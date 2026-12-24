@@ -1,7 +1,7 @@
 """What developers control about Kurtex AI from the admin portal: name, greeting, rules and switches."""
 from datetime import datetime, timezone
 
-from backend.ai.ai_intent import LANGUAGE_NAMES, detect_language, greeting_language, greeting_reply, out_of_scope_refusal, plain_message
+from backend.ai.ai_intent import LANGUAGE_NAMES, detect_language, greeting_language, sure_language, greeting_reply, out_of_scope_refusal, plain_message
 
 NAME = "Kurtex Maintenance AI"
 PAUSED = "Kurtex AI is paused right now. Please ask a teammate, or try again later."
@@ -61,15 +61,18 @@ def defaults():
             "refusal": {lang: out_of_scope_refusal(lang) for lang in LANGUAGE_NAMES}}
 
 
-def greeting(settings, message, correction=None):
+def greeting(settings, message, correction=None, language=""):
     """The answer to a greeting, a test or a listed phrase; None for real questions.
 
     A text written in the portal wins, then an approved correction of the same message, then the built-in one."""
     lang = greeting_language(message)
     if not lang and plain_message(message) in {plain_message(p) for p in settings["phrases"]}:
-        lang = detect_language(message)
+        lang = language or detect_language(message)
     if not lang:
         return None
+    # "test" or "help" says nothing about the language, so keep the one used in this chat.
+    if language and not sure_language(message):
+        lang = language if lang == "en" else lang
     if settings["greeting"].get(lang):
         return settings["greeting"][lang]
     if correction and correction["exact"]:

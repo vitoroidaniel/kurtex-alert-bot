@@ -1,3 +1,4 @@
+import unicodedata
 """
 Kurtex Bot API service.
 Case data, authentication, AI and reporting endpoints; no desktop/mobile application.
@@ -15,7 +16,7 @@ from backend.ai.ai_learning_routes import register_learning_routes
 from backend.ai.fleet_knowledge import FleetKnowledgeStore
 from backend.ai.ai_research import search_research
 from backend.ai.ai_video import process_video, transcribe_audio, transcribe_audio_with_metadata, MAX_VIDEO_BYTES
-from backend.ai.ai_intent import response_policy, retrieval_query as multilingual_retrieval_query, classify_task, needs_web_search, is_out_of_scope_query, TASK_WORDS
+from backend.ai.ai_intent import response_policy, retrieval_query as multilingual_retrieval_query, classify_task, needs_web_search, is_out_of_scope_query, chat_language, is_small_talk, tidy_answer, TASK_WORDS
 from backend.ai import ai_settings
 from backend.ai.maintenance_ai import INSPECTION_POLICY, ranked_cases, tokens, knowledge_excerpt, COMPONENTS
 
@@ -502,9 +503,15 @@ def _extract_cf_text(value):
             if found:return found
     return ""
 
-def _cf_ai(messages, max_tokens=900, temperature=0.2, image_data_url=None, images=None):
+def _cf_models(image_inputs, strong):
+    """The fast model first, or the better one first where the fast one writes poorly: anything but English."""
+    if image_inputs or KURTEX_AI_FAST_TEXT_MODEL == KURTEX_AI_MODEL:
+        return [KURTEX_AI_MODEL]
+    return [KURTEX_AI_MODEL, KURTEX_AI_FAST_TEXT_MODEL] if strong else [KURTEX_AI_FAST_TEXT_MODEL, KURTEX_AI_MODEL]
+
+def _cf_ai(messages, max_tokens=900, temperature=0.2, image_data_url=None, images=None, strong=False):
     image_inputs = images or ([image_data_url] if image_data_url else [])
-    models_to_try = [KURTEX_AI_MODEL] if image_inputs or KURTEX_AI_FAST_TEXT_MODEL == KURTEX_AI_MODEL else [KURTEX_AI_FAST_TEXT_MODEL, KURTEX_AI_MODEL]
+    models_to_try = _cf_models(image_inputs, strong)
     last_err = None
     payload = None
     for idx, mdl in enumerate(models_to_try):
@@ -525,10 +532,10 @@ def _cf_ai(messages, max_tokens=900, temperature=0.2, image_data_url=None, image
         raise last_err
     raise RuntimeError("Workers AI request failed")
 
-def _cf_ai_stream(messages, max_tokens=900, temperature=0.2, image_data_url=None, images=None):
+def _cf_ai_stream(messages, max_tokens=900, temperature=0.2, image_data_url=None, images=None, strong=False):
     """Yield incremental response chunks from Workers AI SSE, falling back to non-stream JSON."""
     image_inputs = images or ([image_data_url] if image_data_url else [])
-    models_to_try = [KURTEX_AI_MODEL] if image_inputs or KURTEX_AI_FAST_TEXT_MODEL == KURTEX_AI_MODEL else [KURTEX_AI_FAST_TEXT_MODEL, KURTEX_AI_MODEL]
+    models_to_try = _cf_models(image_inputs, strong)
     resp = None
     for idx, mdl in enumerate(models_to_try):
         req=_cf_ai_prepare(messages,max_tokens,temperature,image_data_url,images,stream=True,model_override=mdl)
@@ -578,7 +585,7 @@ def _cf_ai_stream(messages, max_tokens=900, temperature=0.2, image_data_url=None
             raise RuntimeError("Workers AI returned empty stream")
 
 def _sanitize_md_text(value):
-    text = str(value or "").replace("`", "'").replace("**", "").strip()
+    text = unicodedata.normalize("NFKC", str(value or "")).replace("`", "'").replace("**", "").strip()
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -970,7 +977,8 @@ def _ai_context(query="",limit=6,include_cases=True,include_chat_history=True,ac
               "priority":r["priority"],"status":r["status"],"opened":r["opened"],"closed":r["closed"]}
             exact_unit_cases.append({k:v for k,v in item.items() if v not in ("",None,[])})
     matched=_ai_relevant_cases(query,cases,min(limit,10)) if include_cases else []
-    if include_cases and not matched and not active_unit:
+    wants_list=bool(excluded_unit or include_analytics or _GENERAL_FLEET_LIST_RE.search(query) or classify_task(query)=="history")
+    if include_cases and wants_list and not matched and not active_unit:
         # Fallback to newest fleet cases when query is a general '5 recent cases' / 'not related to unit X' request
         ex_low = excluded_unit.strip().lower() if excluded_unit else ""
         pool_cases = [
@@ -2213,7 +2221,7 @@ def _format_ai_context_block(ctx_compact):
     if ctx_compact.get("cases"):
         lines = []
         for c in ctx_compact["cases"][:8]:
-            unit = c.get("unit") or "Unit"
+            unit = "Unit "+c["unit"] if c.get("unit") else "No unit recorded"
             issue = c.get("issue") or c.get("description") or ""
             meta = " · ".join(x for x in (c.get("driver"), c.get("group"), c.get("status") or "open") if x)
             extra = [f"Fix: {c['resolution']}"] if c.get("resolution") else []
@@ -2224,13 +2232,14 @@ def _format_ai_context_block(ctx_compact):
             if c.get("solved_by"):
                 extra.append(f"Closed by: {c['solved_by']}")
             suffix = (" | " + " · ".join(extra)) if extra else ""
-            lines.append(f"- **Unit {unit}**" + (f" ({meta})" if meta else "") + f": {issue}{suffix}")
+            lines.append(f"- **{unit}**" + (f" ({meta})" if meta else "") + f": {issue}{suffix}")
         sections.append("### Matching Historical Cases\n" + "\n".join(lines))
     if ctx_compact.get("fleet_experience"):
         lines = []
         for x in ctx_compact["fleet_experience"][:3]:
             if isinstance(x, dict):
-                unit = x.get("unit_number") or x.get("unit") or x.get("title") or "History"
+                unit = x.get("unit_number") or x.get("unit") or ""
+                unit = f"Unit {unit}" if unit else "No unit recorded"
                 issue = _ai_clip(x.get("issue_text") or x.get("description") or x.get("summary") or x.get("text") or "", 260)
                 who = " / ".join(v for v in (x.get("report_driver") or x.get("driver_name"), x.get("group_name")) if v)
                 res = _ai_clip(x.get("resolution") or x.get("solution") or x.get("close_notes") or x.get("closing_notes") or x.get("resolution_notes") or "", 300)
@@ -2243,7 +2252,7 @@ def _format_ai_context_block(ctx_compact):
                     details.append(f"Fix: {res}")
                 if parts:
                     details.append(f"Reported parts: {parts}")
-                lines.append(f"- **Unit {unit}**" + (f" ({meta})" if meta else "") + (f": {' | '.join(details)}" if details else ""))
+                lines.append(f"- **{unit}**" + (f" ({meta})" if meta else "") + (f": {' | '.join(details)}" if details else ""))
             else:
                 lines.append(f"- {_ai_clip(x, 300)}")
         sections.append("### Fleet Experience\n" + "\n".join(lines))
@@ -2302,6 +2311,7 @@ def _ai_max_tokens_for(task):
     return 650
 
 def _finalize_ai_chat(chat, history, chats, message, answer, active_ids, request_id, response_contract, retrieval_query, ctx, research, image_urls, active_media, wants_similar_cases, visual_description_only, started):
+    answer=tidy_answer(answer)
     answer_id=uuid.uuid4().hex
     knowledge_refs=[]
     for i,k in enumerate(((ctx.get("chat_selected_knowledge") or [])+(ctx.get("approved_maintenance_knowledge") or []))[:5],1):
@@ -2398,7 +2408,8 @@ def api_ai_chat():
     video_present=any(m.get('kind')=='video' for m in active_media)
     speech_text=" ".join(str(x.get('transcript') or '')[:1800] for x in driver_reports)
     history_text=" ".join(str(m.get("content") or "")[:400] for m in history[-6:])
-    response_contract=response_policy(message,has_video=video_present,has_images=bool(image_urls),transcript=speech_text)
+    language=chat_language(display_message,history,speech_text)
+    response_contract=response_policy(message,has_video=video_present,has_images=bool(image_urls),transcript=speech_text,language=language)
     task=response_contract["task"]
     visual_description_only=_ai_visual_description_request(display_message,bool(image_urls))
     wants_similar_cases=bool(data.get("similar_cases")) or _ai_explicit_similar_case_request(display_message)
@@ -2419,7 +2430,7 @@ def api_ai_chat():
     elif requested_attachment_ids or action_context:
         refusal_text=None
     else:
-        refusal_text=ai_settings.greeting(settings,display_message,correction)
+        refusal_text=ai_settings.greeting(settings,display_message,correction,language)
     if not refusal_text and not correction and is_out_of_scope_query(display_message, history_text=history_text, has_media=bool(image_urls or video_present or driver_reports)):
         refusal_text=ai_settings.refusal(settings,response_contract["language"])
     if refusal_text:
@@ -2466,6 +2477,7 @@ def api_ai_chat():
         active_unit, resolved_msg = _run_with_app_context(_resolve_conversational_context, display_message, history)
         retrieval_query=multilingual_retrieval_query(resolved_msg+" "+visual_terms,speech_text)
 
+        chatting=is_small_talk(display_message,bool(image_urls or driver_reports)) and not (wants_similar_cases or action_context or board_context)
         is_ops=(task=="board_ops" and not wants_similar_cases and not image_urls)
         ctx_limit=10 if task=="analytics" else (6 if is_ops else 8)
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -2474,7 +2486,7 @@ def api_ai_chat():
                 _ai_context,
                 retrieval_query,
                 ctx_limit,
-                not visual_description_only,
+                not visual_description_only and not chatting,
                 not is_ops and not visual_description_only,
                 active_unit,
                 "",
@@ -2507,7 +2519,7 @@ def api_ai_chat():
         if selected: ctx["chat_selected_knowledge"]=selected
         if correction:
             ctx["reviewed_lessons"]=[{**correction,"content":correction["content"][:3000]}]+[x for x in ctx.get("reviewed_lessons") or [] if x.get("id")!=correction["id"]][:2]
-        if not is_ops and not visual_description_only:
+        if not is_ops and not visual_description_only and not chatting:
             parts=_ai_parts_matches(retrieval_query,3)
             if parts: ctx["parts_manual_matches"]=parts
         if research["results"]:
@@ -2524,6 +2536,11 @@ def api_ai_chat():
             response_contract=response_contract,
         )
         messages=[{"role":"system","content":ai_settings.prompt(settings,sys_prompt)+"\nCite supplied knowledge references [K1], [K2] or reviewed lessons [L1] alongside claims when used. Never invent a reference label. Distinguish extracted or visually interpreted evidence from confirmed repairs."}]
+        if chatting:
+            messages[0]["content"]+=("\nThis message has no unit, fault or part in it. If it answers your last question, continue that diagnosis. "
+                "Otherwise it is about the conversation: reply like a friendly colleague in one or two sentences. If they did not understand you, say sorry and give your last answer again in simpler words. "
+                "Never list cases, and never say that you have nothing to say.")
+        messages[0]["content"]+="\nStart every list item on its own line with '- '. The whole reply must be in correct, natural "+response_contract["language_name"]+", even if earlier replies used another language."
         if correction:
             messages[0]["content"]+=("\nAPPROVED CORRECTION: a developer corrected an earlier answer to "+("this question" if correction["exact"] else "a very similar question")+". The right answer is [L1] under Reviewed Lessons. "
                 +("" if correction["exact"] else "If the user is really asking something different, answer that instead. ")+
@@ -2552,7 +2569,7 @@ def api_ai_chat():
                 yield _sse_frame("status",{"stage":"generating","label":"Drafting answer…"})
                 stage="workers_ai"
                 chunks=[]
-                for delta in _cf_ai_stream(messages,max_tok,.1,images=pass_images):
+                for delta in _cf_ai_stream(messages,max_tok,.1,images=pass_images,strong=language!="en"):
                     chunks.append(delta)
                     yield _sse_frame("delta",{"delta":delta})
                 answer="".join(chunks).strip()
@@ -2574,7 +2591,7 @@ def api_ai_chat():
     try:
         messages,pass_images,retrieval_query,ctx,research,max_tok=_prepare_prompt_state()
         stage="workers_ai"
-        answer=_cf_ai(messages,max_tok,.1,images=pass_images)
+        answer=_cf_ai(messages,max_tok,.1,images=pass_images,strong=language!="en")
         stage="save_chat"
         return jsonify(_finalize_ai_chat(chat,history,chats,display_message,answer,active_ids,request_id,response_contract,retrieval_query,ctx,research,image_urls,active_media,wants_similar_cases,visual_description_only,started))
     except Exception as e:

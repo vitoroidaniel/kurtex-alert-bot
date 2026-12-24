@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from api import server
 from backend.ai.ai_chat_store import ChatStore
-from backend.ai.ai_intent import greeting_language
+from backend.ai.ai_intent import greeting_language, sure_language, tidy_answer
 from backend.ai.ai_learning import LearningStore
 from backend.ai import ai_settings
 from backend.storage.document_state import DocumentState
@@ -115,6 +115,32 @@ class GreetingAndCorrectionTests(unittest.TestCase):
         for part in ("You are Kurt,", "Always mention the weekend line.", "ANSWER LENGTH"):
             self.assertIn(part, self.prompts[-1])
         self.assertNotIn("Kurtex Maintenance AI", self.prompts[-1])
+
+    def test_romanian_chat_stays_romanian_and_gets_no_random_cases(self):
+        cases = [{"id": f"c{i}", "unit_number": "", "report_driver": "Colin", "group_name": "GR X", "issue_text": "Maintenance report", "status": "done",
+                  "opened_at": f"2026-12-2{i}T10:00:00+00:00", "closed_by_name": "\U0001d53b\U0001d552\U0001d55f"} for i in range(4)]
+        with patch.object(server, "load_cases", return_value=cases):
+            first = self.client.post("/api/ai/chat", json={"message": "cene esti?"}).get_json()
+            self.assertIn("Cu ce te pot ajuta?", first["answer"])
+            for text in ("nu inteleg engleza", "pai tu nu ai de spus dar eu nu te inteleg"):
+                self.ask(text, chat_id=first["chat_id"])
+                self.assertIn("Reply in Romanian", self.prompts[-1])
+                self.assertNotIn("Colin", self.prompts[-1])
+            self.assertIn("Cu ce te pot ajuta?", self.ask("test", chat_id=first["chat_id"]))
+            self.ask("de ce curge antigelul la motor?", chat_id=first["chat_id"])
+            self.assertIn("Reply in Romanian", self.prompts[-1])
+            self.ask("Why does the engine overheat uphill after a thermostat change?", chat_id=first["chat_id"])
+            self.assertIn("Reply in English", self.prompts[-1])
+            block = server._format_ai_context_block(server._ai_context("5 recent cases"))
+        self.assertIn("No unit recorded", block)
+        self.assertNotIn("Unit Unit", block)
+        self.assertIn("Closed by: Dan", block)
+
+    def test_language_and_lists(self):
+        for text, lang in {"who are you": "en", "unit 308": "", "ok": "", "air leak": "", "¿quién eres?": "es", "что сломано": "ru", "vorbeste romana": "ro", "reply in english": "en", "camionul nu porneste": "ro"}.items():
+            self.assertEqual(sure_language(text), lang, text)
+        self.assertEqual(tidy_answer("I can help with: * One * Two"), "I can help with:\n- One\n- Two")
+        self.assertEqual(tidy_answer("**Bold** and 2 * 3"), "**Bold** and 2 * 3")
 
     def test_pause_and_switches(self):
         with patch.object(server, "_ai_web_search", return_value={"status": "ok", "results": []}) as web:
