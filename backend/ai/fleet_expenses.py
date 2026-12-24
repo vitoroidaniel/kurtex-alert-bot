@@ -369,11 +369,13 @@ def summarize(cases,local_date,start,end,category_resolver=None,filters=None):
             undated+=1
             continue
         if (start and day<start) or day>end:continue
-        cases_total+=1
+        wanted=str((filters or {}).get("type") or "").casefold()
+        counted=not wanted or str(c.get("vehicle_type") or "Unknown").casefold()==wanted
+        cases_total+=counted
         cents,items=case_expense_items(c)
         if cents is None or cents<=0:
             shop=str(c.get("shop_info") or "").strip()
-            if str(c.get("status") or "").lower()=="done" and shop.casefold() not in _NO_SHOP and resolve_case_expense(c)["status"]=="missing":
+            if counted and str(c.get("status") or "").lower()=="done" and shop.casefold() not in _NO_SHOP and resolve_case_expense(c)["status"]=="missing":
                 unpriced.append({"id":cid,"date":day,"unit":str(c.get("unit_number") or "Unknown"),"shop":shop[:120],"cents":None,"reasons":["no_amount"]})
             continue
         issue=str(c.get("issue_text") or c.get("description") or "")
@@ -434,7 +436,7 @@ def summarize(cases,local_date,start,end,category_resolver=None,filters=None):
         if x["shop"].strip().casefold() in _NO_SHOP and not any(i.get("shop") for i in x["expenses"]):reasons.append("no_shop")
         if reasons:review.append({"id":x["id"],"date":x["date"],"unit":x["unit"],"shop":x["shop"][:120],"cents":x["cents"],"reasons":reasons})
     review.sort(key=lambda x:-x["cents"])
-    if not filters:review+=sorted(unpriced,key=lambda x:x["date"],reverse=True)
+    if not set(filters)-{"type"}:review+=sorted(unpriced,key=lambda x:x["date"],reverse=True)
     total=sum(x["cents"] for x in priced)
     def group(key):
         result=defaultdict(lambda:{"count":0,"cents":0,"priced":0})
@@ -491,6 +493,8 @@ def report(cases,local_date,start,end,category_resolver=None,filters=None):
     current=summarize(cases,local_date,start,end,category_resolver,filters)
     current["period"]={"start":start,"end":end}
     current["filters"]=filters or {}
+    # Every equipment type stays on the page while one of them is selected.
+    current["types_all"]=summarize(cases,local_date,start,end,category_resolver,{k:v for k,v in filters.items() if k!="type"})["types"] if (filters or {}).get("type") else current["types"]
     current["previous"]=None
     current["recording_since"]=since=recording_since(cases,local_date)
     if start:

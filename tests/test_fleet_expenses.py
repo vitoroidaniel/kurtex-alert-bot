@@ -117,6 +117,12 @@ class ExpenseTests(unittest.TestCase):
         self.assertFalse(x["previous"]["comparable"])
         self.assertTrue(report(cases,lambda c:c["date"],"2026-12-02","2026-12-08")["previous"]["comparable"])
 
+    def test_equipment_filter_keeps_other_types_and_counts_its_own_cases(self):
+        cases=[{"id":"a","amount":"10","vehicle_type":"truck"},{"id":"b","amount":"20","vehicle_type":"reefer"},{"id":"c","vehicle_type":"truck"},{"id":"d","vehicle_type":"reefer"},{"id":"e","vehicle_type":"reefer"}]
+        x=report(cases,lambda c:"2026-12-01","2026-12-01","2026-12-01",filters={"type":"Truck"})
+        self.assertEqual((x["total_cents"],x["priced"],x["cases_total"]),(1000,1,2))
+        self.assertEqual({v["label"]:v["cents"] for v in x["types_all"]},{"Truck":1000,"Reefer":2000})
+
     def test_tows_have_their_own_category(self):
         def case(i,issue,**k):return dict({"id":i,"amount":"100","issue_text":issue,"issue_category":"Tires","issue_category_source":"ai"},**k)
         cases=[case("a","Stucked"),case("b","Truck is stuck in the mud"),case("c","Slipped off the road"),case("d","Blocked in the snow"),
