@@ -88,7 +88,12 @@ def register(app, DATA_DIR, logger, csrf_check):
             if not person.isascii() or not person.isdigit() or len(person)>20:
                 return jsonify(error="Invalid person."),400
             mine=web_security.family(DATA_DIR,web_security.digest(token))
-            if target is not None:
+            idle=data.get("idle_days")
+            if idle is not None:
+                if type(idle) is not int or not 1<=idle<=30:
+                    return jsonify(error="Choose between 1 and 30 days."),400
+                ended=web_security.revoke_idle(DATA_DIR,person,idle,keep=mine)
+            elif target is not None:
                 if target in mine:
                     return jsonify(error="Use Sign out to end your current session."),400
                 if not web_security.revoke(DATA_DIR,person,target):

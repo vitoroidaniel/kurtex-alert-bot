@@ -134,6 +134,21 @@ def family(data_dir,session_id):
         row=conn.execute("SELECT parent_id FROM session_parents WHERE child_id=?",(session_id,)).fetchone()
         return {session_id}|({row[0]} if row else set())
 
+def revoke_idle(data_dir,uid,days,keep=()):
+    """End the sign-ins of one person that nobody used for this many days. A
+    browser sign-in counts as used while any app opened from it is."""
+    now=int(time.time())
+    groups={}
+    for row in list_all_sessions(data_dir):
+        if row["uid"]==int(uid):
+            groups.setdefault(row["parent"] or row["id"],[]).append(row)
+    ids=[row["id"] for rows in groups.values() if max(r["seen"] for r in rows)<now-int(days)*86400 for row in rows]
+    ids=[item for item in ids if item not in set(keep)]
+    with connect(data_dir,True) as conn:
+        for item in ids:
+            conn.execute("UPDATE sessions SET revoked=1 WHERE id=? AND uid=?",(item,int(uid)))
+    return len(ids)
+
 def revoke_user(data_dir,uid,keep=()):
     """End every session of one person, except those in keep. Returns how many ended."""
     keep=[str(item) for item in keep]

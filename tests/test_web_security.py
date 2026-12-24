@@ -65,6 +65,20 @@ class WebSecurityTests(unittest.TestCase):
             self.assertTrue(w.valid(tmp,42,mine))
             self.assertFalse(w.valid(tmp,42,spare))
 
+    def test_idle_sign_ins_end_as_one_browser(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w.initialize(tmp)
+            central = w.issue(tmp,42,"backend")
+            desktop = w.issue(tmp,42,"desktop",parent_id=w.digest(central))
+            old = w.issue(tmp,42,"mobile")
+            other = w.issue(tmp,43,"mobile")
+            with w.connect(tmp,True) as conn:
+                conn.execute("UPDATE sessions SET seen=seen-864000 WHERE id IN (?,?,?)",(w.digest(central),w.digest(old),w.digest(other)))
+            self.assertEqual(w.revoke_idle(tmp,42,7,keep=[w.digest(old)]),0)
+            self.assertEqual(w.revoke_idle(tmp,42,7),1)
+            self.assertTrue(w.valid(tmp,42,desktop) and w.valid(tmp,43,other))
+            self.assertFalse(w.valid(tmp,42,old))
+
     def test_legacy_grace_is_not_extended_on_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(w.time,"time",return_value=1000000):

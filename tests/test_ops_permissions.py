@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 class OpsPermissions(unittest.TestCase):
     def test_authorization_and_file_dependencies(self):
@@ -109,7 +110,6 @@ class OpsPermissions(unittest.TestCase):
             self.assertEqual(ki.read_text(),'{"legacy":{"state":"watching"}}')
             # Isolated persisted case plus original attachment/version API.
             from backend.storage import case_store, attachment_bucket
-            from unittest.mock import patch
             case={"id":"domain-test-case","status":"reported","source":"workspace","agent_id":102,
                   "opened_at":"2026-12-09T12:00:00+00:00","reported_at":"2026-12-09T12:00:00+00:00",
                   "updated_at":"2026-12-09T12:00:00+00:00","vehicle_type":"truck","unit_number":"QA-900",
@@ -167,6 +167,36 @@ class OpsPermissions(unittest.TestCase):
             self.assertEqual(uri.scheme,"otpauth")
             self.assertEqual(parse_qs(uri.query)["secret"],[payload["secret"]])
             self.assertFalse(web_security.enabled(folder,102))
+            # Updates reach everyone, and disappear together with their notification.
+            made=client.post("/api/dashboard/releases",json={"title":"Faster search","body":"Search is faster now.","version":""},headers=headers)
+            self.assertEqual(made.status_code,201)
+            bell=client.get("/api/notifications").get_json()["items"]
+            self.assertEqual([n["type"] for n in bell if n["kind"]=="issue"],["release_update"])
+            path="/api/dashboard/releases/"+str(made.get_json()["id"])
+            self.assertEqual(client.delete(path).status_code,403)
+            self.assertEqual(client.delete(path,headers=headers).status_code,200)
+            self.assertEqual(client.delete(path,headers=headers).status_code,404)
+            self.assertEqual([n for n in client.get("/api/notifications").get_json()["items"] if n["kind"]=="issue"],[])
+            # Only developers can be given a ticket.
+            user_store.add_user(103,"Test Manager","","manager")
+            user_store.add_user(104,"Old Admin","","super_admin")
+            self.assertEqual([a["id"] for a in client.get("/api/bot/feedback").get_json()["assignees"]],["102"])
+            # Knowledge keeps the original of a file, and removes it with the entry.
+            upload=lambda data,name: client.post("/api/ai/knowledge/upload",data={"file":(io.BytesIO(data),name)},headers=headers)
+            entry=upload(b"part,torque\nwheel nut,475","torque.csv").get_json()
+            self.assertEqual(client.get("/api/ai/knowledge/"+entry["id"]+"/file").data,b"part,torque\nwheel nut,475")
+            with patch.object(server,"_cf_ai",return_value="Label: 475 lb-ft"):
+                picture=io.BytesIO(); Image.new("RGB",(40,20)).save(picture,"PNG")
+                shot=upload(picture.getvalue(),"plate.png").get_json()
+                self.assertIn("475 lb-ft",shot["content"])
+            with patch.object(server,"_cf_ai",return_value="Wheels, torque, Wheels, <b>steer axle</b>"):
+                tags=client.post("/api/ai/knowledge/tags",json={"title":"Torque","content":"Wheel nuts 475"},headers=headers).get_json()["tags"]
+                self.assertEqual(tags[:2],["wheels","torque"])
+            self.assertEqual(upload(b"MZ","tool.exe").status_code,400)
+            kept=Path(folder)/"ai_knowledge_files"/entry["file"]
+            self.assertTrue(kept.is_file())
+            self.assertEqual(client.delete("/api/ai/knowledge/"+entry["id"],headers=headers).status_code,200)
+            self.assertFalse(kept.exists())
             # Other people's sessions: listed for developers, ended only after a fresh code.
             from backend import web_remember_grants
             def security(**body):
@@ -187,6 +217,8 @@ class OpsPermissions(unittest.TestCase):
                 self.assertEqual(security(command="end person sessions",user_id="102",session_id=web_security.digest(theirs)).status_code,404)
                 self.assertEqual(security(command="end person sessions",user_id="101",session_id=web_security.digest(theirs)).status_code,200)
                 self.assertTrue(web_security.valid(folder,101,other))
+                self.assertEqual(security(command="end person sessions",user_id="101",idle_days=0).status_code,400)
+                self.assertEqual(security(command="end person sessions",user_id="101",idle_days=7).get_json()["ended"],0)
                 self.assertEqual(security(command="end person sessions",user_id="101").status_code,200)
                 self.assertFalse(web_security.valid(folder,101,other))
                 self.assertFalse(web_remember_grants.active(folder,101,grant))
