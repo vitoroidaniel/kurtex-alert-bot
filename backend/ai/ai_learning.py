@@ -1,10 +1,23 @@
 """Auditable learning candidates. Only reviewed summaries enter shared retrieval."""
 import hashlib
 import json
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
 from backend.ai.maintenance_ai import tokens, knowledge_excerpt
+
+def asked_question(evidence):
+    """The question a report or chat lesson is about; '' for lessons made from cases."""
+    found=re.match(r'(?:Agent question|Agent report \(unverified\)):\n(.*?)\n\nAI (?:answer|suggestion) \(',str(evidence or ''),re.S)
+    return re.sub(r'\n*\[Live Board Summary\].*$','',found[1],flags=re.S|re.I).strip() if found else ''
+
+def _plain(text):
+    return ' '.join(re.findall(r'\w+',str(text or '').casefold()))
+
+_FILLER={'what','which','please','tell','show','give','the','for','and','can','you'}
+def _topic(plain):
+    return tokens(plain)-_FILLER
 
 class LearningStore:
     def __init__(self,path):
@@ -22,10 +35,13 @@ class LearningStore:
         evidence=str(evidence)[:40000];digest=hashlib.sha256(evidence.encode()).hexdigest()
         now=datetime.now(timezone.utc).isoformat()
         with self.connect() as db:
-            old=db.execute('SELECT id,fingerprint FROM lessons WHERE source_key=?',(source_key,)).fetchone()
+            old=db.execute('SELECT id,fingerprint,status FROM lessons WHERE source_key=?',(source_key,)).fetchone()
             if old and old['fingerprint']==digest:return old['id']
             ident=old['id'] if old else uuid.uuid4().hex
-            if old:
+            if old and old['status']=='approved' and source_key.startswith('rating:'):
+                # Another thumbs up or down on the same answer must not erase its approved correction.
+                db.execute('UPDATE lessons SET evidence=?,fingerprint=? WHERE id=?',(evidence,digest,ident))
+            elif old:
                 db.execute("UPDATE lessons SET title=?,evidence=?,fingerprint=?,status='pending',content='',tags='[]',reviewer=NULL,updated_at=? WHERE id=?",(title[:160],evidence,digest,now,ident))
             else:
                 db.execute('INSERT INTO lessons (id,source_key,source_type,title,evidence,fingerprint,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)',(ident,source_key,source_type,title[:160],evidence,digest,'pending',now,now))
@@ -83,10 +99,31 @@ class LearningStore:
         wanted=tokens(query)
         if not wanted:return []
         with self.connect() as db:
-            rows=db.execute("SELECT id,title,content,tags,source_type,updated_at FROM lessons WHERE status='approved'").fetchall()
+            rows=db.execute("SELECT id,title,content,tags,source_type,updated_at,evidence FROM lessons WHERE status='approved'").fetchall()
         ranked=[]
         for row in rows:
-            item=dict(row);item['tags']=json.loads(item['tags']);score=len(wanted & tokens(item['title']+' '+item['content']+' '+' '.join(item['tags'])))
+            item=dict(row);item['tags']=json.loads(item['tags']);item['question']=asked_question(item.pop('evidence'));score=len(wanted & tokens(item['title']+' '+item['question']+' '+item['content']+' '+' '.join(item['tags'])))
             if score:
                 item['content']=knowledge_excerpt(item['content'],query,2200);ranked.append((score,item))
         return [item for _,item in sorted(ranked,key=lambda pair:-pair[0])[:limit]]
+    def correction_for(self,question):
+        """Approved correction of this same question, or of one worded almost the same. Newest first."""
+        plain=_plain(question)
+        if not plain:return None
+        wanted=_topic(plain);near=None
+        numbers=lambda text:sorted(re.findall(r'\d+',text))
+        with self.connect() as db:
+            rows=db.execute("SELECT id,title,content,tags,source_type,updated_at,evidence FROM lessons WHERE status='approved' AND source_type IN ('agent_report','chat') ORDER BY updated_at DESC").fetchall()
+        for row in rows:
+            asked=asked_question(row['evidence']);other=_plain(asked)
+            if not other:continue
+            exact=other==plain
+            if not exact:
+                # A different unit, code or amount is a different question.
+                if near or numbers(other)!=numbers(plain):continue
+                theirs=_topic(other);shared=len(wanted & theirs)
+                if shared<3 or shared/len(wanted | theirs)<0.75:continue
+            item=dict(row);item.pop('evidence');item.update(tags=json.loads(item['tags']),question=asked,exact=exact)
+            if exact:return item
+            near=item
+        return near

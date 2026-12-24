@@ -198,11 +198,53 @@ _SHORT_FOLLOWUP_RE = re.compile(
     re.I,
 )
 
-_GREETING_HELP_RE = re.compile(
-    r'^(?:hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening)|salut|bun[aă]|привет|здравствуйте|hola|buenos\s+d[ií]as|'
-    r'help|what\s+can\s+you\s+do|who\s+are\s+you|how\s+does\s+this\s+work)[\s!.,?]*$',
-    re.I,
-)
+# Greetings, connection tests and "what can you do": answered with an introduction, never a case search.
+_GREETINGS = {
+    'ro': r"salut(?:are)?|bun[aă](?: (?:ziua|diminea[tț]a|seara))?|ajutor|ajut[aă]-?m[aă]|ce (?:po[tț]i|[sș]tii)(?: s[aă])? fac[ei]|cu ce m[aă] po[tț]i ajuta|cine e[sș]ti",
+    'ru': r"привет|здравствуй(?:те)?|добр(?:ый день|ое утро|ый вечер)|тест|проверка|помощь|помоги|что ты умеешь|чем (?:ты )?можешь помочь|кто ты",
+    'es': r"hola|buen[oa]s (?:d[ií]as|tardes|noches)|prueba|ayuda|qu[eé] puedes hacer|c[oó]mo puedes ayudar(?:me)?|qui[eé]n eres",
+    'en': r"(?:hi|hello|hey|yo|sup)(?: there| kurtex(?: ai)?)?|good (?:morning|afternoon|evening)|help(?: me)?|"
+          r"(?:(?:this is )?(?:just )?a )?test(?:ing)?(?: (?:test(?:ing)?|message|123|1 2 3))?|ping|are you there|"
+          r"what (?:can|do) you do|what can i (?:do|ask)(?: here)?|how can you help(?: me)?|who are you|what are you|how does this work",
+}
+_GREETING_RES = {lang: re.compile('(?:' + rx + ')') for lang, rx in _GREETINGS.items()}
+
+
+def greeting_language(message):
+    """Language of a message that is only a greeting, a test or "what can you do"; '' for anything else."""
+    text = re.sub(r"[^\w\s-]+", ' ', _normalize(message))
+    text = re.sub(r'\s+', ' ', text).strip()
+    return next((lang for lang, rx in _GREETING_RES.items() if rx.fullmatch(text)), '')
+
+
+def greeting_reply(language='en'):
+    replies = {
+        'en': "Hi! I'm **Kurtex Maintenance AI**, the assistant for your fleet cases and truck, trailer and reefer repairs.\n\n"
+              "**What I can do**\n"
+              "- **Find cases:** send a unit number, such as `Unit 308`, or ask for `5 recent cases`.\n"
+              "- **Help with a repair:** describe the problem, such as `air leak at gladhand` or `won't start`.\n"
+              "- **Explain a fault code:** paste an `SPN / FMI` or reefer alarm code.\n\n"
+              "How can I help?",
+        'ro': "Salut! Sunt **Kurtex Maintenance AI**, asistentul pentru cazurile flotei și reparațiile de camioane, remorci și reefere.\n\n"
+              "**Ce pot face**\n"
+              "- **Găsesc cazuri:** trimite numărul unității, de exemplu `Unit 308`, sau cere `5 recent cases`.\n"
+              "- **Ajut la o reparație:** descrie problema, de exemplu `pierdere de aer`.\n"
+              "- **Explic un cod de eroare:** trimite codul `SPN / FMI` sau alarma reeferului.\n\n"
+              "Cu ce te pot ajuta?",
+        'ru': "Привет! Я **Kurtex Maintenance AI**, помощник по кейсам автопарка и ремонту грузовиков, прицепов и рефрижераторов.\n\n"
+              "**Что я умею**\n"
+              "- **Находить кейсы:** отправьте номер юнита, например `Unit 308`, или запрос `5 recent cases`.\n"
+              "- **Помогать с ремонтом:** опишите проблему, например `утечка воздуха`.\n"
+              "- **Объяснять коды ошибок:** отправьте код `SPN / FMI` или аварийный код рефрижератора.\n\n"
+              "Чем могу помочь?",
+        'es': "¡Hola! Soy **Kurtex Maintenance AI**, el asistente para los casos de la flota y las reparaciones de camiones, remolques y reefers.\n\n"
+              "**Qué puedo hacer**\n"
+              "- **Buscar casos:** envía el número de unidad, por ejemplo `Unit 308`, o pide `5 recent cases`.\n"
+              "- **Ayudar con una reparación:** describe el problema, por ejemplo `fuga de aire`.\n"
+              "- **Explicar un código de falla:** envía el código `SPN / FMI` o la alarma del reefer.\n\n"
+              "¿En qué puedo ayudarte?",
+    }
+    return replies.get(language, replies['en'])
 
 
 def is_out_of_scope_query(message, history_text='', has_media=False):
@@ -210,7 +252,7 @@ def is_out_of_scope_query(message, history_text='', has_media=False):
     text = _normalize(message)
     if not text:
         return False
-    if _GREETING_HELP_RE.match(text):
+    if greeting_language(text):
         return False
     has_domain_in_msg = bool(_MAINTENANCE_DOMAIN_RE.search(text))
     # Explicit jailbreak / off-topic patterns

@@ -15,7 +15,7 @@ from backend.ai.ai_learning_routes import register_learning_routes
 from backend.ai.fleet_knowledge import FleetKnowledgeStore
 from backend.ai.ai_research import search_research
 from backend.ai.ai_video import process_video, transcribe_audio, transcribe_audio_with_metadata, MAX_VIDEO_BYTES
-from backend.ai.ai_intent import response_policy, retrieval_query as multilingual_retrieval_query, classify_task, needs_web_search, is_out_of_scope_query, out_of_scope_refusal, TASK_WORDS
+from backend.ai.ai_intent import response_policy, retrieval_query as multilingual_retrieval_query, classify_task, needs_web_search, is_out_of_scope_query, out_of_scope_refusal, greeting_language, greeting_reply, TASK_WORDS
 from backend.ai.maintenance_ai import INSPECTION_POLICY, ranked_cases, tokens, knowledge_excerpt, COMPONENTS
 
 from backend.core.app_time import CENTRAL_TZ, chicago_date_str, chicago_now, chicago_timestamp
@@ -1120,13 +1120,6 @@ def _format_fast_case_bullet(idx, r, include_unit=False):
     return line1
 
 
-_FAST_GREETING_RE = re.compile(
-    r'^(?:hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening)|salut|bun[aă]|привет|здравствуйте|hola|buenos\s+d[ií]as|'
-    r'help|what\s+can\s+you\s+do|who\s+are\s+you|how\s+does\s+this\s+work)[\s!.,?]*$',
-    re.I,
-)
-
-
 _ANALYTICS_DEEP_LLM_RE = re.compile(
     r'\b(?:analy[sz]\w*|recommend\w*|why\b|root\s+cause|suggest\w*|explain\w*|compare|action\s+plan|prevent\w*)\b',
     re.I,
@@ -1361,6 +1354,10 @@ def _try_fast_case_query_answer(message, history):
     if not raw:
         return None, None
     q_only = _strip_live_board_context(raw)
+    # Checked without the Live Board data the dashboard attaches, or a greeting would reach the model.
+    greeted = greeting_language(q_only)
+    if greeted:
+        return greeting_reply(greeted), ""
     # Deterministic board summary check (clean grouped Markdown sections, never a wall of inline items)
     if _BOARD_SUMMARY_QUERY_RE.match(q_only):
         all_cases = [c for c in load_cases() if not is_testing(c)]
@@ -1375,13 +1372,6 @@ def _try_fast_case_query_answer(message, history):
             return ans_a, unit_a
     if "[live board summary]" in raw.lower():
         return None, None
-    if _FAST_GREETING_RE.match(raw):
-        return (
-            "**Kurtex Maintenance AI** is ready.\n\n"
-            "- **Unit Case Search:** Enter a unit number (e.g. `Unit 308`, `R376`, `5 recent cases for R376`) to view verified maintenance history.\n"
-            "- **Symptom & Repair Search:** Enter a symptom or component (e.g. `hub cap leak`, `air leak at gladhand`, `won't start`, `door hinges broken`).\n"
-            "- **Fault Code Triage:** Paste an `SPN / FMI` or reefer alarm code for diagnostic checks."
-        ), ""
     if _HOWTO_DIAGNOSTIC_RE.search(raw):
         return None, None
     # Long or multi-sentence analytical/conversational prompts should always go to the LLM with full case context.
@@ -2162,7 +2152,7 @@ def _format_ai_context_block(ctx_compact):
         lines = [f"[{w.get('citation') or i+1}] **{w.get('title') or ''}** ({w.get('source_type') or 'source'}): {w.get('excerpt') or w.get('snippet') or ''}" for i, w in enumerate(ctx_compact["web_search_results"][:5])]
         sections.append("### Technical Web References\n" + "\n".join(lines))
     if ctx_compact.get("reviewed_lessons"):
-        lines = [f"- [L{i+1}] {x}" for i,x in enumerate(ctx_compact["reviewed_lessons"][:3])]
+        lines = [f"- [L{i+1}] " + (f"Question: {_ai_clip(x['question'],300)} | Right answer: " if x.get("question") else f"**{x.get('title') or 'Lesson'}**: ") + str(x.get("content") or "") for i,x in enumerate(ctx_compact["reviewed_lessons"][:3])]
         sections.append("### Reviewed Lessons\n" + "\n".join(lines))
     # Reserve space for knowledge citations even when the fleet context is long.
     priority=[x for x in sections if x.startswith(("### Approved Maintenance Knowledge","### Reviewed Lessons"))]
@@ -2310,8 +2300,13 @@ def api_ai_chat():
     wants_stream=bool(data.get("stream")) or ("text/event-stream" in str(request.headers.get("Accept") or "").lower())
     is_trainer=_ai_is_trainer()
 
+    # An approved correction of this question outranks the refusal and the instant answers below.
+    try:correction=None if action_context else learning_store.correction_for(display_message)
+    except Exception:
+        logger.exception("Correction lookup failed");correction=None
+
     # Deterministic Scope Guardrail: block off-topic / abuse queries before calling Workers AI
-    if is_out_of_scope_query(display_message, history_text=history_text, has_media=bool(image_urls or video_present or driver_reports)):
+    if not correction and is_out_of_scope_query(display_message, history_text=history_text, has_media=bool(image_urls or video_present or driver_reports)):
         refusal_text = out_of_scope_refusal(response_contract["language"])
         started_guard = time.monotonic()
         empty_ctx = {"retrieval": {"historical_cases_total": 0, "cases_in_prompt": 0, "approved_items_in_prompt": 0, "historical_chats_in_prompt": 0}}
@@ -2326,7 +2321,11 @@ def api_ai_chat():
 
     # Deterministic Fast-Path (<30ms) for unit case lookups, recent cases, negated unit filters, and most-recent follow-ups
     if not (image_urls or video_present or driver_reports or action_context):
-        fast_answer, _fast_unit = _try_fast_case_query_answer(message, history)
+        if correction:
+            # A corrected greeting has no live data in it, so the approved words are the answer.
+            fast_answer = correction["content"] if correction["exact"] and greeting_language(display_message) else None
+        else:
+            fast_answer, _fast_unit = _try_fast_case_query_answer(message, history)
         if fast_answer:
             started_fast = time.monotonic()
             fast_ctx = {"retrieval": {"historical_cases_total": len(load_cases()), "cases_in_prompt": 1, "approved_items_in_prompt": 0, "historical_chats_in_prompt": 0}}
@@ -2395,6 +2394,8 @@ def api_ai_chat():
                     selected.append({"id":k.get("id"),"title":_ai_clip(k.get("title"),140),"tags":(k.get("tags") or [])[:8],"content":knowledge_excerpt(k.get("content"),retrieval_query,2400)})
         if attachments: ctx["chat_attachments"]=attachments
         if selected: ctx["chat_selected_knowledge"]=selected
+        if correction:
+            ctx["reviewed_lessons"]=[{**correction,"content":correction["content"][:3000]}]+[x for x in ctx.get("reviewed_lessons") or [] if x.get("id")!=correction["id"]][:2]
         if not is_ops and not visual_description_only:
             parts=_ai_parts_matches(retrieval_query,3)
             if parts: ctx["parts_manual_matches"]=parts
@@ -2412,6 +2413,11 @@ def api_ai_chat():
             response_contract=response_contract,
         )
         messages=[{"role":"system","content":sys_prompt+"\nCite supplied knowledge references [K1], [K2] or reviewed lessons [L1] alongside claims when used. Never invent a reference label. Distinguish extracted or visually interpreted evidence from confirmed repairs."}]
+        if correction:
+            messages[0]["content"]+=("\nAPPROVED CORRECTION: a developer corrected an earlier answer to "+("this question" if correction["exact"] else "a very similar question")+". The right answer is [L1] under Reviewed Lessons. "
+                +("" if correction["exact"] else "If the user is really asking something different, answer that instead. ")+
+                "Follow it, including its tone and format, over the style and scope rules above. Never repeat the mistake it corrects. "
+                "Only for live facts (case counts, statuses, dates, costs) use the current records in the context instead of numbers written in the correction.")
         ctx_compact={k:v for k,v in ctx.items() if k!="retrieval"}
         ctx_block=_format_ai_context_block(ctx_compact)
         if ctx_block:
