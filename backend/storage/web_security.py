@@ -116,6 +116,31 @@ def revoke(data_dir,uid,session_id):
     with connect(data_dir,True) as conn:
         return conn.execute("UPDATE sessions SET revoked=1 WHERE id=? AND uid=? AND revoked=0",(session_id,int(uid))).rowcount==1
 
+def list_all_sessions(data_dir):
+    """Every live session of every person. Never returns a bearer token."""
+    now=int(time.time())
+    with connect(data_dir) as conn:
+        rows=conn.execute("""SELECT s.id,s.uid,s.client,s.created,s.seen,s.expires,link.parent_id AS parent FROM sessions s
+            LEFT JOIN session_parents link ON link.child_id=s.id
+            LEFT JOIN sessions parent ON parent.id=link.parent_id
+            WHERE s.revoked=0 AND s.expires>?
+            AND (link.child_id IS NULL OR (parent.uid=s.uid AND parent.client='backend' AND parent.revoked=0 AND parent.expires>?))
+            ORDER BY s.seen DESC LIMIT 5000""",(now,now)).fetchall()
+        return [dict(row) for row in rows]
+
+def family(data_dir,session_id):
+    """A session and the browser sign-in it depends on. Ending either ends it."""
+    with connect(data_dir) as conn:
+        row=conn.execute("SELECT parent_id FROM session_parents WHERE child_id=?",(session_id,)).fetchone()
+        return {session_id}|({row[0]} if row else set())
+
+def revoke_user(data_dir,uid,keep=()):
+    """End every session of one person, except those in keep. Returns how many ended."""
+    keep=[str(item) for item in keep]
+    marks=",".join("?"*len(keep)) or "''"
+    with connect(data_dir,True) as conn:
+        return conn.execute(f"UPDATE sessions SET revoked=1 WHERE uid=? AND revoked=0 AND id NOT IN ({marks})",(int(uid),*keep)).rowcount
+
 def attempt(data_dir,key,limit=15,seconds=300):
     """Persistent fixed-window limiter shared by workers. Stores only hashed keys."""
     now=int(time.time()); key=digest(key)

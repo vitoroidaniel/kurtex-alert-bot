@@ -69,6 +69,37 @@ def register(app, DATA_DIR, logger, csrf_check):
                 return jsonify(error="Session not found."),404
             security_events.record(DATA_DIR,uid,"session revoke","success")
             return jsonify(ok=True)
+        if command=="people sessions":
+            with kurtex_db.read_conn(DATA_DIR) as conn:
+                people=[dict(row,sessions=[]) for row in conn.execute("SELECT id,name,username,role FROM users ORDER BY name COLLATE NOCASE")]
+            by_id={str(person["id"]):person for person in people}
+            mine=web_security.family(DATA_DIR,web_security.digest(token))
+            for item in web_security.list_all_sessions(DATA_DIR):
+                owner=str(item.pop("uid"))
+                if owner not in by_id:
+                    by_id[owner]={"id":owner,"name":"","username":"","role":"removed","sessions":[]}
+                    people.append(by_id[owner])
+                by_id[owner]["sessions"].append(dict(item,current=item["id"] in mine))
+            return jsonify(people=[dict(person,id=str(person["id"]),me=str(person["id"])==str(uid)) for person in people])
+        if command=="end person sessions":
+            if not configured or session.get("security_verified_until",0)<=time.time():
+                return jsonify(error="Enable and verify your authenticator first."),403
+            person,target=str(data.get("user_id") or ""),data.get("session_id")
+            if not person.isascii() or not person.isdigit() or len(person)>20:
+                return jsonify(error="Invalid person."),400
+            mine=web_security.family(DATA_DIR,web_security.digest(token))
+            if target is not None:
+                if target in mine:
+                    return jsonify(error="Use Sign out to end your current session."),400
+                if not web_security.revoke(DATA_DIR,person,target):
+                    return jsonify(error="That session has already ended."),404
+                ended=1
+            else:
+                from backend import web_remember_grants
+                ended=web_security.revoke_user(DATA_DIR,person,keep=mine)
+                web_remember_grants.revoke_user(DATA_DIR,person)
+            security_events.record(DATA_DIR,uid,"session revoke","success",person)
+            return jsonify(ok=True,ended=ended)
         return jsonify(error="Unsupported operation."),400
 
     @app.route("/api/developer/database", methods=["POST"])

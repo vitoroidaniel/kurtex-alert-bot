@@ -167,6 +167,31 @@ class OpsPermissions(unittest.TestCase):
             self.assertEqual(uri.scheme,"otpauth")
             self.assertEqual(parse_qs(uri.query)["secret"],[payload["secret"]])
             self.assertFalse(web_security.enabled(folder,102))
+            # Other people's sessions: listed for developers, ended only after a fresh code.
+            from backend import web_remember_grants
+            def security(**body):
+                return client.post("/api/developer/security",json=body,headers={"X-Workspace-CSRF":"test-csrf"})
+            theirs=web_security.issue(folder,101,"mobile")
+            other=web_security.issue(folder,101,"mobile")
+            grant=web_remember_grants.issue(folder,101)
+            people={person["id"]:person for person in security(command="people sessions").get_json()["people"]}
+            self.assertIn(web_security.digest(theirs),[item["id"] for item in people["101"]["sessions"]])
+            self.assertTrue(people["102"]["me"])
+            self.assertNotIn(theirs,security(command="people sessions").get_data(as_text=True))
+            self.assertEqual(security(command="end person sessions",user_id="101").status_code,403)
+            with patch.object(web_security,"enabled",return_value=True):
+                with client.session_transaction() as state:
+                    state["security_verified_until"]=2**33
+                self.assertEqual(security(command="end person sessions",user_id="x").status_code,400)
+                self.assertEqual(security(command="end person sessions",user_id="102",session_id=web_security.digest(token)).status_code,400)
+                self.assertEqual(security(command="end person sessions",user_id="102",session_id=web_security.digest(theirs)).status_code,404)
+                self.assertEqual(security(command="end person sessions",user_id="101",session_id=web_security.digest(theirs)).status_code,200)
+                self.assertTrue(web_security.valid(folder,101,other))
+                self.assertEqual(security(command="end person sessions",user_id="101").status_code,200)
+                self.assertFalse(web_security.valid(folder,101,other))
+                self.assertFalse(web_remember_grants.active(folder,101,grant))
+                self.assertEqual(security(command="end person sessions",user_id="102").status_code,200)
+                self.assertTrue(web_security.valid(folder,102,token))
             web_security.revoke(folder,102,web_security.digest(token))
             self.assertEqual(client.get("/api/developer/operations").status_code,401)
 

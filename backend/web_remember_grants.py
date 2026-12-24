@@ -45,3 +45,9 @@ def revoke(data_dir, uid, token):
     if _valid(token):
         with closing(_connect(data_dir)) as con, con:
             con.execute("DELETE FROM grants WHERE digest=? AND uid=?", (_digest(token), int(uid)))
+
+
+def revoke_user(data_dir, uid):
+    """Forget one person in every browser, so signing in needs a new code."""
+    with closing(_connect(data_dir)) as con, con:
+        con.execute("DELETE FROM grants WHERE uid=?", (int(uid),))

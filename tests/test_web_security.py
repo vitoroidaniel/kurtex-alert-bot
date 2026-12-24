@@ -45,6 +45,26 @@ class WebSecurityTests(unittest.TestCase):
             w.revoke(tmp,42,w.digest(legacy))
             self.assertEqual(len(w.list_sessions(tmp,42,unrelated)),2)
 
+    def test_everyones_sessions_and_ending_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w.initialize(tmp)
+            mine = w.issue(tmp,42,"admin")
+            spare = w.issue(tmp,42,"mobile")
+            central = w.issue(tmp,43,"backend")
+            desktop = w.issue(tmp,43,"desktop",parent_id=w.digest(central))
+            phone = w.issue(tmp,43,"mobile")
+            listed = {row["id"]:row for row in w.list_all_sessions(tmp)}
+            self.assertEqual(len(listed),5)
+            self.assertEqual(listed[w.digest(desktop)]["parent"],w.digest(central))
+            self.assertFalse({mine,spare,central,desktop,phone} & set(listed))
+            self.assertEqual(w.family(tmp,w.digest(desktop)),{w.digest(desktop),w.digest(central)})
+            self.assertEqual(w.revoke_user(tmp,43),3)
+            self.assertFalse(w.valid(tmp,43,phone) or w.valid(tmp,43,desktop))
+            self.assertTrue(w.valid(tmp,42,mine))
+            self.assertEqual(w.revoke_user(tmp,42,keep=[w.digest(mine)]),1)
+            self.assertTrue(w.valid(tmp,42,mine))
+            self.assertFalse(w.valid(tmp,42,spare))
+
     def test_legacy_grace_is_not_extended_on_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(w.time,"time",return_value=1000000):
