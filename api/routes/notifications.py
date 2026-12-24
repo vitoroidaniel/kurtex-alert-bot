@@ -1,6 +1,6 @@
 """Current mainline routes, registered with explicit dependencies."""
 import json
-from flask import jsonify, session
+from flask import jsonify, request, session
 from backend.storage import db as kurtex_db
 
 def register(app, DATA_DIR, _ai_user_key, _ai_is_trainer):
