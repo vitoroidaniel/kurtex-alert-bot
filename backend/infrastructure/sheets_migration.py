@@ -26,6 +26,8 @@ SMART = {
     "list_appearance": (columns("list_id color"),("list_id",)),
 }
 FLEET = {
+    "fleet_sheet_workspace_access": (columns("user_id granted_by granted_at"), ("user_id",)),
+    "fleet_sheet_workspace_access_audit": (columns("id user_id actor_id action created_at","id"), ("id",)),
     "fleet_sheet_folders": (columns("id name created_by access_json created_at modified_at revision description owner_id","revision"),("id",)),
     "fleet_sheet_ownership_audit": (columns("id resource_type resource_id previous_owner new_owner actor created_at","id"),("id",)),
     "fleet_sheets": (columns("id name columns_json revision created_by archived folder_id owner_id","revision archived"),("id",)),
@@ -41,7 +43,7 @@ FLEET = {
     "fleet_sheet_import_receipts": (columns("actor token result_json"),("actor","token")),
     "fleet_sheet_deleted_rows": (columns("id sheet_id snapshot_json deleted_at"),("id",)),
 }
-OPTIONAL = {"fleet_sheet_folders","fleet_sheet_ownership_audit","fleet_sheet_import_receipts","fleet_sheet_deleted_rows"}
+OPTIONAL = {"fleet_sheet_workspace_access","fleet_sheet_workspace_access_audit","fleet_sheet_folders","fleet_sheet_ownership_audit","fleet_sheet_import_receipts","fleet_sheet_deleted_rows"}
 EPHEMERAL = {"fleet_sheet_presence"}
 
 def fingerprint(row):
@@ -155,12 +157,12 @@ def copy_and_verify(pg, directory, manifest, schema):
                     ("fleet_sheets","archived",sql.Literal(0)),
                     ("fleet_sheet_rows","revision",sql.Literal(1)),
                     *((table,"created_at",sql.SQL("to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')"))
-                      for table in ("fleet_sheet_folders","fleet_sheet_ownership_audit","fleet_sheet_audit","fleet_sheet_comments","fleet_sheet_files","fleet_sheet_sheet_files","fleet_sheet_notes")),
+                      for table in ("fleet_sheet_workspace_access_audit","fleet_sheet_folders","fleet_sheet_ownership_audit","fleet_sheet_audit","fleet_sheet_comments","fleet_sheet_files","fleet_sheet_sheet_files","fleet_sheet_notes")),
                     ("fleet_sheet_deleted_rows","deleted_at",sql.SQL("to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')")),
                 ):
                     target.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN {} SET DEFAULT {}").format(
                         sql.Identifier(schema,table),sql.Identifier(column),value))
-                for audit_name in ("fleet_sheet_audit","fleet_sheet_ownership_audit"):
+                for audit_name in ("fleet_sheet_workspace_access_audit","fleet_sheet_audit","fleet_sheet_ownership_audit"):
                     audit_table=sql.Identifier(schema,audit_name)
                     maximum=target.execute(sql.SQL("SELECT coalesce(max(id),0) AS n FROM {}").format(audit_table)).fetchone()["n"]
                     sequence=sql.Identifier(schema,audit_name+"_seq")

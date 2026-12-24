@@ -34,6 +34,15 @@ def run():
             note=c.execute("INSERT INTO feedback_private_notes(feedback_id,author_id,author_name,created_at) VALUES('qa','101','QA',?)",(now,)).lastrowid
             c.execute("INSERT INTO feedback_note_reactions VALUES(?,'101',1)",(note,))
             c.execute("INSERT INTO workspace_presence(session_id,user_id,user_name,action,updated_at,expires_at) VALUES('ephemeral',101,'QA','view',0,1)")
+            c.execute("CREATE TABLE case_units(case_id TEXT,position INTEGER,unit_number TEXT,source_text TEXT,equipment_type TEXT,PRIMARY KEY(case_id,position))")
+            c.execute("INSERT INTO case_units VALUES('synthetic-case-1',0,'QA-100','QA-100','truck')")
+            c.execute("CREATE TABLE unit_tag_pending(case_id TEXT PRIMARY KEY)")
+            c.execute("INSERT INTO unit_tag_pending VALUES('synthetic-case-2')")
+            c.execute("CREATE TABLE unit_number_history(case_id TEXT,original TEXT,replacement TEXT,changed_at TEXT)")
+            for _ in range(2):
+                c.execute("INSERT INTO unit_number_history VALUES('synthetic-case-1',NULL,'QA-100',?)",(now,))
+            c.execute("CREATE TABLE case_field_versions(id TEXT PRIMARY KEY,case_id TEXT,actor_id TEXT,created_at TEXT,changes_json TEXT)")
+            c.execute("INSERT INTO case_field_versions VALUES('edit','synthetic-case-1','101',?,'{}')",(now,))
         security_events.record(source,101,"restore apply","success","synthetic-case-1")
         target=root/"verified-core";target.mkdir()
         path=target/"kurtex.sqlite3"
@@ -45,6 +54,9 @@ def run():
         from backend.infrastructure.core_domain_migration import SCHEDULE_SOURCE
         schedule=target/SCHEDULE_SOURCE
         with closing(sqlite3.connect(schedule)) as c:
+            c.execute("CREATE TABLE ts_payroll_payouts(period_key TEXT,user_id TEXT,user_name TEXT,status TEXT,note TEXT,paid_at TEXT,updated_by TEXT,updated_at TEXT,PRIMARY KEY(period_key,user_id))")
+            for user in ("102","101"):
+                c.execute("INSERT INTO ts_payroll_payouts VALUES('2026-12',?,'QA','paid','',?,'qa',?)",(user,now,now))
             c.execute("CREATE TABLE ts_member_colors(user_id TEXT PRIMARY KEY,user_name TEXT,color TEXT)")
             c.execute("CREATE TABLE ts_blocks(id TEXT PRIMARY KEY,user_id TEXT,user_name TEXT,title TEXT,"
                       "shift_kind TEXT,start_date TEXT,end_date TEXT,start_time TEXT,end_time TEXT,color TEXT,"
@@ -65,6 +77,9 @@ def run():
                                                  for p in (path,schedule)]}))
         records=load(target,manifest)
         schema="kurtex_core_"+uuid.uuid4().hex
+        assert len(records["unit_number_history"]) == 2
+        assert records["case_units"][0][-1] == "truck"
+        assert [r[1] for r in records["ts_payroll_payouts"]] == ["101", "102"]
         assert all(len(x)>0 for x in records.values())
         with Postgres(url,private_only=private) as pg:
             result=copy_and_verify(pg,records,schema)

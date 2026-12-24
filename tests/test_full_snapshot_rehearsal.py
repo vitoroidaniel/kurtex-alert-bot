@@ -36,3 +36,19 @@ class SnapshotCoverageTests(unittest.TestCase):
         report["foreign_key_violations"] = 1
         with self.assertRaises(ValueError):
             preflight(report)
+
+    def test_recovery_copies_are_not_authoritative(self):
+        report = self.report()
+        tables = [{"name": n, "kind": "table"} for n in ("cases", "users", "meta")]
+        report["databases"].append({"name": ".before-unit-tags-test_001.sqlite3", "tables": tables})
+        preflight(report)
+        report["databases"].pop(0)
+        with self.assertRaisesRegex(ValueError, "missing=kurtex.sqlite3"):
+            preflight(report)
+
+    def test_misnamed_or_unrelated_archive_is_rejected(self):
+        for name in (".before-unit-tags-test_001.sqlite3", ".before-unit-tags-other.sqlite3"):
+            report = self.report()
+            report["databases"].append({"name": name, "tables": []})
+            with self.assertRaises(ValueError):
+                preflight(report)

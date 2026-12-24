@@ -35,6 +35,10 @@ def bundle(root):
         with db.write_tx(source) as conn:
             conn.execute("INSERT INTO fleet_sheets(id,name,columns_json,created_by) VALUES('qa-sheet','QA','[]','101')")
             conn.execute("INSERT INTO fleet_sheet_rows(id,sheet_id,position,values_json) VALUES('qa-row','qa-sheet',9,'{}')")
+            conn.execute("CREATE TABLE fleet_sheet_workspace_access(user_id TEXT PRIMARY KEY, granted_by TEXT, granted_at TEXT)")
+            conn.execute("CREATE TABLE fleet_sheet_workspace_access_audit(id INTEGER PRIMARY KEY,user_id TEXT,actor_id TEXT,action TEXT,created_at TEXT)")
+            conn.execute("INSERT INTO fleet_sheet_workspace_access VALUES('101','102','2026-12-10')")
+            conn.execute("INSERT INTO fleet_sheet_workspace_access_audit VALUES(9,'101','102','grant','2026-12-10')")
             content=b"%PDF-fixture"
             conn.execute("INSERT INTO fleet_sheet_files(id,sheet_id,row_id,actor,name,size,data,kind,actor_name) VALUES('qa-file','qa-sheet','qa-row','101','invoice.pdf',?,?,'invoice','QA')",(len(content),content))
             conn.execute("CREATE TABLE parts_verified_identity(part_number_norm TEXT PRIMARY KEY,name TEXT,"
@@ -71,6 +75,15 @@ def bundle(root):
     (target/"ai_media"/digest).write_bytes(raw)
     with closing(sqlite3.connect(target/"ai_chats.sqlite3")) as conn:
         with conn:conn.execute("INSERT INTO users VALUES(?,?)",("101",json.dumps([{"id":"fixture","messages":[],"attachments":[{"kind":"file","blob":digest}]}])))
+    # Include two recovery copies with duplicate cases and verify that
+    # archive counts grow but the live case count and financial totals do not.
+    for token in ("test_001", "test_002"):
+        snapshot(target/"kurtex.sqlite3", target/(".before-unit-tags-"+token+".sqlite3"))
+    from backend.infrastructure.core_domain_migration import SCHEDULE, SCHEDULE_SOURCE
+    with closing(sqlite3.connect(target/SCHEDULE_SOURCE)) as conn:
+        with conn:
+            for name,(columns,keys) in SCHEDULE.items():
+                table(conn,name,columns,keys)
     manifest=target/"database-manifest.json"
     manifest.write_text(json.dumps({"files":[{"name":p.name,"size":p.stat().st_size,"sha256":checksum(p)} for p in sorted(target.glob("*.sqlite3"))]}))
     (target/"media-manifest.json").write_text(json.dumps(media_inventory(target,checksum(manifest))))
@@ -93,7 +106,7 @@ def main():
         before={p.relative_to(root):checksum(p) for p in root.rglob("*") if p.is_file()}
         with patch.dict(os.environ,{"KURTEX_RUNTIME":"final-import","KURTEX_MAINTENANCE_MODE":"on"}):
             result=run(os.environ["VALIDATION_DATABASE_URL"],root,digest,ci=True)
-        assert result["cases"]==4 and result["database_count"]==12 and result["exact_rows_verified"] and result["financial_cents_match"]
+        assert result["cases"]==4 and result["database_count"]==15 and result["exact_rows_verified"] and result["financial_cents_match"]
         assert result["telegram_sessions"]["user_count"]==1 and result["telegram_sessions"]["conversation_count"]==1
         assert result["application_ready"] is False and result["write_frozen"] is False and result["mobile_push_imported"] is False
         assert before=={p.relative_to(root):checksum(p) for p in root.rglob("*") if p.is_file()}

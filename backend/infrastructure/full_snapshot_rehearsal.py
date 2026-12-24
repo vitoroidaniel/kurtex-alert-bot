@@ -1,5 +1,6 @@
 """Coordinate all known snapshot imports; never activate application storage."""
 import argparse
+import re
 import json
 from pathlib import Path
 import uuid
@@ -20,6 +21,16 @@ def preflight(report):
     expected = {"kurtex.sqlite3", "kurtex-smart-lists.sqlite3", security.SOURCE, *ai.SOURCES, *auxiliary.SOURCES}
     actual = {d["name"] for d in report["databases"]}
     if core.SCHEDULE_SOURCE in actual:expected.add(core.SCHEDULE_SOURCE)
+    # These are complete pre-upgrade recovery copies. transfer() archives
+    # them under distinct source names. Only kurtex.sqlite3 feeds live cases.
+    for db in report["databases"]:
+        if re.fullmatch(r"\.before-unit-tags-[a-z0-9_]{8}\.sqlite3", db["name"]):
+            tables = {t["name"] for t in db["tables"] if t["kind"] == "table"}
+            if not {"cases", "meta", "users"} <= tables:
+                raise ValueError("Invalid unit upgrade recovery copy")
+            expected.add(db["name"])
+    if len(actual) != len(report["databases"]):
+        raise ValueError("Duplicate snapshot database")
     if actual != expected:
         raise ValueError("Snapshot coverage mismatch; missing=" +
                          ",".join(sorted(expected - actual)) + "; unmapped=" +
