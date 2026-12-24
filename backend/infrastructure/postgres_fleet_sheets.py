@@ -58,6 +58,24 @@ class PostgresFleetSheets(FleetSheetCatalog,FleetSheetGrid,FleetSheetContent):
             finally:
                 conn.row_factory=previous
 
+    def workspace_access_granted(self, user_id):
+        with self.read_conn() as conn:
+            return conn.execute("SELECT 1 FROM fleet_sheet_workspace_access WHERE user_id=%s",
+                                (str(user_id),)).fetchone() is not None
+
+    def set_workspace_access(self, user_id, allowed, actor_id):
+        uid, actor = str(user_id), str(actor_id)
+        with self.write_tx() as conn:
+            if allowed:
+                conn.execute("""INSERT INTO fleet_sheet_workspace_access(user_id,granted_by,granted_at)
+                             VALUES(%s,%s,to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'))
+                             ON CONFLICT(user_id) DO UPDATE SET granted_by=excluded.granted_by,
+                             granted_at=excluded.granted_at""", (uid, actor))
+            else:
+                conn.execute("DELETE FROM fleet_sheet_workspace_access WHERE user_id=%s", (uid,))
+            conn.execute("INSERT INTO fleet_sheet_workspace_access_audit(user_id,actor_id,action) VALUES(%s,%s,%s)",
+                         (uid, actor, "grant" if allowed else "revoke"))
+
     def read_conn(self):
         return self._connection(True)
 

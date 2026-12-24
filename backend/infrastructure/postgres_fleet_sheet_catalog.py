@@ -66,7 +66,7 @@ class FleetSheetCatalog:
         # One snapshot and a fixed query count regardless of the number of sheets.
         folders={f["id"]:f for f in db.execute("SELECT * FROM fleet_sheet_folders")} if not manager else {}
         where="s.archived=0" if folder_id is None else "s.archived=0 AND s.folder_id=%s"
-        ordering="s.name,s.id" if folder_id is None else "lower(s.name),s.id"
+        ordering='s.name COLLATE "C",s.id COLLATE "C"' if folder_id is None else "lower(s.name),s.id"
         rows=db.execute("""
             SELECT s.*,cfg.data_json AS config,history.created_at,history.modified_at
             FROM fleet_sheets s
@@ -391,7 +391,7 @@ class FleetSheetCatalog:
                 else:
                     where+=" AND EXISTS (SELECT 1 FROM jsonb_each_text(values_json::jsonb) WHERE strpos(lower(value),lower(%s))>0)"
                     args.append(q[:200])
-            order="position,id"
+            order='position,id COLLATE "C"'
             col=next((c for c in cols if c["id"]==sort),None)
             if col and col["type"]!="formula":
                 order="NULLIF(values_json::jsonb -> %s::text,'null'::jsonb) "+("DESC NULLS LAST" if direction=="desc" else "ASC NULLS FIRST")+",position,id"

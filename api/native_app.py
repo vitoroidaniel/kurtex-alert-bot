@@ -126,7 +126,7 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
     preferences.register(app,repository=services.accounts)
     notifications.register(app,None,lambda:str(g.native_actor["id"]),lambda:g.native_actor["role"]=="developer",repository=services.accounts)
     smart_lists.register(app,sheet_actor,repository=services.smart_lists,user_lookup=services.roster.get_user)
-    fleet_sheets.register(app,sheet_actor,repository=services.fleet_sheets,user_list=services.roster.get_all_user_dicts)
+    fleet_sheets.register(app,sheet_actor,repository=services.fleet_sheets,user_list=services.roster.get_all_user_dicts,lookup=services.roster.get_user)
     knowledge_notes.register(app,unavailable,unavailable,chicago_now,document_factory=services.document)
     if ai_provider is not None and login is None:
         raise RuntimeError("AI provider requires isolated writable validation")

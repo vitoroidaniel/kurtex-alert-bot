@@ -5,13 +5,59 @@ import zipfile
 from datetime import date, datetime
 from flask import Blueprint, jsonify, request, send_file
 
-def register(app, actor, repository=None, user_list=None):
+def register(app, actor, repository=None, user_list=None, lookup=None):
+    if lookup is None:
+        from backend.storage.user_store import get_user as lookup
     if repository is None:
         from backend.storage import fleet_sheets_store as repository
     if user_list is None:
         from backend.storage.user_store import get_all_user_dicts as user_list
     store = repository
     bp=Blueprint("fleet_sheets",__name__)
+
+    def _is_developer(user):
+        profile = lookup(int(user["id"]))
+        return bool(profile and profile.get("role") == "developer")
+
+    @bp.before_request
+    def _sheets_workspace_gate():
+        # One policy for every Sheets endpoint, including direct API calls.
+        if request.method == "OPTIONS":
+            return None
+        user, error = actor(write=request.method not in ("GET", "HEAD"))
+        if error:
+            return error
+        if not (_is_developer(user) or store.workspace_access_granted(user["id"])):
+            return jsonify(error="Sheets access is restricted"), 403
+        return None
+
+    @bp.route("/api/fleet-sheets/access", methods=["GET", "PUT"])
+    def workspace_access():
+        user, error = actor(write=request.method == "PUT")
+        if error:
+            return error
+        developer = _is_developer(user)
+        if request.method == "GET":
+            if not developer:
+                return jsonify(can_manage=False, allowed=True)
+            profiles = [{"id":str(p["id"]), "name":p.get("name") or p.get("username") or str(p["id"]),
+                         "username":str(p.get("username") or "").lstrip("@"),
+                         "role":p.get("role") or "agent", "allowed":store.workspace_access_granted(p["id"])}
+                        for p in user_list()]
+            return jsonify(can_manage=True, allowed=True, users=profiles)
+        if not developer:
+            return jsonify(error="Developer permission required"), 403
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or type(body.get("allowed")) is not bool:
+            return jsonify(error="Invalid permission update"), 400
+        uid = str(body.get("user_id") or "").strip()
+        target = lookup(int(uid)) if uid.isascii() and uid.isdecimal() and len(uid) <= 19 and int(uid) <= 2**63-1 else None
+        if not target:
+            return jsonify(error="Unknown user"), 404
+        if target.get("role") == "developer":
+            return jsonify(error="Developer access cannot be revoked"), 400
+        store.set_workspace_access(str(int(uid)), body["allowed"], user["id"])
+        return jsonify(ok=True, user_id=uid, allowed=body["allowed"])
 
     def _require_access(sid,user,need="read"):
         lvl=store.effective_access(sid,user["id"],user["manager"])

@@ -49,7 +49,8 @@ def verify_http(pg,schema):
         if write and request.headers.get("X-Workspace-CSRF")!="fixture":return None,(jsonify(error="CSRF"),403)
         return {"id":uid,"manager":uid=="102","name":"Synthetic "+uid},None
     smart_lists.register(app,actor,repository=smart,user_lookup=lambda uid:{"name":str(uid)})
-    fleet_sheets.register(app,actor,repository=fleet,user_list=lambda:[])
+    users = {n: {"id": n, "role": "developer" if n == 102 else "agent"} for n in (101,102,103)}
+    fleet_sheets.register(app,actor,repository=fleet,user_list=lambda:list(users.values()),lookup=users.get)
     def req(method,url,uid="102",status=200,csrf=True,**kwargs):
         headers={"X-Fixture-UID":uid}
         if csrf:headers["X-Workspace-CSRF"]="fixture"
@@ -69,6 +70,19 @@ def verify_http(pg,schema):
     req("GET",lists+"/history",uid="101",status=403)
     assert req("GET",lists+"/history")["events"]
     sheets="/api/fleet-sheets"
+    access = sheets+"/access"
+    req("GET",sheets,uid="101",status=403)
+    grant = {"user_id":"101","allowed":True}
+    req("PUT",access,json=grant,csrf=False,status=403)
+    req("PUT",access,json=grant)
+    assert req("GET",access,uid="101")["can_manage"] is False
+    req("PUT",access,uid="101",json=grant,status=403)
+    req("PUT",access,json={**grant,"allowed":False})
+    req("GET",sheets+"/qa-sheet",uid="101",status=403)
+    req("PUT",access,json=grant)
+    with fleet.read_conn() as con:
+        actions=con.execute("SELECT action FROM fleet_sheet_workspace_access_audit WHERE user_id='101' ORDER BY id")
+        assert [row["action"] for row in actions] == ["grant","revoke","grant"]
     sid=req("POST",sheets,status=201,json={"name":"Native QA"})["id"]
     item=sheets+"/"+sid
     def detail(uid="102"):return req("GET",item,uid=uid)

@@ -35,10 +35,11 @@ def bundle(root):
         with db.write_tx(source) as conn:
             conn.execute("INSERT INTO fleet_sheets(id,name,columns_json,created_by) VALUES('qa-sheet','QA','[]','101')")
             conn.execute("INSERT INTO fleet_sheet_rows(id,sheet_id,position,values_json) VALUES('qa-row','qa-sheet',9,'{}')")
-            conn.execute("CREATE TABLE fleet_sheet_workspace_access(user_id TEXT PRIMARY KEY, granted_by TEXT, granted_at TEXT)")
-            conn.execute("CREATE TABLE fleet_sheet_workspace_access_audit(id INTEGER PRIMARY KEY,user_id TEXT,actor_id TEXT,action TEXT,created_at TEXT)")
             conn.execute("INSERT INTO fleet_sheet_workspace_access VALUES('101','102','2026-12-10')")
             conn.execute("INSERT INTO fleet_sheet_workspace_access_audit VALUES(9,'101','102','grant','2026-12-10')")
+            # The catalog uses SQLite binary text order, including mixed case.
+            conn.executemany("INSERT INTO fleet_sheets(id,name,columns_json,created_by) VALUES(?,?,'[]','101')",
+                             [("qa-z","Zebra"), ("qa-a","alpha"), ("qa-b","alpha")])
             content=b"%PDF-fixture"
             conn.execute("INSERT INTO fleet_sheet_files(id,sheet_id,row_id,actor,name,size,data,kind,actor_name) VALUES('qa-file','qa-sheet','qa-row','101','invoice.pdf',?,?,'invoice','QA')",(len(content),content))
             conn.execute("CREATE TABLE parts_verified_identity(part_number_norm TEXT PRIMARY KEY,name TEXT,"
