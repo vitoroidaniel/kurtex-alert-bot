@@ -117,6 +117,20 @@ class CaseChat(unittest.TestCase):
             self.assertEqual(server._cf_models([], False), ["mid"])
             self.assertEqual(server._cf_models([], "other")[1:], ["big", "mid"])
 
+    def test_a_model_that_only_thinks_is_replaced(self):
+        class Reply:
+            headers = {"Content-Type": "text/event-stream"}
+            def __init__(self, lines): self.lines = lines
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+            def __iter__(self): return iter(self.lines)
+        thinking = Reply([b'data: {"choices":[{"delta":{"reasoning":"hm"}}]}'] * 3)
+        writing = Reply([b'data: {"choices":[{"delta":{"content":"Check the hose."}}]}', b"data: [DONE]"])
+        clock = iter([0, 5, 20, 21, 22, 23])
+        with patch.object(server, "_cf_models", return_value=["slow", "good"]), patch.object(server, "_cf_ai_prepare"), \
+                patch.object(server.urllib.request, "urlopen", side_effect=[thinking, writing]), patch.object(server.time, "monotonic", side_effect=lambda: next(clock)):
+            self.assertEqual("".join(server._cf_ai_stream([])), "Check the hose.")
+
     def test_alarm_codes_come_from_the_published_list(self):
         self.assertIn('Alarm 63: on a Thermo King unit this is "Engine stopped"', alarm_codes.facts("why would a reefer show alarm 63?"))
         self.assertIn("not in the Thermo King list", alarm_codes.facts("cod alarma 777 la reefer"))

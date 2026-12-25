@@ -486,7 +486,8 @@ def _cf_ai_prepare(messages, max_tokens=900, temperature=0.2, image_data_url=Non
         payload_body["max_tokens"]=max_tokens+1600
         payload_body["reasoning_effort"]="low"
     elif "gemma-4" in chosen_model:
-        payload_body["max_completion_tokens"]=payload_body.pop("max_tokens")+1600
+        payload_body["max_completion_tokens"]=payload_body.pop("max_tokens")+400
+        payload_body["chat_template_kwargs"]={"enable_thinking":False}
     if image_inputs:
         for i in range(len(payload_messages)-1,-1,-1):
             if payload_messages[i].get("role")=="user":
@@ -554,8 +555,8 @@ def _cf_ai_stream(messages, max_tokens=900, temperature=0.2, image_data_url=None
         emitted = False
         try:
             req = _cf_ai_prepare(messages, max_tokens, temperature, image_data_url, images, stream=True, model_override=mdl)
-            with urllib.request.urlopen(req, timeout=40 if last else 18) as resp:
-                for delta in _cf_stream_text(resp):
+            with urllib.request.urlopen(req, timeout=40 if last else 12) as resp:
+                for delta in _cf_stream_text(resp, None if last else time.monotonic() + 12):
                     emitted = True
                     yield delta
             if emitted:
@@ -568,8 +569,8 @@ def _cf_ai_stream(messages, max_tokens=900, temperature=0.2, image_data_url=None
                     raise RuntimeError(f"Workers AI HTTP {getattr(e,'code','error')}")
                 raise RuntimeError("Workers AI request failed")
 
-def _cf_stream_text(resp):
-    """The text pieces of a Workers AI reply, streamed or plain JSON."""
+def _cf_stream_text(resp, start_by=None):
+    """The text pieces of a Workers AI reply, streamed or plain JSON. start_by: give up when no text has come by then."""
     if "text/event-stream" not in str(resp.headers.get("Content-Type") or "").lower():
         payload = json.loads(resp.read().decode("utf-8"))
         if isinstance(payload, dict) and payload.get("success") is False:
@@ -579,6 +580,8 @@ def _cf_stream_text(resp):
             yield full.strip()
         return
     for raw_line in resp:
+        if start_by and time.monotonic() > start_by:
+            raise TimeoutError("no text yet, the model is still thinking")
         line = raw_line.decode("utf-8", "replace").strip()
         if not line.startswith("data:"):
             continue
@@ -597,6 +600,7 @@ def _cf_stream_text(resp):
                 first = chunk["choices"][0] or {}
                 delta = str(((first.get("delta") or {}).get("content")) or ((first.get("message") or {}).get("content")) or first.get("text") or "")
         if delta:
+            start_by = None
             yield delta
 
 def _sanitize_md_text(value):
