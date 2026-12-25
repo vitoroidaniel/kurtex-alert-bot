@@ -4,7 +4,7 @@ from flask import jsonify, request, session
 from backend.storage.unit_tags import has_unit, unit_tags
 
 
-def register(app, logger, DataUnavailable, _current_allowed_pages, valid_date, load_cases, chicago_date_str, is_testing, chicago_now, _home_case_attention, case_local_date, today_str, week_start_str, is_history_test_case, _cached_case_intelligence_tags, serialize_case, _ki_case_id):
+def register(app, logger, DataUnavailable, _current_allowed_pages, valid_date, load_cases, chicago_date_str, is_testing, chicago_now, _home_case_attention, case_local_date, today_str, week_start_str, is_history_test_case, _cached_case_intelligence_tags, serialize_case, _ki_case_id, agent_person):
     @app.route("/api/cases")
     def api_cases():
         if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
@@ -59,7 +59,7 @@ def register(app, logger, DataUnavailable, _current_allowed_pages, valid_date, l
                 cases = [c for c in cases if has_unit(c.get("unit_number"), unit_tag)]
             agent_filter = request.args.get("agent", "").strip().casefold()[:120]
             if agent_filter:
-                cases = [c for c in cases if agent_filter in str(c.get("agent_name") or "").casefold()
+                cases = [c for c in cases if agent_filter in (str(c.get("agent_name") or "") + "\n" + agent_person(c)[2]).casefold()
                          or agent_filter in str(c.get("agent_username") or "").casefold()]
             source_filter = request.args.get("source", "").strip().lower()
             if source_filter in {"workspace", "telegram"}:

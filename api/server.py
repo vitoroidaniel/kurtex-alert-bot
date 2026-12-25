@@ -26,7 +26,7 @@ from backend.core.app_time import CENTRAL_TZ, chicago_date_str, chicago_now, chi
 from backend.web_sso import register_web_sso
 from backend.core.case_snapshot import CaseSnapshot, DataUnavailable, normalize as normalize_case
 from backend.storage import case_store, db as kurtex_db
-from flask import Flask, g, has_app_context, jsonify, render_template, request, session, redirect, Response, send_file, stream_with_context
+from flask import Flask, g, has_app_context, has_request_context, jsonify, render_template, request, session, redirect, Response, send_file, stream_with_context
 try:
     from flask_sock import Sock
 except ImportError:
@@ -245,6 +245,31 @@ def _duplicate_user_names(users=None):
     return {k for k, v in counts.items() if v > 1}
 
 
+def _agent_roster():
+    """Team members by id, by username and by name. A name that two people share points to nobody."""
+    try:
+        if has_request_context() and "agent_roster" in g: return g.agent_roster
+        from backend.storage.user_store import get_all_user_dicts
+        users = get_all_user_dicts()
+    except Exception:
+        logger.exception("Team list unavailable, names are shown as saved")
+        users = []
+    shared = _duplicate_user_names(users)
+    roster = ({str(u["id"]): u for u in users}, {norm_uname(u.get("username")): u for u in users if norm_uname(u.get("username"))},
+              {u["name"].strip().casefold(): u for u in users if (u.get("name") or "").strip() and u["name"].strip().casefold() not in shared})
+    if has_request_context(): g.agent_roster = roster
+    return roster
+
+
+def agent_person(case, roster=None):
+    """(key, id, name) of who has the case. Telegram names change ("Mitrea Victor", "Victor"), the account doesn't."""
+    by_id, by_username, by_name = roster or _agent_roster()
+    aid, username, name = str(case.get("agent_id") or "").strip(), norm_uname(case.get("agent_username")), str(case.get("agent_name") or "").strip()
+    user = by_id.get(aid) or by_username.get(username) or (by_name.get(name.casefold()) if not aid and not username else None)
+    if user: return str(user["id"]), str(user["id"]), str(user.get("name") or name).strip()
+    return aid or username or name.casefold(), aid, name
+
+
 def matches_agent(case, user, duplicate_names=None):
     if user.get("id") and case.get("agent_id"):
         return str(case["agent_id"]) == str(user["id"])
@@ -398,7 +423,7 @@ def serialize_case(c):
             "full_id":     c.get("id") or "",
             "driver":      c.get("driver_name") or "вЂ”",
             "group":       str(c.get("group_name") or c.get("group") or "").strip().replace("вЂ”", "—") or "—",
-            "agent":       c.get("agent_name") or "вЂ”",
+            "agent":       agent_person(c)[2] or "вЂ”",
             "agent_id":    c.get("agent_id"),
             "can_reassign": _workspace_can_move(c, session.get("user") or {}) if session.get("user") else False,
             "load_type":   c.get("load_type") or (c.get("report_data") or {}).get("load") or "",
@@ -694,7 +719,7 @@ def _ai_case_record(c):
       "issue":_clean_ai_issue_text(c),
       "description":_sanitize_md_text(re.sub(r"(?i)^#repairs\b[\s:,-]*", "", str(c.get("description") or "").strip())),
       "notes":_clean_ai_notes_text(c),
-      "agent":_sanitize_md_text(c.get("agent_name") or ""),
+      "agent":_sanitize_md_text(agent_person(c)[2]),
       "solved_by":_sanitize_md_text(c.get("closed_by_name") or c.get("closed_by") or c.get("resolved_by") or ""),
       "resolution":_sanitize_md_text(c.get("resolution") or c.get("solution") or c.get("close_notes") or c.get("closing_notes") or c.get("resolution_notes") or ""),
       "shop":_sanitize_md_text(c.get("shop_info") or ""),
@@ -4251,7 +4276,7 @@ def api_stats():
         cache_key = None
         if load_cases is _DEFAULT_LOAD_CASES and (DATA_DIR / "kurtex.sqlite3").exists():
             try:
-                ver = kurtex_db.get_version("cases_version", DATA_DIR)
+                ver = (kurtex_db.get_version("cases_version", DATA_DIR), kurtex_db.get_version("users_version", DATA_DIR))
                 cache_key = (str(DATA_DIR.resolve()), ver, today_str())
                 with _stats_cache_lock:
                     cached = _stats_cache.get("entry")
@@ -4270,35 +4295,21 @@ def api_stats():
         st = Counter(c.get("status","open") for c in tc)
 
         def lb(lst):
-            cnt = Counter(c["agent_name"] for c in lst if c.get("agent_name") and c.get("status") in ("assigned","reported","done"))
-            return [{"name":n,"count":v} for n,v in cnt.most_common(10)]
-
-        user_id_by_name = {}
-        try:
-            from backend.storage.user_store import get_all_user_dicts
-            for u in get_all_user_dicts():
-                uid = str(u.get("id") or "").strip()
-                if not uid:
-                    continue
-                for key in (u.get("name"), u.get("first_name"), u.get("username")):
-                    k = str(key or "").strip().lstrip("@").casefold()
-                    if k and k not in user_id_by_name:
-                        user_id_by_name[k] = uid
-        except Exception:
-            pass
+            people = {}
+            cnt = Counter()
+            for c in lst:
+                key, _, name = agent_person(c)
+                if name and c.get("status") in ("assigned","reported","done"):
+                    cnt[key] += 1; people.setdefault(key, name)
+            return [{"name":people[k],"count":v} for k,v in cnt.most_common(10)]
 
         def agent_performance(lst):
             agents = {}
-            for c in lst:
-                name = (c.get("agent_name") or "").strip()
-                if not name:
+            for c in sorted(lst, key=lambda c: str(c.get("opened_at") or ""), reverse=True):  # newest first: a former member keeps the latest name
+                key, aid, name = agent_person(c)
+                if not name or name == "Unassigned":
                     continue
-                aid = str(c.get("agent_id") or "").strip()
-                if not aid:
-                    aid = user_id_by_name.get(name.casefold()) or user_id_by_name.get(norm_uname(c.get("agent_username")).casefold(), "")
-                a = agents.setdefault(name, {"id": aid, "name": name, "handled": 0, "resolved": 0, "active": 0, "missed": 0, "reassigned": 0})
-                if aid and not a.get("id"):
-                    a["id"] = aid
+                a = agents.setdefault(key, {"id": aid, "name": name, "handled": 0, "resolved": 0, "active": 0, "missed": 0, "reassigned": 0})
                 a["handled"] += 1
                 status = c.get("status") or "open"
                 if status == "done": a["resolved"] += 1
@@ -4386,7 +4397,7 @@ def api_stats():
             units = {(str(c.get("unit_number") or "").strip().casefold(),
                       str(c.get("vehicle_type") or "").strip().casefold())
                      for c in lst if str(c.get("unit_number") or "").strip()}
-            active_agents = {str(c.get("agent_name") or "").strip().casefold()
+            active_agents = {agent_person(c)[0]
                              for c in lst if str(c.get("agent_name") or "").strip()
                              and str(c.get("status") or "").lower() in ("open", "assigned", "reported")}
             statuses = Counter(str(c.get("status") or "open").lower() for c in lst)
@@ -4427,7 +4438,7 @@ def api_stats():
         }
         if not getattr(g, "case_data_stale", False) and load_cases is _DEFAULT_LOAD_CASES and (DATA_DIR / "kurtex.sqlite3").exists():
             try:
-                ver_after = kurtex_db.get_version("cases_version", DATA_DIR)
+                ver_after = (kurtex_db.get_version("cases_version", DATA_DIR), kurtex_db.get_version("users_version", DATA_DIR))
                 with _stats_cache_lock:
                     _stats_cache["entry"] = ((str(DATA_DIR.resolve()), ver_after, today), False, payload)
             except Exception:
@@ -4859,7 +4870,7 @@ def _cached_case_intelligence_tags():
 
 
 from api.routes.case_queries import register as _register_case_queries
-api_cases = _register_case_queries(app, logger, DataUnavailable, lambda *args, **kwargs: _current_allowed_pages(*args, **kwargs), lambda *args, **kwargs: valid_date(*args, **kwargs), lambda *args, **kwargs: load_cases(*args, **kwargs), lambda *args, **kwargs: chicago_date_str(*args, **kwargs), lambda *args, **kwargs: is_testing(*args, **kwargs), lambda *args, **kwargs: chicago_now(*args, **kwargs), lambda *args, **kwargs: _home_case_attention(*args, **kwargs), lambda *args, **kwargs: case_local_date(*args, **kwargs), lambda *args, **kwargs: today_str(*args, **kwargs), lambda *args, **kwargs: week_start_str(*args, **kwargs), lambda *args, **kwargs: is_history_test_case(*args, **kwargs), lambda *args, **kwargs: _cached_case_intelligence_tags(*args, **kwargs), lambda *args, **kwargs: serialize_case(*args, **kwargs), lambda *args, **kwargs: _ki_case_id(*args, **kwargs))
+api_cases = _register_case_queries(app, logger, DataUnavailable, lambda *args, **kwargs: _current_allowed_pages(*args, **kwargs), lambda *args, **kwargs: valid_date(*args, **kwargs), lambda *args, **kwargs: load_cases(*args, **kwargs), lambda *args, **kwargs: chicago_date_str(*args, **kwargs), lambda *args, **kwargs: is_testing(*args, **kwargs), lambda *args, **kwargs: chicago_now(*args, **kwargs), lambda *args, **kwargs: _home_case_attention(*args, **kwargs), lambda *args, **kwargs: case_local_date(*args, **kwargs), lambda *args, **kwargs: today_str(*args, **kwargs), lambda *args, **kwargs: week_start_str(*args, **kwargs), lambda *args, **kwargs: is_history_test_case(*args, **kwargs), lambda *args, **kwargs: _cached_case_intelligence_tags(*args, **kwargs), lambda *args, **kwargs: serialize_case(*args, **kwargs), lambda *args, **kwargs: _ki_case_id(*args, **kwargs), lambda *args, **kwargs: agent_person(*args, **kwargs))
 
 def _case_telegram_media(c):
     """Safe public metadata for legacy Telegram report media (never expose file IDs)."""
@@ -5462,7 +5473,7 @@ def _compute_report_data(period="today", date_from="", date_to=""):
     missed = [c for c in cases if c.get("status") == "missed"]
     rt = [c["response_secs"] for c in cases if c.get("response_secs") is not None]
     avg = int(sum(rt) / len(rt)) if rt else 0
-    agent_counts = Counter(c["agent_name"] for c in cases if c.get("agent_name") and c.get("status") in ("assigned", "reported", "done"))
+    agent_counts = Counter(agent_person(c)[2] for c in cases if c.get("agent_name") and c.get("status") in ("assigned", "reported", "done"))
     group_counts = Counter(c.get("group_name", "Unknown") for c in cases)
 
     by_vtype = {}
