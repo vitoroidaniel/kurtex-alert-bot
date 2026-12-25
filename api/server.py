@@ -484,7 +484,7 @@ def _cf_ai_prepare(messages, max_tokens=900, temperature=0.2, image_data_url=Non
     if "gpt-oss" in chosen_model:
         # This model thinks first, and its thinking counts toward the limit.
         payload_body["max_tokens"]=max_tokens+1600
-        payload_body["reasoning_effort"]="medium" if max_tokens>300 else "low"
+        payload_body["reasoning_effort"]="low"
     elif "gemma-4" in chosen_model:
         payload_body["max_completion_tokens"]=payload_body.pop("max_tokens")+1600
     if image_inputs:
@@ -530,7 +530,7 @@ def _cf_ai(messages, max_tokens=900, temperature=0.2, image_data_url=None, image
     for idx, mdl in enumerate(models_to_try):
         req=_cf_ai_prepare(messages,max_tokens,temperature,image_data_url,images,stream=False,model_override=mdl)
         try:
-            with urllib.request.urlopen(req,timeout=18 if idx==0 and len(models_to_try)>1 else 35) as resp:
+            with urllib.request.urlopen(req,timeout=(30 if strong else 18) if idx==0 and len(models_to_try)>1 else 35) as resp:
                 payload=json.loads(resp.read().decode("utf-8"))
             if isinstance(payload,dict) and payload.get("success") is False:
                 raise RuntimeError("Workers AI API returned an error")
@@ -1266,7 +1266,8 @@ def _try_fast_case_query_answer(message, history, language="en", user=None):
 
 # General mechanical troubleshooting reference, separate from exact part identities.
 # The bundled legacy source is imported once. SQLite is authoritative thereafter.
-AI_PARTS_FILE = Path(__file__).resolve().parents[1] / "data" / "parts_manual_ai.json"
+# Not in data/: on the server the storage volume covers that folder.
+AI_PARTS_FILE = Path(__file__).resolve().parents[1] / "backend" / "ai" / "parts_manual_ai.json"
 
 def _read_ai_parts_manual():
     from backend.storage.document_state import DocumentState
