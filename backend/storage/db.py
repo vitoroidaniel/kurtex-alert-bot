@@ -415,6 +415,16 @@ def _migrate_bot_feedback_columns(conn: sqlite3.Connection) -> None:
         created_at TEXT NOT NULL
     )""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_release_notes_recent ON dashboard_release_notes(id DESC)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS dashboard_release_plans (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        version TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        fixed_json TEXT NOT NULL DEFAULT '[]',
+        publish_at TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""")
     conn.execute("""CREATE TABLE IF NOT EXISTS feedback_private_notes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         feedback_id TEXT NOT NULL REFERENCES bot_feedback(id) ON DELETE CASCADE,
@@ -898,7 +908,7 @@ def _ensure_schema(data_dir: Path | str | None = None, *, force_migrations: bool
                             and meta_rows.get("live_board_normalized_v1") == "1"
                             and meta_rows.get("live_board_schema_version") == _LIVE_BOARD_SCHEMA_VERSION
                         ):
-                            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_feedback_followers'").fetchone():
+                            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dashboard_release_plans'").fetchone():
                                 _upgrade_feedback_only(conn)
                             _INITIALIZED_DBS.add(resolved)
                             return conn, d

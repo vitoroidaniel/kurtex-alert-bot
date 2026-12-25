@@ -6400,6 +6400,8 @@ def run_api_server():
     atexit.register(stop_api_server)
     _api_stopping = False
     Thread(target=_learning_sync_worker, daemon=True, name="maintenance-learning-sync").start()
+    from backend.storage import release_plans
+    Thread(target=release_plans.run_worker, args=(DATA_DIR,), daemon=True, name="planned-updates").start()
     from backend.storage import parts_import_jobs
     parts_import_jobs.start_worker(_parts_manual_ai_call if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN else None)
     from backend.storage.parts_enrichment_jobs import run_worker as run_parts_enrichment
@@ -6878,7 +6880,8 @@ def api_dashboard_support_insights():
 @app.route("/api/dashboard/releases", methods=["GET", "POST"])
 def api_dashboard_release_notes():
     """Public-to-logged-in release feed; only developers publish updates."""
-    from backend.storage.user_store import get_user, get_all_user_dicts
+    from backend.storage import release_plans
+    from backend.storage.user_store import get_user
     actor = session.get("user") or {}
     if not actor.get("id"):
         return jsonify({"error": "Sign in required."}), 401
@@ -6893,39 +6896,74 @@ def api_dashboard_release_notes():
         if not is_dev:
             return jsonify({"error": "Developer access required."}), 403
         payload = request.get_json(silent=True) or {}
-        title = str(payload.get("title") or "").strip()
-        body = str(payload.get("body") or "").strip()
-        version = str(payload.get("version") or "").strip()
-        if not (5 <= len(title) <= 120 and 5 <= len(body) <= 4000 and len(version) <= 45):
-            return jsonify({"error": "Title must be 5–120 characters; notes 5–4000; version 45 max."}), 400
-        fixed = payload.get("fixed") or []
-        if not isinstance(fixed, list) or len(fixed) > 50:
-            return jsonify({"error": "Choose up to 50 reports."}), 400
-        from backend.storage import my_reports
+        note, wrong = _release_note(payload)
+        if wrong:
+            return jsonify({"error": wrong}), 400
         author = str(stored.get("name") or stored.get("first_name") or stored.get("username") or actor["id"])[:120]
-        with kurtex_db.write_tx(DATA_DIR) as conn:
-            cursor = conn.execute("INSERT INTO dashboard_release_notes(version,title,body,created_by,created_at) VALUES(?,?,?,?,?)",
-                (version, title, body, author, datetime.now(timezone.utc).isoformat()))
-            release_id = cursor.lastrowid
-            fixed_people = my_reports.link_fixed(conn, release_id, fixed)
-        try:
-            from backend.storage import feedback_store
-            told = set()
-            for fid, people in fixed_people.items():
-                feedback_store.notify_feedback_users(people[:1], title="Your report was fixed", message="In the update: " + title[:120], feedback_id=fid, kind="issue_fixed")
-                told.update(people[:1])
-            feedback_store.notify_feedback_users(
-                [u["id"] for u in get_all_user_dicts() if int(u["id"]) not in told],
-                title="Kurtex update: " + title[:75], message=body[:160],
-                feedback_id=f"release-{release_id}", kind="release_update")
-        except Exception:
-            logger.exception("Unable to send release update notifications")
-        return jsonify({"ok": True, "id": release_id}), 201
+        # "publish_at": a time plans it, null keeps it as a draft. Without it, it goes out now.
+        if "publish_at" in payload:
+            try:
+                when = release_plans.moment(payload["publish_at"])
+            except ValueError as error:
+                return jsonify({"error": str(error)}), 400
+            return jsonify({"ok": True, "plan": release_plans.save(DATA_DIR, note, when, author)}), 201
+        return jsonify({"ok": True, "id": release_plans.publish(DATA_DIR, note, author)}), 201
     with kurtex_db.read_conn(DATA_DIR) as conn:
         rows = conn.execute("SELECT id,version,title,body,created_by,created_at FROM dashboard_release_notes ORDER BY id DESC LIMIT 30").fetchall()
     from backend.storage import my_reports
     mine = my_reports.fixed_for(int(actor["id"]))
-    return jsonify({"items": [{**dict(row), "fixed": mine.get(str(row["id"]), [])} for row in rows], "can_publish": is_dev})
+    answer = {"items": [{**dict(row), "fixed": mine.get(str(row["id"]), [])} for row in rows], "can_publish": is_dev}
+    if is_dev:
+        answer["planned"] = release_plans.list_plans(DATA_DIR)
+    return jsonify(answer)
+
+
+def _release_note(payload):
+    """(note, what is wrong with it)"""
+    note = {key: str(payload.get(key) or "").strip() for key in ("version", "title", "body")}
+    note["fixed"] = payload.get("fixed") or []
+    if not (5 <= len(note["title"]) <= 120 and 5 <= len(note["body"]) <= 4000 and len(note["version"]) <= 45):
+        return note, "Title must be 5–120 characters; notes 5–4000; version 45 max."
+    if not isinstance(note["fixed"], list) or len(note["fixed"]) > 50 or not all(isinstance(i, str) for i in note["fixed"]):
+        return note, "Choose up to 50 reports."
+    return note, ""
+
+
+@app.route("/api/dashboard/releases/planned/<int:plan_id>", methods=["PATCH", "DELETE"])
+def api_dashboard_release_plan(plan_id):
+    """A post that waits: change it, move it, publish it now or drop it. Nobody was told about it yet."""
+    from backend.storage import release_plans
+    from backend.storage.user_store import get_user
+    actor = session.get("user") or {}
+    if not actor.get("id"):
+        return jsonify({"error": "Sign in required."}), 401
+    csrf = _feedback_csrf_error()
+    if csrf:
+        return csrf
+    stored = get_user(int(actor["id"]))
+    if not stored or _website_role(stored.get("role")) != "developer":
+        return jsonify({"error": "Developer access required."}), 403
+    gone = (jsonify({"error": "This post isn’t waiting anymore. It was published or deleted."}), 404)
+    if request.method == "DELETE":
+        return jsonify({"ok": True}) if release_plans.remove(DATA_DIR, plan_id) else gone
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Nothing to change."}), 400
+    if payload.get("publish_now") is True:
+        release_id = release_plans.publish_plan(DATA_DIR, plan_id)
+        return jsonify({"ok": True, "id": release_id}) if release_id else gone
+    if "publish_at" not in payload:
+        return jsonify({"error": "Nothing to change."}), 400
+    try:
+        when = release_plans.moment(payload["publish_at"])
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    if "title" not in payload:
+        return jsonify({"ok": True}) if release_plans.move(DATA_DIR, plan_id, when) else gone
+    note, wrong = _release_note(payload)
+    if wrong:
+        return jsonify({"error": wrong}), 400
+    return jsonify({"ok": True}) if release_plans.save(DATA_DIR, note, when, "", plan_id) else gone
 
 
 @app.route("/api/dashboard/releases/<int:release_id>", methods=["DELETE"])

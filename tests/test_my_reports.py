@@ -1,10 +1,12 @@
 """Bugs & Updates for the person who sent a report, through the real endpoints."""
 import os
 import unittest
+import uuid
+from datetime import datetime, timedelta, timezone
 
 os.environ.setdefault("BOT_TOKEN", "123456:TEST")
 import api.server as server
-from backend.storage import db, feedback_store, my_reports, user_store
+from backend.storage import board_presence, db, feedback_store, my_reports, preference_store, release_plans, user_store
 
 ANNA, BEN, DEV = 9101, 9102, 9103
 
@@ -128,6 +130,98 @@ class MyReports(unittest.TestCase):
         self.assertEqual(send(own, message="a detail", **{"as": "reporter"}).get_json()["item"]["sender_role"], "reporter")
         self.assertEqual(send(own, message="an answer").get_json()["item"]["sender_role"], "manager")
         self.assertEqual(send(self.id, message="an answer", **{"as": "reporter"}).get_json()["item"]["sender_role"], "manager")
+
+
+NOTE = {"title": "Better photos", "body": "Fixed: Photos open full size."}
+
+
+def later(**kw):
+    return (datetime.now(timezone.utc) + timedelta(**kw)).isoformat()
+
+
+class Plans(unittest.TestCase):
+    call, mine, patch, bells = MyReports.call, MyReports.mine, MyReports.patch, MyReports.bells
+
+    def setUp(self):
+        MyReports.setUp(self)
+        with db.write_tx(server.DATA_DIR) as conn:
+            conn.execute("DELETE FROM dashboard_release_plans")
+
+    def feed(self, who=DEV):
+        return self.call(who, "GET", "/api/dashboard/releases").get_json()
+
+    def add(self, **body):
+        return self.call(DEV, "POST", "/api/dashboard/releases", json={**NOTE, **body})
+
+    def change(self, plan, who=DEV, method="PATCH", **body):
+        return self.call(who, method, f"/api/dashboard/releases/planned/{plan}", json=body)
+
+    def make_due(self, plan):
+        with db.write_tx(server.DATA_DIR) as conn:
+            conn.execute("UPDATE dashboard_release_plans SET publish_at=? WHERE id=?", (later(minutes=-1), plan))
+
+    def test_goes_out_once_at_its_time(self):
+        self.patch(status="resolved", resolution_reason="Done")
+        plan = self.add(publish_at=later(hours=2), fixed=[self.id]).get_json()["plan"]
+        self.assertEqual((self.feed()["items"], len(self.feed()["planned"])), ([], 1))
+        self.assertNotIn("planned", self.feed(ANNA))
+        self.assertEqual(self.bells(BEN, "release_update")["n"], 0)
+        self.assertEqual(release_plans.publish_due(server.DATA_DIR), 0)
+        self.make_due(plan)
+        self.assertEqual((release_plans.publish_due(server.DATA_DIR), release_plans.publish_due(server.DATA_DIR)), (1, 0))
+        feed = self.feed(ANNA)["items"]
+        self.assertEqual((len(feed), feed[0]["title"], feed[0]["created_by"], feed[0]["fixed"][0]["id"]), (1, NOTE["title"], "Dev", self.id))
+        self.assertEqual((self.bells(BEN, "release_update")["n"], self.bells(ANNA, "issue_fixed")["n"], self.feed()["planned"]), (1, 1, []))
+
+    def test_moved_just_before_it_was_due(self):
+        plan = self.add(publish_at=later(hours=1)).get_json()["plan"]
+        self.assertEqual(self.change(plan, publish_at=later(days=1)).status_code, 200)
+        self.assertIsNone(release_plans.publish_plan(server.DATA_DIR, plan, due=True))
+        self.assertEqual(self.change(plan, publish_at=None).status_code, 200)
+        self.assertEqual((self.feed()["planned"][0]["publish_at"], release_plans.publish_due(server.DATA_DIR)), ("", 0))
+
+    def test_change_publish_and_delete(self):
+        plan = self.add(publish_at=None).get_json()["plan"]
+        self.assertEqual(self.change(plan, **{**NOTE, "title": "Other title"}, publish_at=None).status_code, 200)
+        self.assertEqual(self.feed()["planned"][0]["title"], "Other title")
+        self.assertEqual(self.change(plan, publish_now=True).status_code, 200)
+        self.assertEqual(self.change(plan, publish_now=True).status_code, 404)
+        self.assertEqual([i["title"] for i in self.feed()["items"]], ["Other title"])
+        plan = self.add(publish_at=later(hours=1)).get_json()["plan"]
+        self.assertEqual(self.change(plan, method="DELETE").status_code, 200)
+        self.assertEqual((self.feed()["planned"], self.change(plan, method="DELETE").status_code), ([], 404))
+
+    def test_refused(self):
+        for when in (later(hours=-1), "tomorrow", "2099-01-01T10:00:00Z", "2027-01-01T10:00"):
+            self.assertEqual(self.add(publish_at=when).status_code, 400, when)
+        plan = self.add(publish_at=None).get_json()["plan"]
+        for body in ({}, {"title": "abc", "body": "x", "publish_at": None}, {"publish_at": later(hours=-1)}):
+            self.assertEqual(self.change(plan, **body).status_code, 400, body)
+        self.assertEqual(self.change(plan, who=ANNA, publish_now=True).status_code, 403)
+        self.assertEqual(self.change(plan, who=ANNA, method="DELETE").status_code, 403)
+        self.assertEqual(self.feed()["items"], [])
+
+    def test_hidden_people_show_only_while_they_change_a_case(self):
+        session = str(uuid.uuid4())
+        beat = lambda action, **kw: board_presence.heartbeat(session, ANNA, "Anna", action, data_dir=server.DATA_DIR, **kw)
+        seen = lambda **kw: [p["user_id"] for p in board_presence.snapshot(BEN, server.DATA_DIR, **kw)["peers"]]
+        preference_store._update_user_section(ANNA, "interface", {"showOnline": True}, data_dir=server.DATA_DIR)
+        beat("idle")
+        self.assertEqual(seen(), [ANNA])
+        preference_store._update_user_section(ANNA, "interface", {"showOnline": False}, data_dir=server.DATA_DIR)
+        beat("viewing", case_id="c1")
+        self.assertEqual(seen(), [])
+        beat("editing", case_id="c1")
+        self.assertEqual(seen(), [ANNA])
+        beat("idle", field="dashboard:cases", workspace="dashboard")
+        self.assertEqual((seen(), seen(workspace="dashboard")), ([], []))
+
+    def test_an_unknown_page_does_not_lose_the_other_settings(self):
+        put = lambda **v: self.call(ANNA, "PUT", "/api/preferences/interface", json={"interface": v})
+        saved = put(lastPage="report_issue", landingPage="team_schedule", themeAuto=True, homeBrief=False).get_json()["interface"]
+        self.assertEqual((saved["lastPage"], saved["landingPage"], saved["themeAuto"], saved["homeBrief"]), ("report_issue", "team_schedule", True, False))
+        self.assertEqual(put(lastPage="made_up", notifySound=True).get_json()["interface"]["lastPage"], "report_issue")
+        self.assertEqual(put(showOnline="no").status_code, 400)
 
 
 if __name__ == "__main__":

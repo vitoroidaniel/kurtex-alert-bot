@@ -1,5 +1,6 @@
 """Shared ephemeral workspace presence, with automatic 50-second expiry."""
 from __future__ import annotations
+import json
 import re
 import time
 from backend.storage import db
@@ -43,6 +44,15 @@ def workspace_scope(workspace=None, field=""):
     return scope
 
 
+def _hidden(user_id, data_dir=None):
+    with db.read_conn(data_dir) as conn:
+        row = conn.execute("SELECT data_json FROM preferences WHERE user_id=?", (str(user_id),)).fetchone()
+    try:
+        return (json.loads(row["data_json"]).get("interface") or {}).get("showOnline") is False if row else False
+    except (ValueError, AttributeError):
+        return False
+
+
 def heartbeat(session_id, user_id, user_name, action="idle", case_id="", field="", data_dir=None, draft="", *, workspace=None):
     if not isinstance(session_id, str) or not _UUID.fullmatch(session_id):
         raise ValueError("Invalid board session.")
@@ -59,6 +69,10 @@ def heartbeat(session_id, user_id, user_name, action="idle", case_id="", field="
         raise ValueError("Invalid board activity context.")
     if len(str(case_id)) > 100 or len(str(field)) > 60:
         raise ValueError("Invalid collaboration context.")
+    if action not in ("editing", "dragging") and _hidden(user_id, data_dir):
+        # Hidden in Settings. Someone who changes a case still shows, so two people don't change the same one.
+        remove_session(session_id, data_dir=data_dir, user_id=user_id)
+        return
     clean_draft = str(draft or "").strip()[:240]
     now = time.time()
     with db.write_tx(data_dir) as conn:

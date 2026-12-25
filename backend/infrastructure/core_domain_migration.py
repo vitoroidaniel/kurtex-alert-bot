@@ -30,6 +30,7 @@ TABLES={
  "bot_feedback_events": (fields("id feedback_id kind note actor_id actor_name by_team created_at","id by_team"),("id",)),
  "bot_feedback_followers": (fields("feedback_id user_id created_at","user_id"),("feedback_id","user_id")),
  "dashboard_release_notes": (fields("id version title body created_by created_at","id"),("id",)),
+ "dashboard_release_plans": (fields("id version title body fixed_json publish_at created_by created_at","id"),("id",)),
  "feedback_private_notes": (fields("id feedback_id author_id author_name body file_key file_name mime_type pinned created_at edited_at","id pinned"),("id",)),
  "feedback_note_reactions": (fields("note_id user_id vote","note_id vote"),("note_id","user_id")),
  "security_events": (fields("id created_at actor_id action outcome case_id","id"),("id",)),

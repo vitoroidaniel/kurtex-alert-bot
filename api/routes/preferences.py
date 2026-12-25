@@ -41,11 +41,14 @@ def register(app):
         "reduceMotion", "fixedSidebar", "compactSidebar", "rememberPage", "winter2026",
         "notifyNew", "notifyReported", "notifyAssigned", "notifyReassigned",
         "notifyMissed", "notifyResolved", "notifyPriority", "notifyIntelligence", "notifySound",
+        "themeAuto", "notifyMine", "notifyNews", "notifyBrowser", "showOnline", "showTeam",
+        "homeLive", "homeWeek", "homeBrief",
     )
     _INTERFACE_PAGES = {"overview", "cases", "case_workspace", "missed", "leaderboard",
                         "trends", "comparison", "fleet", "fleet_intel", "kurtex_intelligence",
                         "parts_manual", "ai_assistant", "ai_knowledge", "my_profile", "agents",
-                        "users", "developer"}
+                        "users", "developer", "live_board", "smart_lists", "team_schedule", "shifts",
+                        "report_issue", "bot_issues", "settings"}
 
 
     @app.route("/api/preferences/interface", methods=["GET", "PUT"])
@@ -72,9 +75,11 @@ def register(app):
                 clean[field] = values[field]
         for field, allowed in (("theme", {"light", "dark"}),
                                ("density", {"comfortable", "compact"}),
-                               ("landingPage", {"overview", "cases", "parts_manual", "ai_assistant"}),
+                               ("landingPage", _INTERFACE_PAGES),
                                ("lastPage", _INTERFACE_PAGES)):
             if field in values:
+                if field == "lastPage" and values[field] not in allowed:
+                    continue  # a page this version doesn't know must not cost the person their other settings
                 if not isinstance(values[field], str) or values[field] not in allowed:
                     return jsonify({"error": "Invalid setting: " + field}), 400
                 clean[field] = values[field]
