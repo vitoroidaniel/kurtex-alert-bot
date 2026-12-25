@@ -43,6 +43,7 @@ class Chat(base.CaseChat):
         self.assertEqual(self.shown(), [["p1"], [], []])
 
     def test_a_slow_answer_blocks_nothing_and_both_are_saved(self):
+        server._ai_answering.clear()  # tests that never close their stream leave a ticket
         started, go, out = threading.Event(), threading.Event(), {}
 
         def slow(*_a, **_k):
