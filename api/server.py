@@ -2377,7 +2377,7 @@ def api_ai_chat():
         alarms=alarm_codes.facts(display_message)
         codes=fault_codes.facts(display_message)
         if codes: ctx_block="### Published truck fault code meanings (this is the problem to answer about)\n"+codes+"\n\n"+ctx_block
-        if advice_card: ctx_block="### Recorded repair costs (the person sees these numbers as a card under your answer: use them, do not list them again)\n"+money_text+"\n\n"+ctx_block
+        if advice_card: ctx_block="### Recorded repair costs (the person sees these numbers as a card under your answer, so do not list them again. Lowering repair costs IS fleet maintenance: answer it. Give 3 or 4 concrete steps for this fleet, most useful first, and say which number each one comes from. Recorded data shows what was spent, not why: name causes only as things to check)\n"+money_text+"\n\n"+ctx_block
         if alarms: ctx_block="### Published reefer alarm meanings\n"+alarms+"\n\n"+ctx_block
         if ctx_block:
             messages.append({"role":"system","content":"Read-only context (page="+page+"):\n"+ctx_block})
