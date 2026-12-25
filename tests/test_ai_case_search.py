@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from api import server
-from backend.ai import case_answers, case_search
+from backend.ai import alarm_codes, case_answers, case_search
 from backend.ai.ai_chat_store import ChatStore
 
 ROWS = [("308", "truck", "Hub cap leak", "open", "2026-12-09", "Bryan Caple", "Dan"), ("308", "truck", "Check engine light", "done", "2026-12-05", "Bryan Caple", "Dan"),
@@ -115,6 +115,13 @@ class CaseChat(unittest.TestCase):
         with patch.object(server, "KURTEX_AI_CHAT_MODEL", "big"), patch.object(server, "KURTEX_AI_MODEL", "mid"), patch.object(server, "KURTEX_AI_FAST_TEXT_MODEL", "mid"):
             self.assertEqual(server._cf_models([], True), ["big", "mid"])
             self.assertEqual(server._cf_models([], False), ["mid"])
+            self.assertEqual(server._cf_models([], "other")[1:], ["big", "mid"])
+
+    def test_alarm_codes_come_from_the_published_list(self):
+        self.assertIn('Alarm 63: on a Thermo King unit this is "Engine stopped"', alarm_codes.facts("why would a reefer show alarm 63?"))
+        self.assertIn("not in the Thermo King list", alarm_codes.facts("cod alarma 777 la reefer"))
+        for text in ("SPN 63 FMI 3 alarm", "5 recent reefer cases", "unit 63 air leak"):
+            self.assertEqual(alarm_codes.facts(text), "", text)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ from backend.ai.ai_research import search_research
 from backend.ai.ai_video import process_video, transcribe_audio, transcribe_audio_with_metadata, MAX_VIDEO_BYTES
 from backend.ai.ai_intent import response_policy, retrieval_query as multilingual_retrieval_query, classify_task, needs_web_search, is_out_of_scope_query, chat_language, is_small_talk, tidy_answer, TASK_WORDS
 from backend.ai import ai_settings
-from backend.ai import case_answers, case_search
+from backend.ai import alarm_codes, case_answers, case_search
 from backend.ai.ai_intent import ASSISTANT_ROLE, greeting_language, small_reply
 from backend.ai.maintenance_ai import INSPECTION_POLICY, ranked_cases, tokens, knowledge_excerpt, COMPONENTS
 
@@ -468,6 +468,8 @@ def _ai_visual_description_request(message, has_visual=False):
 KURTEX_AI_FAST_TEXT_MODEL = os.getenv("KURTEX_AI_FAST_TEXT_MODEL", "@cf/meta/llama-3.1-8b-instruct-fast").strip()
 # Writes the chat answers. The two models above step in when it is unavailable.
 KURTEX_AI_CHAT_MODEL = os.getenv("KURTEX_AI_CHAT_MODEL", "@cf/openai/gpt-oss-120b").strip()
+# Writes better Romanian, Russian and Spanish.
+KURTEX_AI_LANGUAGE_MODEL = os.getenv("KURTEX_AI_LANGUAGE_MODEL", "@cf/google/gemma-4-26b-a4b-it").strip()
 
 def _cf_ai_prepare(messages, max_tokens=900, temperature=0.2, image_data_url=None, images=None, stream=False, model_override=None):
     if not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN:
@@ -483,6 +485,8 @@ def _cf_ai_prepare(messages, max_tokens=900, temperature=0.2, image_data_url=Non
         # This model thinks first, and its thinking counts toward the limit.
         payload_body["max_tokens"]=max_tokens+1600
         payload_body["reasoning_effort"]="medium" if max_tokens>300 else "low"
+    elif "gemma-4" in chosen_model:
+        payload_body["max_completion_tokens"]=payload_body.pop("max_tokens")+1600
     if image_inputs:
         for i in range(len(payload_messages)-1,-1,-1):
             if payload_messages[i].get("role")=="user":
@@ -512,10 +516,10 @@ def _extract_cf_text(value):
     return ""
 
 def _cf_models(image_inputs, strong):
-    """Which models to try, in order. strong: a person reads the answer, so the best writer goes first."""
+    """Which models to try, in order. strong: a person reads the answer, so the best writer goes first; "other" = not in English."""
     if image_inputs:
         return [KURTEX_AI_MODEL]
-    order = [KURTEX_AI_CHAT_MODEL, KURTEX_AI_MODEL, KURTEX_AI_FAST_TEXT_MODEL] if strong else [KURTEX_AI_FAST_TEXT_MODEL, KURTEX_AI_MODEL]
+    order = ([KURTEX_AI_LANGUAGE_MODEL] if strong == "other" else []) + [KURTEX_AI_CHAT_MODEL, KURTEX_AI_MODEL, KURTEX_AI_FAST_TEXT_MODEL] if strong else [KURTEX_AI_FAST_TEXT_MODEL, KURTEX_AI_MODEL]
     return [m for m in dict.fromkeys(order) if m]
 
 def _cf_ai(messages, max_tokens=900, temperature=0.2, image_data_url=None, images=None, strong=False):
@@ -2254,6 +2258,8 @@ def api_ai_chat():
                 "Only for live facts (case counts, statuses, dates, costs) use the current records in the context instead of numbers written in the correction.")
         ctx_compact={k:v for k,v in ctx.items() if k!="retrieval"}
         ctx_block=_format_ai_context_block(ctx_compact)
+        alarms=alarm_codes.facts(display_message)
+        if alarms: ctx_block="### Published reefer alarm meanings\n"+alarms+"\n\n"+ctx_block
         if ctx_block:
             messages.append({"role":"system","content":"Read-only context (page="+page+"):\n"+ctx_block})
         recent=history[-8:]
@@ -2279,7 +2285,7 @@ def api_ai_chat():
                 yield _sse_frame("status",{"stage":"generating","label":"Drafting answer…"})
                 stage="workers_ai"
                 chunks=[]
-                for delta in _cf_ai_stream(messages,max_tok,.1,images=pass_images,strong=True):
+                for delta in _cf_ai_stream(messages,max_tok,.1,images=pass_images,strong=True if language=="en" else "other"):
                     chunks.append(delta)
                     yield _sse_frame("delta",{"delta":delta})
                 answer="".join(chunks).strip()
@@ -2301,7 +2307,7 @@ def api_ai_chat():
     try:
         messages,pass_images,retrieval_query,ctx,research,max_tok=_prepare_prompt_state()
         stage="workers_ai"
-        answer=_cf_ai(messages,max_tok,.1,images=pass_images,strong=True)
+        answer=_cf_ai(messages,max_tok,.1,images=pass_images,strong=True if language=="en" else "other")
         stage="save_chat"
         return jsonify(_finalize_ai_chat(chat,history,chats,display_message,answer,active_ids,request_id,response_contract,retrieval_query,ctx,research,image_urls,active_media,wants_similar_cases,visual_description_only,started))
     except Exception as e:

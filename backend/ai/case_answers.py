@@ -52,9 +52,14 @@ def _who(record):
     return " · ".join(x for x in (driver, "" if same else group) if x and x != "—")
 
 
+def _is_done(record):
+    """Closed, or taken off the board."""
+    return str(record.get("status") or "").lower() == "done" or bool(record.get("board_hidden"))
+
+
 def _line(number, record, lang, with_unit, missing=False):
     t = _T[lang]
-    status = str(record.get("status") or "open").lower()
+    status = "done" if _is_done(record) else str(record.get("status") or "open").lower()
     unit = (f"**{t['unit']} {record['unit']}** " if record.get("unit") else f"{t['no_unit']}: ") if with_unit else ""
     first = f"{number}. {unit}{_short(record.get('issue') or record.get('description'), 160)}"
     facts = [_STATUS[lang].get(status, status.capitalize()), record.get("opened") or "", _who(record)]
@@ -113,7 +118,7 @@ def answer(plan, records, lang="en", unit_total=0, fleet_total=0, open_total=0):
             text += "\n- " + t["other_fleet"](fleet_total, unit_name)
         return text
     if plan["kind"] == "count":
-        done = sum(str(r.get("status")).lower() == "done" for r in records)
+        done = sum(map(_is_done, records))
         text = f"**{t['found'](total)}**" + (f" · {' · '.join(x for x in (unit_name, subject) if x)}" if unit_name or subject else "")
         if not plan["status"]:
             text += f"\n\n- {total - done} {t['count_open']}, {done} {t['count_done']}"
