@@ -18,7 +18,7 @@ from backend.ai.ai_research import search_research
 from backend.ai.ai_video import process_video, transcribe_audio, transcribe_audio_with_metadata, MAX_VIDEO_BYTES
 from backend.ai.ai_intent import response_policy, retrieval_query as multilingual_retrieval_query, classify_task, needs_web_search, is_out_of_scope_query, chat_language, is_small_talk, tidy_answer, TASK_WORDS
 from backend.ai import ai_settings
-from backend.ai import alarm_codes, case_answers, case_search, fault_codes
+from backend.ai import alarm_codes, case_answers, case_search, fault_codes, report_cards
 from backend.ai.ai_intent import ASSISTANT_ROLE, greeting_language, small_reply
 from backend.ai.maintenance_ai import INSPECTION_POLICY, ranked_cases, tokens, knowledge_excerpt, COMPONENTS
 
@@ -1013,8 +1013,8 @@ _COST_THRESHOLD_RE = re.compile(
 )
 
 
-def _try_fast_analytics_answer(raw_msg, all_cases):
-    """Return a verified, exact deterministic analytics answer for fleet spend/breakdown queries."""
+def _try_fast_analytics_answer(raw_msg, all_cases, language="en"):
+    """(text, card) with exact numbers for breakdown counts and price limits."""
     q = re.sub(r'\[Live Board Summary\][\s\S]*$', '', str(raw_msg or ''), flags=re.I).strip()
     if not q or len(q.split()) > 14 or _ANALYTICS_DEEP_LLM_RE.search(q):
         return None, None
@@ -1031,36 +1031,9 @@ def _try_fast_analytics_answer(raw_msg, all_cases):
     priced = [p for p in analytics["priced_cases"] if (not only_active or p["is_active"])]
     scope_lbl = "active Live Board cases" if only_active else "all non-test Kurtex cases"
 
-    has_under = bool(re.search(r'\b(?:under|below|less\s+than)\b', q_low))
-    has_over = bool(re.search(r'\b(?:over|above|more\s+than)\b', q_low))
     thresh_match = _COST_THRESHOLD_RE.search(q_low)
 
-    # 1. Both tiers or general spend / most expensive query
-    if (has_under and has_over) or any(w in q_low for w in ("most expensive", "highest cost", "highest spend", "spend breakdown", "cost breakdown", "repair spend", "total spend", "how much spent")):
-        if not priced:
-            return f"No recorded USD repair amounts were found across **{scope_lbl}** ({analytics['total_cases']} cases checked).", ""
-        total_amt = round(sum(p["cost"] for p in priced), 2)
-        avg_amt = round(total_amt / len(priced), 2)
-        u500 = [p for p in priced if p["cost"] < 500.0]
-        o500 = sorted([p for p in priced if p["cost"] >= 500.0], key=lambda x: (-x["cost"], x["opened_raw"]))
-        lines = [
-            f"**Fleet Repair Spend Breakdown** ({len(priced)} priced records across {scope_lbl}; total **${total_amt:,.2f}**, avg **${avg_amt:,.2f}**):",
-            f"- **Under $500:** **{len(u500)}** case(s) · **${sum(p['cost'] for p in u500):,.2f}**",
-            f"- **$500 and Over:** **{len(o500)}** case(s) · **${sum(p['cost'] for p in o500):,.2f}**",
-        ]
-        top_list = sorted(priced, key=lambda x: (-x["cost"], x["opened_raw"]))[:8]
-        if top_list:
-            lines.append("\n**Highest Recorded Repairs:**")
-            for i, p in enumerate(top_list, 1):
-                shop_txt = f" · Shop: {p['shop']}" if p["shop"] else ""
-                lines.append(f"{i}. **Unit {p['unit']}** — **${p['cost']:,.2f}** · `{p['status'].upper()}` · {p['issue']}{shop_txt}")
-        if analytics["top_shops"]:
-            lines.append("\n**Top Shops by Spend:**")
-            for s in analytics["top_shops"][:4]:
-                lines.append(f"- **{s['shop']}**: {s['count']} case(s) · **${s['spend']:,.2f}**")
-        return "\n".join(lines), ""
-
-    # 2. Specific dollar threshold ("under $500", "under 500", "over $500", "over 500", etc.)
+    # 1. Specific dollar threshold ("under $500", "under 500", "over $500", "over 500", etc.)
     if thresh_match:
         op_word = thresh_match.group(1).lower()
         threshold = float(thresh_match.group(2))
@@ -1075,7 +1048,7 @@ def _try_fast_analytics_answer(raw_msg, all_cases):
             return (
                 f"**0 recorded cases** {tier_label.lower()} across **{scope_lbl}** "
                 f"({len(priced)} priced cases checked out of {analytics['total_cases']} total)."
-            ), ""
+            ), None
         tier_total = round(sum(p["cost"] for p in matches), 2)
         shown = matches[:12]
         header = (
@@ -1087,9 +1060,9 @@ def _try_fast_analytics_answer(raw_msg, all_cases):
             shop_txt = f" · Shop: {p['shop']}" if p["shop"] else ""
             opened_txt = f" · {p['opened']}" if p["opened"] else ""
             lines.append(f"{i}. **Unit {p['unit']}** — **${p['cost']:,.2f}** · `{p['status'].upper()}` · {p['issue']}{shop_txt}{opened_txt}")
-        return "\n".join(lines), ""
+        return "\n".join(lines), report_cards.priced(shown, len(matches), tier_total, tier_label, scope_lbl)
 
-    # 3. Top broken trucks / trailers / reefers / repeat units
+    # 2. Top broken trucks / trailers / reefers / repeat units
     wants_trucks = "truck" in q_low
     wants_trailers = "trailer" in q_low
     wants_reefers = "reefer" in q_low
@@ -1106,7 +1079,7 @@ def _try_fast_analytics_answer(raw_msg, all_cases):
         ranked = analytics["top_all_units"]
         label = "Units"
     if not ranked:
-        return f"No recorded breakdown frequency data found across **{analytics['total_cases']}** Kurtex cases.", ""
+        return f"No recorded breakdown frequency data found across **{analytics['total_cases']}** Kurtex cases.", None
     shown = ranked[:8]
     lines = [
         f"**{label} With Most Breakdowns** (from **{analytics['total_cases']}** verified non-test Kurtex cases · **{analytics['active_cases']}** currently active):",
@@ -1118,7 +1091,7 @@ def _try_fast_analytics_answer(raw_msg, all_cases):
         vt_note = f" [{u['vtype']}]" if (label == "Units" and u["vtype"]) else ""
         latest = f" — Latest: {u['latest_issue']}" if u["latest_issue"] else ""
         lines.append(f"{i}. **Unit {u['unit']}**{vt_note} — **{u['count']} breakdown{'s' if u['count'] != 1 else ''}**{act_note}{spend_note}{latest}")
-    return "\n".join(lines), ""
+    return "\n".join(lines), report_cards.breakdowns(shown, language, label)
 
 
 _BOARD_SUMMARY_QUERY_RE = re.compile(
@@ -1145,11 +1118,8 @@ def _strip_live_board_context(value):
     return cleaned or raw.strip()
 
 
-def _try_fast_board_summary_answer(raw_msg, all_cases):
-    """Build a crisp, grouped Markdown Live Board summary (headings + single-line bullets, zero inline blobs)."""
-    q = _strip_live_board_context(raw_msg)
-    if not q or not _BOARD_SUMMARY_QUERY_RE.match(q):
-        return None, None
+def _board_summary_pool(q, all_cases):
+    """(today or '', the cases a board summary covers)."""
     active_statuses = {"open", "assigned", "reported", "missed"}
     done_statuses = {"done", "resolved", "closed"}
     today = chicago_now().date().isoformat() if _is_today_summary(q) else ""
@@ -1169,13 +1139,27 @@ def _try_fast_board_summary_answer(raw_msg, all_cases):
         and not is_test_group_name(c.get("group_name") or c.get("group") or "")
         and _on_summary(c)
     ]
+    return today, pool
+
+
+def _board_summary_card(q, all_cases, language):
+    today, pool = _board_summary_pool(q, all_cases)
+    return report_cards.board(pool, bool(today), language) if pool else None
+
+
+def _try_fast_board_summary_answer(raw_msg, all_cases):
+    """Build a crisp, grouped Markdown Live Board summary (headings + single-line bullets, zero inline blobs)."""
+    q = _strip_live_board_context(raw_msg)
+    if not q or not _BOARD_SUMMARY_QUERY_RE.match(q):
+        return None, None
+    today, pool = _board_summary_pool(q, all_cases)
     if today and not pool:
         return ("**Board Summary for Today** — no cases were opened today yet.\n\n"
                 "Ask for the **active board summary** to see everything that is still open."), ""
     if not pool:
         return None, None
 
-    done = [r for r in pool if r["status"].strip().lower() in done_statuses]
+    done = [r for r in pool if r["status"].strip().lower() in ("done", "resolved", "closed")]
     pool_all, pool = pool, [r for r in pool if r not in done]
     high = [r for r in pool if r["priority"] == "high"]
     med = [r for r in pool if r["priority"] == "medium"]
@@ -1264,28 +1248,68 @@ def _try_fast_board_summary_answer(raw_msg, all_cases):
     return "\n".join(lines), ""
 
 
+# Questions about the board itself (stages, shops, priorities) need the board, not a case search.
+_BOARD_ITSELF_RE = re.compile(r"\b(?:board|waiting|stages?|dealer|in (?:the )?shops?|yard|unassigned|priorit\w*)\b", re.I)
+
+
+def _ai_expense_card(message, plan, language, period=None, kind=""):
+    """(text, card) with what the repairs cost, from the same report as the Fleet Expenses page."""
+    from backend.ai.fleet_expenses import recording_since, report
+    everything = [c for c in load_cases() if isinstance(c, dict)]
+    today = chicago_now().date()
+    start, end, when, days = period or report_cards.span(message, plan, today)
+    cases = everything
+    if plan["units"] or plan["topics"] or plan["exclude"]:
+        only = {**plan, "words": [], "status": "", "since": "", "until": "", "mine": False, "vehicle": ""}
+        cases = case_search.find(only, everything, _ai_is_open, case_local_date)
+    filters = {"type": kind or plan["vehicle"]} if kind or plan["vehicle"] else {}
+    since = recording_since(everything, case_local_date)
+    def build(first, last):
+        x = report(cases, case_local_date, first, last, _resolve_case_category, filters)
+        x["recording_since"] = since  # a unit's first repair is not the day the recording started
+        if x["previous"]:
+            x["previous"]["comparable"] = bool(since and x["previous"]["start"] >= since)
+        return x
+    current = build(start, end)
+    week = build((today - timedelta(days=6)).isoformat(), today.isoformat()) if end == today.isoformat() else None
+    about = " · ".join(filter(None, [", ".join("Unit " + u.upper() for u in plan["units"][:3]), ", ".join(case_search.topic_name(t, language) for t in plan["topics"][:2]), (kind or plan["vehicle"] or "").capitalize()]))
+    return report_cards.expenses(current, week, language, when, days, message, about)
+
+
+def _ai_money_question(question, history, plan):
+    """The question to answer with expense numbers, or ''. "and last month?" goes on with the question before it."""
+    if report_cards.about_money(question):
+        return question
+    before = _ai_own_words(history)
+    if before and len(question.split()) <= 6 and report_cards.about_money(before[-1]) and (plan["since"] or plan["units"] or plan["vehicle"]) and not report_cards.needs_advice(question) and not re.search(rf"\b{case_search._CASE}\b", plan["text"]):
+        return before[-1] + " " + question
+    return ""
+
+
 def _try_fast_case_query_answer(message, history, language="en", user=None):
-    """Lists, counts, board summaries and handovers, written by code from the cases. (None, None) when the question needs thinking."""
+    """(text, card) for expenses, lists, counts, board summaries and handovers, written by code from the cases. (None, None) when the question needs thinking."""
     raw = str(message or "").strip()
     if not raw:
         return None, None
     q_only = _strip_live_board_context(raw)
-    # Deterministic board summary check (clean grouped Markdown sections, never a wall of inline items)
     if _BOARD_SUMMARY_QUERY_RE.match(q_only):
         all_cases = [c for c in load_cases() if not is_testing(c)]
-        ans_b, unit_b = _try_fast_board_summary_answer(raw, all_cases)
+        ans_b, _ = _try_fast_board_summary_answer(raw, all_cases)
         if ans_b:
-            return ans_b, unit_b
-    # Deterministic fleet analytics check handles both standalone questions and Live Board context questions
-    if any(k in q_only.lower() for k in ("broke", "broken", "500", "under ", "over ", "below ", "above ", "expensive", "spend", "repeat", "top truck", "top unit", "top trailer", "top reefer", "analytics")):
-        all_cases = [c for c in load_cases() if not is_testing(c)]
-        ans_a, unit_a = _try_fast_analytics_answer(raw, all_cases)
-        if ans_a:
-            return ans_a, unit_a
-    if "[live board summary]" in raw.lower():
-        return None, None
+            return ans_b, _board_summary_card(q_only, all_cases, language)
     all_cases = _ai_cases()
-    plan = _ai_plan(raw, history, all_cases)
+    plan = _ai_plan(raw, history, all_cases, ask_model=False)
+    money = _ai_money_question(q_only, history, plan)
+    if money and not report_cards.needs_advice(money):
+        return _ai_expense_card(q_only if money == q_only else q_only + " " + money, plan, language)
+    if any(k in q_only.lower() for k in ("broke", "500", "under ", "over ", "below ", "above ", "repeat", "top truck", "top unit", "top trailer", "top reefer", "analytics")):
+        ans_a, card_a = _try_fast_analytics_answer(raw, [c for c in load_cases() if not is_testing(c)], language)
+        if ans_a:
+            return ans_a, card_a
+    if "[live board summary]" in raw.lower() and (_BOARD_ITSELF_RE.search(q_only) or not (plan["units"] or plan["topics"] or plan["status"] or plan["since"] or plan["count"] or plan["newest"] or plan.get("handover"))):
+        return None, None
+    if plan["unknown"]:
+        plan = _ai_plan(raw, history, all_cases)
     if plan["kind"] not in ("list", "count"):
         return None, None
     pool = all_cases if plan["units"] else [c for c in all_cases if str(c.get("unit_number") or "").strip()]
@@ -1299,8 +1323,22 @@ def _try_fast_case_query_answer(message, history, language="en", user=None):
             fleet_total = len(case_search.find({**plan, "units": []}, pool, _ai_is_open, case_local_date, me))
     if plan.get("handover") and not records:
         open_total = sum(map(_ai_is_open, pool))
-    return case_answers.answer(plan, records, language, unit_total, fleet_total, open_total), unit
+    answer = case_answers.answer(plan, records, language, unit_total, fleet_total, open_total)
+    return answer, report_cards.cases(answer, records, plan, language)
 
+
+_ACTION_PERIOD_RE = re.compile(r'"period":\{"start":"?(\d{4}-\d\d-\d\d|null|)"?,"end":"(\d{4}-\d\d-\d\d)"')
+
+
+def _ai_expense_action(message, action_context, language):
+    """The "Ask AI" button of Fleet Expenses: the period and equipment on that page, counted again here."""
+    period = _ACTION_PERIOD_RE.search(action_context)
+    if '"fleet_expense_analysis"' not in action_context or not period:
+        return None, None
+    start = period[1] if period[1] != "null" else ""
+    kind = re.search(r'"filters":\{[^}]*"type":"(\w+)"', action_context)
+    plan = case_search.understand("", (), (), chicago_now().date())
+    return _ai_expense_card(message, plan, language, (start, period[2], "range" if start else "all", ""), kind[1] if kind else "")
 
 
 # General mechanical troubleshooting reference, separate from exact part identities.
@@ -2079,7 +2117,7 @@ def _ai_media_for_followup(message,history):
     about_cases=re.search(r"\bcase\w*\b|\bcaz\w*\b|\bcaso\w*\b|кейс|случа",message,re.I)
     return [] if plan["units"] or (about_cases and plan["kind"] in ("list","count")) else ids
 
-def _finalize_ai_chat(chat, message, answer, active_ids, request_id, response_contract, retrieval_query, ctx, research, image_urls, active_media, wants_similar_cases, visual_description_only, started):
+def _finalize_ai_chat(chat, message, answer, active_ids, request_id, response_contract, retrieval_query, ctx, research, image_urls, active_media, wants_similar_cases, visual_description_only, started, card=None):
     answer=tidy_answer(answer)
     answer_id=uuid.uuid4().hex
     knowledge_refs=[]
@@ -2090,7 +2128,7 @@ def _finalize_ai_chat(chat, message, answer, active_ids, request_id, response_co
     similar_cases=_ai_similar_case_cards(retrieval_query,5) if wants_similar_cases else []
     part_matches=[] if visual_description_only else (ctx.get("parts_manual_matches") or [])
     turns=[{"id":uuid.uuid4().hex,"role":"user","content":message,"at":_now_iso(),"attachment_ids":active_ids,"request_id":request_id},
-                    {"id":answer_id,"role":"assistant","content":answer,"at":_now_iso(),"sources":research["results"],"knowledge_sources":knowledge_refs,"research_status":research["status"],"similar_cases":similar_cases,"parts":part_matches,"language":response_contract["language"],"task":response_contract["task"]}]
+                    {"id":answer_id,"role":"assistant","content":answer,"at":_now_iso(),"sources":research["results"],"knowledge_sources":knowledge_refs,"research_status":research["status"],"similar_cases":similar_cases,"parts":part_matches,"language":response_contract["language"],"task":response_contract["task"],**({"card":card} if card else {})}]
     # Read again before saving: another answer, a rename or a deletion may have happened while the model wrote.
     is_new=chat.pop("_new",False)
     with _ai_user_lock():
@@ -2104,7 +2142,7 @@ def _finalize_ai_chat(chat, message, answer, active_ids, request_id, response_co
             _save_user_chats(chats)
     try:learning_store.capture_chat(_ai_user_key(),chat,latest_only=True)
     except Exception:logger.exception("Learning capture failed; chat answer remains saved")
-    return {"message_id":answer_id,"answer":answer,"chat_id":chat["id"],"title":chat["title"],"elapsed_ms":round((time.monotonic()-started)*1000),"retrieval":ctx.get("retrieval",{}),"images_analyzed":len(image_urls),"sources":research["results"],"knowledge_sources":knowledge_refs,"research_status":research["status"],"similar_cases":similar_cases,"parts":part_matches,"language":response_contract["language"],"task":response_contract["task"],"video_frames_reviewed":sum(len(m.get("frames") or []) for m in active_media if m.get("kind")=="video")}
+    return {"message_id":answer_id,"answer":answer,"chat_id":chat["id"],"title":chat["title"],"elapsed_ms":round((time.monotonic()-started)*1000),"retrieval":ctx.get("retrieval",{}),"images_analyzed":len(image_urls),"sources":research["results"],"knowledge_sources":knowledge_refs,"research_status":research["status"],"similar_cases":similar_cases,"parts":part_matches,"card":card,"language":response_contract["language"],"task":response_contract["task"],"video_frames_reviewed":sum(len(m.get("frames") or []) for m in active_media if m.get("kind")=="video")}
 
 @app.route("/api/ai/chats/<chat_id>/suggestions",methods=["POST"])
 def api_ai_followups(chat_id):
@@ -2155,7 +2193,7 @@ def api_ai_chat():
                 if turn.get("request_id")!=request_id:continue
                 if _strip_live_board_context(turn.get("content"))!=display_message or (chat_id and saved_chat.get("id")!=chat_id):return jsonify(error="Request ID conflicts with an earlier message"),409
                 answer=saved[index+1]
-                return jsonify(answer=answer.get("content",""),message_id=answer.get("id"),chat_id=saved_chat["id"],title=saved_chat.get("title"),sources=answer.get("sources",[]),knowledge_sources=answer.get("knowledge_sources",[]),research_status=answer.get("research_status"),similar_cases=answer.get("similar_cases",[]),parts=answer.get("parts",[]),language=answer.get("language","en"),task=answer.get("task","maintenance_question"),replayed=True)
+                return jsonify(answer=answer.get("content",""),message_id=answer.get("id"),chat_id=saved_chat["id"],title=saved_chat.get("title"),sources=answer.get("sources",[]),knowledge_sources=answer.get("knowledge_sources",[]),research_status=answer.get("research_status"),similar_cases=answer.get("similar_cases",[]),parts=answer.get("parts",[]),language=answer.get("language","en"),task=answer.get("task","maintenance_question"),card=answer.get("card"),replayed=True)
     chat=next((c for c in chats if str(c.get("id"))==chat_id),None)
     if chat_id and chat is None:
         return jsonify({"error":"Chat not found"}),404
@@ -2220,19 +2258,30 @@ def api_ai_chat():
         return jsonify(_finalize_ai_chat(chat, display_message, refusal_text, active_ids, request_id, response_contract, display_message, empty_ctx, empty_res, image_urls, active_media, False, False, started_guard))
 
     # Deterministic Fast-Path (<30ms) for unit case lookups, recent cases, negated unit filters, and most-recent follow-ups
-    if not (image_urls or video_present or driver_reports or action_context or correction):
-        fast_answer, _fast_unit = _try_fast_case_query_answer(message, history, language, session.get("user"))
+    if not (image_urls or video_present or driver_reports or correction):
+        if action_context:
+            fast_answer, fast_card = _ai_expense_action(display_message, action_context, language)
+        else:
+            fast_answer, fast_card = _try_fast_case_query_answer(message, history, language, session.get("user"))
         if fast_answer:
             started_fast = time.monotonic()
             fast_ctx = {"retrieval": {"historical_cases_total": len(load_cases()), "cases_in_prompt": 1, "approved_items_in_prompt": 0, "historical_chats_in_prompt": 0}}
             fast_res = {"status": "skipped", "results": []}
             if wants_stream:
                 def _stream_fast():
-                    yield _sse_frame("delta", {"delta": fast_answer})
-                    final_payload = _finalize_ai_chat(chat, display_message, fast_answer, active_ids, request_id, response_contract, display_message, fast_ctx, fast_res, image_urls, active_media, False, False, started_fast)
+                    if not (fast_card and data.get("cards")):  # an app that draws the card doesn't show its text first
+                        yield _sse_frame("delta", {"delta": fast_answer})
+                    final_payload = _finalize_ai_chat(chat, display_message, fast_answer, active_ids, request_id, response_contract, display_message, fast_ctx, fast_res, image_urls, active_media, False, False, started_fast, fast_card)
                     yield _sse_frame("done", final_payload)
                 return Response(stream_with_context(_stream_fast()), content_type="text/event-stream; charset=utf-8", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-            return jsonify(_finalize_ai_chat(chat, display_message, fast_answer, active_ids, request_id, response_contract, display_message, fast_ctx, fast_res, image_urls, active_media, False, False, started_fast))
+            return jsonify(_finalize_ai_chat(chat, display_message, fast_answer, active_ids, request_id, response_contract, display_message, fast_ctx, fast_res, image_urls, active_media, False, False, started_fast, fast_card))
+
+    advice_card = None
+    if not (image_urls or video_present or driver_reports or action_context):
+        money_plan = _ai_plan(message, history, _ai_cases(), ask_model=False)
+        if report_cards.about_money(display_message):
+            money_text, advice_card = _ai_expense_card(display_message, money_plan, language)
+            if advice_card: advice_card = {**advice_card, "below": True, "lead": ""}
 
     def _prepare_prompt_state():
         observations=""
@@ -2328,6 +2377,7 @@ def api_ai_chat():
         alarms=alarm_codes.facts(display_message)
         codes=fault_codes.facts(display_message)
         if codes: ctx_block="### Published truck fault code meanings (this is the problem to answer about)\n"+codes+"\n\n"+ctx_block
+        if advice_card: ctx_block="### Recorded repair costs (the person sees these numbers as a card under your answer: use them, do not list them again)\n"+money_text+"\n\n"+ctx_block
         if alarms: ctx_block="### Published reefer alarm meanings\n"+alarms+"\n\n"+ctx_block
         if ctx_block:
             messages.append({"role":"system","content":"Read-only context (page="+page+"):\n"+ctx_block})
@@ -2361,7 +2411,7 @@ def api_ai_chat():
                 if not answer:
                     raise RuntimeError("Workers AI returned an empty response")
                 stage="save_chat"
-                final_payload=_finalize_ai_chat(chat,display_message,answer,active_ids,request_id,response_contract,retrieval_query,ctx,research,image_urls,active_media,wants_similar_cases,visual_description_only,started)
+                final_payload=_finalize_ai_chat(chat,display_message,answer,active_ids,request_id,response_contract,retrieval_query,ctx,research,image_urls,active_media,wants_similar_cases,visual_description_only,started,advice_card)
                 yield _sse_frame("done",final_payload)
             except Exception as e:
                 logger.exception("Kurtex AI stream failed at stage=%s: %s",stage,e)
@@ -2378,7 +2428,7 @@ def api_ai_chat():
         stage="workers_ai"
         answer=_cf_ai(messages,max_tok,.1,images=pass_images,strong=True if language=="en" else "other")
         stage="save_chat"
-        return jsonify(_finalize_ai_chat(chat,display_message,answer,active_ids,request_id,response_contract,retrieval_query,ctx,research,image_urls,active_media,wants_similar_cases,visual_description_only,started))
+        return jsonify(_finalize_ai_chat(chat,display_message,answer,active_ids,request_id,response_contract,retrieval_query,ctx,research,image_urls,active_media,wants_similar_cases,visual_description_only,started,advice_card))
     except Exception as e:
         logger.exception("Kurtex AI chat failed at stage=%s: %s",stage,e)
         _notify_user("ai","Kurtex AI unavailable","AI chat failed at "+stage+". Try again or check AI Training diagnostics.","warning")
@@ -4268,6 +4318,11 @@ def api_stats():
                 "agents": perf,
             }
 
+        def performance_between(first, last):
+            day = chicago_now().date()
+            start, end = (day - timedelta(days=first)).isoformat(), (day - timedelta(days=last)).isoformat()
+            return performance_summary([c for c in real if start <= case_local_date(c) <= end])
+
         def performance_trend(days):
             # Today needs more than a single point, otherwise a line chart renders as dots.
             # Use 2-hour Chicago-time buckets for Today; longer ranges remain daily.
@@ -4354,6 +4409,9 @@ def api_stats():
             "performance_day": performance_summary(tc),
             "performance_week": performance_summary([c for c in real if case_local_date(c) >= (chicago_now().date()-timedelta(days=6)).isoformat()]),
             "performance_month": performance_summary([c for c in real if case_local_date(c) >= (chicago_now().date()-timedelta(days=29)).isoformat()]),
+            # The same length just before, for changes and rank moves. Today has none: a part of a day against a whole one says nothing.
+            "performance_week_before": performance_between(13, 7),
+            "performance_month_before": performance_between(59, 30),
             "performance_trend_day": performance_trend(1),
             "performance_trend_week": performance_trend(7),
             "performance_trend_month": performance_trend(30),
