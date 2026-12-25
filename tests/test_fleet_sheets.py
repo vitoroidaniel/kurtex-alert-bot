@@ -9,6 +9,8 @@ class FleetSheetsTest(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory()
         self.env=patch.dict(os.environ,{"DATA_DIR":self.tmp.name})
         self.env.start()
+        # Sheets is open only to people with the permission. These tests are about what comes after.
+        self.enterContext(patch.object(s,"workspace_access_granted",return_value=True))
         self.sid=s.create("Recall","1")
         for i,(name,kind) in enumerate([("Unit","text"),("Driver","text"),("ETA","date"),("A","checkbox"),("B","checkbox")]):
             self.op({"op":"column","revision":i+1,"name":name,"type":kind})
@@ -249,6 +251,15 @@ class FleetSheetsTest(unittest.TestCase):
         for uid in ("300","301","302"):
             self.assertEqual(client.patch(route,json={"op":"column","revision":rev,"name":"Denied","type":"text"},headers={"X-Test-Actor":uid}).status_code,403)
 
+
+    def test_sheets_stay_closed_without_the_permission(self):
+        from flask import Flask
+        from api.routes.fleet_sheets import register
+        app=Flask(__name__)
+        register(app,lambda **kw:({"id":"300","name":"Agent","manager":True},None))
+        with patch.object(s,"workspace_access_granted",return_value=False),patch("backend.storage.user_store.get_user",return_value={"role":"agent"}):
+            for method,path in (("GET","/api/fleet-sheets"),("GET","/api/fleet-sheets/access"),("POST","/api/fleet-sheets")):
+                self.assertEqual(app.test_client().open(path,method=method,json={}).status_code,403,path)
 
     def test_custom_dropdown_option_colors(self):
         rev=s.detail(self.sid,0,1)["sheet"]["revision"]

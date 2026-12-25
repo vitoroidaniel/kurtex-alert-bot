@@ -1,6 +1,8 @@
 """Live Board v307 tests: custom quick replies, unread comment markers/read-state, and Grid View bulk actions."""
 import tempfile
 import unittest
+
+from tests import signed_in  # noqa: F401
 from pathlib import Path
 from unittest.mock import patch
 
@@ -145,7 +147,7 @@ class LiveBoardV307BackendTests(unittest.TestCase):
 
     def test_bulk_update_permissions_and_close(self):
         client = server.app.test_client()
-        # Non-manager agent Alex can update CASE-701 (assigned to him) but skips CASE-702 (Daniel's)
+        # Agents help each other: Alex may change his own case and Daniel's.
         self._auth_session(client, self.alex)
         with patch.object(workspace_board, "get_user", return_value=self.alex), \
              patch.object(workspace_board, "get_all_user_dicts", return_value=[self.daniel, self.alex]):
@@ -156,9 +158,8 @@ class LiveBoardV307BackendTests(unittest.TestCase):
             )
             self.assertEqual(res_agent.status_code, 200)
             body_agent = res_agent.get_json()
-            self.assertEqual(body_agent["updated_ids"], ["CASE-701"])
-            self.assertEqual(len(body_agent["skipped"]), 1)
-            self.assertEqual(body_agent["skipped"][0]["id"], "CASE-702")
+            self.assertEqual(body_agent["updated_ids"], ["CASE-701", "CASE-702"])
+            self.assertEqual(body_agent["skipped"], [])
 
         # Manager Daniel can bulk-reassign & stage both, then bulk close both
         self._auth_session(client, self.daniel)

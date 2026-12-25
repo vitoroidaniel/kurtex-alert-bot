@@ -11,7 +11,8 @@ def register(app, actor):
 
     def _is_developer(user):
         from backend.storage.user_store import get_user
-        profile = get_user(int(user["id"]))
+        uid = str(user["id"])
+        profile = get_user(int(uid)) if uid.isdecimal() else None
         return bool(profile and profile.get("role") == "developer")
 
     @bp.before_request

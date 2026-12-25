@@ -17,6 +17,9 @@ def fields(text, ints=""):
 # Column names and keys are explicit. Never infer a target from live data.
 TABLES={
  "meta": (fields("key value"),("key",)),
+ "case_units": (fields("case_id position unit_number source_text equipment_type","position"),("case_id","position")),
+ # A log without a key of its own.
+ "unit_number_history": (fields("case_id original replacement changed_at"),()),
  "users": (fields("id name username role extra_json updated_at","id"),("id",)),
  "shifts": (fields("id name start_time end_time days_json timezone enabled created_at updated_at","enabled"),("id",)),
  "user_shifts": (fields("user_id shift_id","user_id"),("user_id","shift_id")),
@@ -36,8 +39,14 @@ TABLES={
  "security_events": (fields("id created_at actor_id action outcome case_id","id"),("id",)),
 }
 OPTIONAL={"security_events"}
+
+def in_order(rows,keys):
+    """Tables without a key have no order of their own; compare them sorted."""
+    return rows if keys else sorted(rows,key=repr)
+
 # Presence contains live session identifiers and drafts; expire it during future cutover.
-EPHEMERAL={"workspace_presence"}
+# unit_tag_pending is a to-do list that is emptied at once and fills itself again from the cases.
+EPHEMERAL={"workspace_presence","unit_tag_pending"}
 
 def load(directory,manifest):
     if manifest is None:raise ValueError("Verified manifest required")
@@ -60,8 +69,9 @@ def load(directory,manifest):
                 raise ValueError("Core schema mismatch: "+name)
             pk=tuple(x["name"] for x in sorted((x for x in actual["columns"] if x["pk"]),key=lambda x:x["pk"]))
             if pk!=keys:raise ValueError("Unexpected primary key: "+name)
-            query="SELECT "+",".join(identifier(x) for x,_ in cols)+" FROM "+identifier(name)+" ORDER BY "+",".join(identifier(k)+" COLLATE BINARY" for k in keys)
-            result[name]=list(c.execute(query))
+            query="SELECT "+",".join(identifier(x) for x,_ in cols)+" FROM "+identifier(name)
+            if keys:query+=" ORDER BY "+",".join(identifier(k)+" COLLATE BINARY" for k in keys)
+            result[name]=in_order(list(c.execute(query)),keys)
     if checksum(root/"kurtex.sqlite3")!=core["sha256"]:raise ValueError("Source snapshot changed")
     return result
 
@@ -75,7 +85,7 @@ def copy_and_verify(pg,rows,schema):
         for name,(cols,keys) in TABLES.items():
             table=sql.Identifier(schema,name)
             declarations=[sql.SQL("{} {}").format(sql.Identifier(col),sql.SQL(kind)) for col,kind in cols]
-            declarations.append(sql.SQL("PRIMARY KEY ({})").format(sql.SQL(",").join(map(sql.Identifier,keys))))
+            if keys:declarations.append(sql.SQL("PRIMARY KEY ({})").format(sql.SQL(",").join(map(sql.Identifier,keys))))
             c.execute(sql.SQL("CREATE TABLE {} ({})").format(table,sql.SQL(",").join(declarations)))
             names=sql.SQL(",").join(sql.Identifier(x) for x,_ in cols)
             cmd=sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(table,names,sql.SQL(",").join(sql.Placeholder() for _ in cols))
@@ -83,7 +93,9 @@ def copy_and_verify(pg,rows,schema):
                 for offset in range(0,len(rows[name]),500):cur.executemany(cmd,rows[name][offset:offset+500])
             types=dict(cols)
             order=sql.SQL(",").join(sql.SQL('{} COLLATE "C"').format(sql.Identifier(k)) if types[k]==TEXT else sql.Identifier(k) for k in keys)
-            actual=c.execute(sql.SQL("SELECT {} FROM {} ORDER BY {}").format(names,table,order)).fetchall()
-            if summarize([tuple(row[col] for col,_ in cols) for row in actual])!=expected[name]:
+            query=sql.SQL("SELECT {} FROM {}").format(names,table)
+            if keys:query+=sql.SQL(" ORDER BY {}").format(order)
+            actual=in_order([tuple(row[col] for col,_ in cols) for row in c.execute(query).fetchall()],keys)
+            if summarize(actual)!=expected[name]:
                 raise ValueError("Core row reconciliation failed: "+name)
     return {"tables":{name:x["count"] for name,x in expected.items()},"exact_rows_verified":True,"presence_excluded":True}

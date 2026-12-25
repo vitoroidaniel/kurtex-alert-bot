@@ -4,6 +4,8 @@ import json
 import os
 import tempfile
 import unittest
+
+from tests import signed_in  # noqa: F401
 from pathlib import Path
 from unittest.mock import patch
 
@@ -116,7 +118,7 @@ class CaseHeaderAndDeletionTests(unittest.TestCase):
         self.assertIn("CASE-NEW", self.client.get("/api/export").get_data(as_text=True))
         self.assertIsNotNone(case_store.get_case("CASE-KEEP"))
 
-    def test_permanent_removal_purges_content_files_index_and_related_rows(self):
+    def test_permanent_removal_clears_the_board_and_keeps_files_for_a_restore(self):
         self.seed_related()
         cursor = db.get_latest_event_cursor(self.data_dir)
         result = self.delete("permanent")
@@ -125,8 +127,8 @@ class CaseHeaderAndDeletionTests(unittest.TestCase):
         self.assertFalse(result.get_json()["file_cleanup_pending"])
         self.assertIsNone(case_store.get_case("CASE-NEW"))
         self.assertIsNotNone(case_store.get_case("CASE-KEEP"))
-        self.assertFalse(self.upload.exists())
-        self.assertEqual(list((self.data_dir / "telegram_media_cache").iterdir()), [])
+        # The recycle bin can bring the case back, so its files stay.
+        self.assertTrue((self.upload / "invoice.txt").exists())
         with db.read_conn(self.data_dir) as conn:
             for table in ("case_notes", "case_attachments", "workspace_presence"):
                 self.assertEqual(conn.execute(f"SELECT count(*) FROM {table} WHERE case_id='CASE-NEW'").fetchone()[0], 0)
@@ -220,9 +222,9 @@ class CaseHeaderAndDeletionTests(unittest.TestCase):
         self.assertEqual(self.delete("permanent").status_code, 200)
         self.assertEqual(self.delete("permanent").status_code, 404)
 
-    def test_file_cleanup_failure_is_reported_honestly(self):
+    def test_index_cleanup_failure_is_reported_honestly(self):
         self.seed_related()
-        with patch.object(workspace_board.shutil, "rmtree", side_effect=OSError("File locked")), self.assertLogs(server.logger, level="ERROR"):
+        with patch.object(self.knowledge, "delete_case", side_effect=OSError("Index locked")), self.assertLogs(level="ERROR"):
             result = self.delete("permanent")
         self.assertEqual(result.status_code, 200)
         self.assertTrue(result.get_json()["file_cleanup_pending"])

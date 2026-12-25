@@ -1,6 +1,8 @@
 """Live Board v309 tests: clean Done -> Reopen case workflow & permissions."""
 import tempfile
 import unittest
+
+from tests import signed_in  # noqa: F401
 from pathlib import Path
 from unittest.mock import patch
 

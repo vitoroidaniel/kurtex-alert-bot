@@ -2,11 +2,15 @@
 import io
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+
+from tests import signed_in  # noqa: F401
 from unittest.mock import patch
 
 class OpsPermissions(unittest.TestCase):
+    @unittest.skipIf("api.server" in sys.modules, "Needs its own process: python -m unittest discover -s tests -p test_ops_permissions.py")
     def test_authorization_and_file_dependencies(self):
         from PIL import Image
         from pypdf import PdfReader, PdfWriter

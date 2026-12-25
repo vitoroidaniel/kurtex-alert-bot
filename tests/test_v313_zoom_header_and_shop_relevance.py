@@ -2,6 +2,8 @@
 import json
 import tempfile
 import unittest
+
+from tests import signed_in  # noqa: F401
 from pathlib import Path
 from unittest.mock import patch
 

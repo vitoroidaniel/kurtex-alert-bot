@@ -3,6 +3,8 @@ import asyncio
 import os
 import tempfile
 import unittest
+
+from tests import signed_in  # noqa: F401
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -282,6 +284,10 @@ class AdminActionsAndBotSyncTests(unittest.TestCase):
             self.assertEqual(len(proofs[0]["versions"]), 2)
 
         # 3. Edit user profile metadata + batch update user's Live Board cases
+        # Only developers edit accounts.
+        refused = client.patch(f"/api/developer/users/{self.agent['id']}", headers=headers, json={"name": "Alex R"})
+        self.assertEqual(refused.status_code, 403)
+        self._auth_session(client, self.dev)
         patch_user = client.patch(
             f"/api/developer/users/{self.agent['id']}",
             headers=headers,
@@ -299,6 +305,7 @@ class AdminActionsAndBotSyncTests(unittest.TestCase):
             f"/api/developer/users/{self.agent['id']}/cases",
             headers=headers,
             json={
+                "case_ids": ["CASE-810"],
                 "reassign_to_id": str(self.agent2["id"]),
                 "board_stage": "monitoring",
                 "priority": "high",

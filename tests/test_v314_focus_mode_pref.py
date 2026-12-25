@@ -1,6 +1,8 @@
 """Live Board v314 tests: per-user focus_mode preference persistence & reset."""
 import tempfile
 import unittest
+
+from tests import signed_in  # noqa: F401
 from pathlib import Path
 from unittest.mock import patch
 

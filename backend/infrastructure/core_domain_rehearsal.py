@@ -21,6 +21,10 @@ def run():
         now="2026-12-10T12:00:00+00:00"
         with db.write_tx(source) as c:
             c.execute("INSERT INTO users(id,name,username,role,extra_json) VALUES(101,'Synthetic developer','qa','developer','{}')")
+            # Changing a unit number fills the unit tables and their history by itself.
+            case=c.execute("SELECT id FROM cases ORDER BY id LIMIT 1").fetchone()[0]
+            c.execute("UPDATE cases SET unit_number='R101+T202' WHERE id=?",(case,))
+            c.execute("INSERT OR IGNORE INTO case_units(case_id,position,unit_number,source_text) VALUES(?,0,'R101','R101+T202')",(case,))
             c.execute("INSERT INTO shifts(id,name,start_time,end_time,days_json) VALUES('qa','QA','08:00','16:00','[1,2]')")
             c.execute("INSERT INTO user_shifts VALUES(101,'qa')")
             c.execute("INSERT INTO active_alerts(alert_id,data_json) VALUES('qa','{}')")
@@ -30,6 +34,8 @@ def run():
             c.execute("INSERT INTO kv_state VALUES('qa',1,'{}')")
             c.execute("INSERT INTO bot_feedback(id,user_id,message,created_at,updated_at) VALUES('qa',101,'Test feedback',?,?)",(now,now))
             c.execute("INSERT INTO bot_feedback_messages(feedback_id,author_id,sender_role,created_at) VALUES('qa','101','developer',?)",(now,))
+            c.execute("INSERT INTO bot_feedback_events(feedback_id,kind,created_at) VALUES('qa','resolved',?)",(now,))
+            c.execute("INSERT INTO bot_feedback_followers(feedback_id,user_id,created_at) VALUES('qa',101,?)",(now,))
             c.execute("INSERT INTO dashboard_release_notes(title,body,created_by,created_at) VALUES('QA','Synthetic release','101',?)",(now,))
             c.execute("INSERT INTO dashboard_release_plans(title,body,created_by,created_at) VALUES('QA','Synthetic plan','101',?)",(now,))
             note=c.execute("INSERT INTO feedback_private_notes(feedback_id,author_id,author_name,created_at) VALUES('qa','101','QA',?)",(now,)).lastrowid
@@ -44,7 +50,8 @@ def run():
         manifest.write_text(json.dumps({"files":[{"name":path.name,"size":path.stat().st_size,"sha256":original}]}))
         records=load(target,manifest)
         schema="kurtex_core_"+uuid.uuid4().hex
-        assert all(len(x)>0 for x in records.values())
+        empty=[name for name,rows in records.items() if not rows]
+        assert not empty,"Nothing to verify in: "+", ".join(empty)
         with Postgres(url,private_only=private) as pg:
             result=copy_and_verify(pg,records,schema)
             try:

@@ -3,6 +3,8 @@ from pathlib import Path
 import ast
 import unittest
 
+
+from tests import signed_in  # noqa: F401
 ROOT=Path(__file__).resolve().parents[1]
 
 
@@ -22,10 +24,10 @@ class IssueCenterAPITests(unittest.TestCase):
             'DATA_DIR / "feedback_uploads"',
             'Resolved reports are read-only.',
             'def _cached_home_briefing(',
-            'request.args.get("lite") == "1"',
             'if "report_issue" not in data[role]',
         ):
             self.assertIn(token,source)
+        self.assertIn('request.args.get("lite") == "1"',(ROOT/'api/routes/case_queries.py').read_text(encoding='utf-8'))
         self.assertIn('def api_bot_feedback_mine():',(ROOT/'api/routes/my_reports.py').read_text(encoding='utf-8'))
         self.assertNotIn('def _notify_feedback_reporter(',source)
         self.assertNotIn('text="Reply from Kurtex support:',source)
@@ -42,7 +44,7 @@ class IssueCenterAPITests(unittest.TestCase):
         self.assertIn('app.add_handler(get_alert_broadcast_conversation())',bot)
         self.assertIn('app.add_handler(get_report_conversation())',bot)
         self.assertIn('def get_alert_broadcast_conversation()',handler)
-        self.assertIn('get_user(user.id)',handler)
+        self.assertIn('get_user, user.id',handler)
 
 
 if __name__=='__main__':
