@@ -3,7 +3,7 @@ import unicodedata
 Kurtex Bot API service.
 Case data, authentication, AI and reporting endpoints; no desktop/mobile application.
 """
-import base64, csv, hashlib, hmac, io, json, logging, os, re, secrets, time, uuid, urllib.parse, urllib.request
+import base64, csv, hashlib, hmac, io, json, logging, os, re, secrets, sys, time, uuid, urllib.parse, urllib.request
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -37,6 +37,10 @@ except ImportError:
             return lambda fn: fn
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
+# The website runs in a process of its own. Without this its warnings arrive without a level,
+# and every reader of the logs takes them for errors.
+if "gunicorn" in sys.modules and not logging.getLogger().handlers:
+    logging.basicConfig(format="%(asctime)s - %(levelname)s - %(message)s", level=logging.WARNING)
 logger = logging.getLogger(__name__)
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -6966,9 +6970,10 @@ def api_dashboard_release_plan(plan_id):
     return jsonify({"ok": True}) if release_plans.save(DATA_DIR, note, when, "", plan_id) else gone
 
 
-@app.route("/api/dashboard/releases/<int:release_id>", methods=["DELETE"])
+@app.route("/api/dashboard/releases/<int:release_id>", methods=["PATCH", "DELETE"])
 def api_dashboard_release_note(release_id):
-    """Remove an update, and the notification about it, for everyone."""
+    """Correct a published update quietly, or remove it. Both reach the notification about it, too."""
+    from backend.storage import release_plans
     from backend.storage.user_store import get_user
     actor = session.get("user") or {}
     if not actor.get("id"):
@@ -6979,18 +6984,32 @@ def api_dashboard_release_note(release_id):
     stored = get_user(int(actor["id"]))
     if not stored or _website_role(stored.get("role")) != "developer":
         return jsonify({"error": "Developer access required."}), 403
+    note = None
+    if request.method == "PATCH":
+        payload = request.get_json(silent=True)
+        note, wrong = _release_note(payload if isinstance(payload, dict) else {})
+        if wrong:
+            return jsonify({"error": wrong}), 400
     with kurtex_db.write_tx(DATA_DIR) as conn:
         row = conn.execute("SELECT title,created_at FROM dashboard_release_notes WHERE id=?", (release_id,)).fetchone()
         if not row:
             return jsonify({"error": "That update is already gone."}), 404
-        conn.execute("DELETE FROM dashboard_release_notes WHERE id=?", (release_id,))
-        conn.execute("UPDATE bot_feedback SET fixed_in='' WHERE fixed_in=?", (str(release_id),))
+        if note:
+            conn.execute("UPDATE dashboard_release_notes SET version=?,title=?,body=? WHERE id=?", (note["version"], note["title"], note["body"], release_id))
+        else:
+            conn.execute("DELETE FROM dashboard_release_notes WHERE id=?", (release_id,))
+            conn.execute("UPDATE bot_feedback SET fixed_in='' WHERE fixed_in=?", (str(release_id),))
         # Notifications from before they carried the update's id match by title.
         title = "Kurtex update: " + str(row["title"])[:75]
-        for note in conn.execute("SELECT id,data_json FROM notifications WHERE data_json LIKE '%release_update%'").fetchall():
-            data = json.loads(note["data_json"])
+        for alert in conn.execute("SELECT id,data_json FROM notifications WHERE data_json LIKE '%release_update%'").fetchall():
+            data = json.loads(alert["data_json"])
             if data.get("type") == "release_update" and (data.get("report_id") == f"release-{release_id}" or (not data.get("report_id") and data.get("title") == title)):
-                conn.execute("DELETE FROM notifications WHERE id=?", (note["id"],))
+                if not note:
+                    conn.execute("DELETE FROM notifications WHERE id=?", (alert["id"],))
+                    continue
+                # Read stays read: nobody is told a second time.
+                data.update(release_plans.notice(note["title"], note["body"]))
+                conn.execute("UPDATE notifications SET data_json=? WHERE id=?", (json.dumps(data, ensure_ascii=False, separators=(",", ":")), alert["id"]))
     return jsonify({"ok": True})
 
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import warnings
 import os
 import re
 import signal
@@ -108,6 +109,8 @@ logger = logging.getLogger(__name__)
 _BOT_STARTED_AT = datetime.now(timezone.utc)
 _BOT_RUNTIME = {"updates_processed": 0, "callbacks_processed": 0, "last_update_at": None}
 
+# Known and wanted: these conversations follow a person, not one message.
+warnings.filterwarnings("ignore", message=r"If 'per_message=False'")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("apscheduler.executors.default").setLevel(logging.WARNING)
 

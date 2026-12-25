@@ -69,6 +69,11 @@ def _insert(conn, note: dict, author: str):
     return release_id, my_reports.link_fixed(conn, release_id, note["fixed"])
 
 
+def notice(title: str, body: str) -> dict:
+    """What the bell says about a post."""
+    return {"title": "Kurtex update: " + title[:75], "message": body[:160]}
+
+
 def _tell(release_id: int, note: dict, fixed_people: dict) -> None:
     from backend.storage import feedback_store
     from backend.storage.user_store import get_all_user_dicts
@@ -78,7 +83,7 @@ def _tell(release_id: int, note: dict, fixed_people: dict) -> None:
             feedback_store.notify_feedback_users(people[:1], title="Your report was fixed", message="In the update: " + note["title"], feedback_id=fid, kind="issue_fixed")
             told.update(people[:1])
         feedback_store.notify_feedback_users([u["id"] for u in get_all_user_dicts() if int(u["id"]) not in told],
-                                             title="Kurtex update: " + note["title"][:75], message=note["body"][:160], feedback_id=f"release-{release_id}", kind="release_update")
+                                             **notice(note["title"], note["body"]), feedback_id=f"release-{release_id}", kind="release_update")
     except Exception:
         logger.exception("Unable to send release update notifications")
 

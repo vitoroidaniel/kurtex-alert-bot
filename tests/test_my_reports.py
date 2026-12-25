@@ -191,6 +191,24 @@ class Plans(unittest.TestCase):
         self.assertEqual(self.change(plan, method="DELETE").status_code, 200)
         self.assertEqual((self.feed()["planned"], self.change(plan, method="DELETE").status_code), ([], 404))
 
+    def test_a_published_post_is_corrected_quietly(self):
+        made = self.add().get_json()["id"]
+        path = f"/api/dashboard/releases/{made}"
+        with db.write_tx(server.DATA_DIR) as conn:
+            conn.execute("UPDATE notifications SET seen=1 WHERE user_key=?", (str(ANNA),))
+        new = {"title": "Better photos everywhere", "body": "Fixed: Photos open in full size.", "version": "12"}
+        self.assertEqual(self.call(ANNA, "PATCH", path, json=new).status_code, 403)
+        self.assertEqual(self.call(DEV, "PATCH", path, json={**new, "title": "no"}).status_code, 400)
+        self.assertEqual(self.call(DEV, "PATCH", path, json=new).status_code, 200)
+        item = self.feed(ANNA)["items"][0]
+        self.assertEqual({k: item[k] for k in new}, new)
+        # The same notification with the new words; what was read stays read.
+        self.assertEqual((tuple(self.bells(ANNA, "release_update")), tuple(self.bells(BEN, "release_update"))), ((1, 1), (1, 0)))
+        with db.read_conn(server.DATA_DIR) as conn:
+            self.assertIn("Better photos everywhere", conn.execute("SELECT data_json FROM notifications WHERE user_key=?", (str(BEN),)).fetchone()[0])
+        self.assertEqual(self.call(DEV, "DELETE", path).status_code, 200)
+        self.assertEqual((self.call(DEV, "PATCH", path, json=new).status_code, self.bells(BEN, "release_update")["n"]), (404, 0))
+
     def test_refused(self):
         for when in (later(hours=-1), "tomorrow", "2099-01-01T10:00:00Z", "2027-01-01T10:00"):
             self.assertEqual(self.add(publish_at=when).status_code, 400, when)
