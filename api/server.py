@@ -6898,15 +6898,24 @@ def api_dashboard_release_notes():
         version = str(payload.get("version") or "").strip()
         if not (5 <= len(title) <= 120 and 5 <= len(body) <= 4000 and len(version) <= 45):
             return jsonify({"error": "Title must be 5–120 characters; notes 5–4000; version 45 max."}), 400
+        fixed = payload.get("fixed") or []
+        if not isinstance(fixed, list) or len(fixed) > 50:
+            return jsonify({"error": "Choose up to 50 reports."}), 400
+        from backend.storage import my_reports
         author = str(stored.get("name") or stored.get("first_name") or stored.get("username") or actor["id"])[:120]
         with kurtex_db.write_tx(DATA_DIR) as conn:
             cursor = conn.execute("INSERT INTO dashboard_release_notes(version,title,body,created_by,created_at) VALUES(?,?,?,?,?)",
                 (version, title, body, author, datetime.now(timezone.utc).isoformat()))
             release_id = cursor.lastrowid
+            fixed_people = my_reports.link_fixed(conn, release_id, fixed)
         try:
             from backend.storage import feedback_store
+            told = set()
+            for fid, people in fixed_people.items():
+                feedback_store.notify_feedback_users(people[:1], title="Your report was fixed", message="In the update: " + title[:120], feedback_id=fid, kind="issue_fixed")
+                told.update(people[:1])
             feedback_store.notify_feedback_users(
-                [u["id"] for u in get_all_user_dicts()],
+                [u["id"] for u in get_all_user_dicts() if int(u["id"]) not in told],
                 title="Kurtex update: " + title[:75], message=body[:160],
                 feedback_id=f"release-{release_id}", kind="release_update")
         except Exception:
@@ -6914,7 +6923,9 @@ def api_dashboard_release_notes():
         return jsonify({"ok": True, "id": release_id}), 201
     with kurtex_db.read_conn(DATA_DIR) as conn:
         rows = conn.execute("SELECT id,version,title,body,created_by,created_at FROM dashboard_release_notes ORDER BY id DESC LIMIT 30").fetchall()
-    return jsonify({"items": [dict(row) for row in rows], "can_publish": is_dev})
+    from backend.storage import my_reports
+    mine = my_reports.fixed_for(int(actor["id"]))
+    return jsonify({"items": [{**dict(row), "fixed": mine.get(str(row["id"]), [])} for row in rows], "can_publish": is_dev})
 
 
 @app.route("/api/dashboard/releases/<int:release_id>", methods=["DELETE"])
@@ -6935,6 +6946,7 @@ def api_dashboard_release_note(release_id):
         if not row:
             return jsonify({"error": "That update is already gone."}), 404
         conn.execute("DELETE FROM dashboard_release_notes WHERE id=?", (release_id,))
+        conn.execute("UPDATE bot_feedback SET fixed_in='' WHERE fixed_in=?", (str(release_id),))
         # Notifications from before they carried the update's id match by title.
         title = "Kurtex update: " + str(row["title"])[:75]
         for note in conn.execute("SELECT id,data_json FROM notifications WHERE data_json LIKE '%release_update%'").fetchall():
@@ -7044,16 +7056,9 @@ def api_support_private_note_file(feedback_id,note_id):
         download_name=secure_filename(media["file_name"]) or "attachment",conditional=True)
 
 
-@app.route("/api/bot/feedback/mine", methods=["GET"])
-def api_bot_feedback_mine():
-    from backend.storage import feedback_store
-    from backend.storage.user_store import get_user
-    actor = session.get("user") or {}
-    if not actor.get("id"):
-        return jsonify({"error": "Sign in required."}), 401
-    if not get_user(actor["id"]):
-        return jsonify({"error": "Not authorized."}), 403
-    return jsonify({"items": feedback_store.list_my_feedback(int(actor["id"]), limit=30)})
+# The reporter's own side: unread, reopen, edit, withdraw, known problems.
+from api.routes.my_reports import register as _register_my_reports
+api_bot_feedback_mine = _register_my_reports(app, lambda: _feedback_csrf_error(), lambda: _user_chats(), _website_role, logger)
 
 
 @app.route("/api/bot/feedback/<feedback_id>/messages", methods=["GET", "POST"])
@@ -7065,7 +7070,8 @@ def api_bot_feedback_messages(feedback_id):
     if denied:
         return denied
     if request.method == "GET":
-        return jsonify({"items": feedback_store.list_feedback_messages(feedback_id),
+        from backend.storage import my_reports
+        return jsonify({"items": feedback_store.list_feedback_messages(feedback_id), "events": my_reports.list_events(feedback_id),
                         "locked": item["status"] == "resolved"})
     csrf = _feedback_csrf_error()
     if csrf:
@@ -7077,6 +7083,9 @@ def api_bot_feedback_messages(feedback_id):
     form = request.form if is_multipart else (request.get_json(silent=True) or {})
     if not isinstance(form, dict) and not is_multipart:
         return jsonify({"error": "Invalid message."}), 400
+    # In "My reports" a developer writes as the person who sent the report, not as the team.
+    if form.get("as") == "reporter" and int(item["user_id"]) == int((session.get("user") or {}).get("id") or 0):
+        role = "reporter"
     message = str(form.get("message") or "").strip()
     uploaded = request.files.get("file")
     if len(message) > 3000 or (not message and not uploaded):
@@ -7136,6 +7145,8 @@ def api_bot_feedback_messages(feedback_id):
         if upload_path:
             upload_path.unlink(missing_ok=True)
         raise
+    if uploaded and not message and form.get("quiet") == "1":  # more files of the message before
+        return jsonify({"ok": True, "item": saved})
     try:
         if role == "manager":
             targets = [item["user_id"]]
@@ -7250,7 +7261,7 @@ def api_bot_feedback_list():
                 user_role=str(user.get("role") or "agent"),
                 category=category, message=message,
                 diagnostics={key: str(value)[:300] for key, value in (payload.get("diagnostics") or {}).items()
-                             if key in ("page", "browser", "platform", "screen", "dashboard_version")}
+                             if key in ("page", "chat", "browser", "platform", "screen", "dashboard_version")}
                 if isinstance(payload.get("diagnostics"), dict) else {},
             )
         except ValueError as exc:
@@ -7302,6 +7313,10 @@ def api_bot_feedback_item(feedback_id):
     internal_note = payload.get("internal_note")
     resolution_reason = payload.get("resolution_reason")
     assigned_to = payload.get("assigned_to")
+    known_title = payload.get("known_title")
+    if known_title is not None and not (isinstance(known_title, str) and (not known_title.strip() or 5 <= len(known_title.strip()) <= 120)):
+        return jsonify({"error": "Describe the problem in 5 to 120 characters."}), 400
+    before = feedback_store.get_feedback(feedback_id)
     if assigned_to is not None:
         from backend.storage.user_store import get_all_user_dicts
         valid = {str(u["id"]) for u in get_all_user_dicts()
@@ -7323,6 +7338,8 @@ def api_bot_feedback_item(feedback_id):
             resolution_reason=resolution_reason,
             assigned_to=assigned_to,
             resolved_by=str(actor_name),
+            actor_id=str(actor["id"]),
+            known_title=known_title,
         )
     except ValueError as exc:
         msg = str(exc)
@@ -7333,11 +7350,19 @@ def api_bot_feedback_item(feedback_id):
     # Dashboard-only reports: never send status updates through the Telegram bot.
     notified = False
     try:
-        feedback_store.notify_feedback_users(
-            [updated["user_id"]], title="Report status updated",
-            message=f"Your report is now {updated['status'].replace('_', ' ')}.",
-            feedback_id=feedback_id, kind="issue_status",
-        )
+        # Assigning it or listing it as known is not news for the person who sent it.
+        if before and before["status"] != updated["status"]:
+            feedback_store.notify_feedback_users(
+                [updated["user_id"]], title="Report status updated",
+                message=f"Your report is now {updated['status'].replace('_', ' ')}.",
+                feedback_id=feedback_id, kind="issue_status",
+            )
+            if updated["status"] == "resolved" and updated["known_title"]:
+                from backend.storage import my_reports
+                feedback_store.notify_feedback_users(
+                    my_reports.followers(feedback_id), title="A known problem is solved",
+                    message=updated["known_title"], feedback_id="", kind="issue_known",
+                )
     except Exception:
         logger.exception("Unable to publish issue status notification")
     return jsonify({

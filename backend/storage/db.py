@@ -364,11 +364,34 @@ def _migrate_legacy_json(conn: sqlite3.Connection, data_dir: Path) -> None:
 
 def _migrate_bot_feedback_columns(conn: sqlite3.Connection) -> None:
     """Add private notes and resolution reason to existing volumes, without data loss."""
+    from backend.core.app_time import utc_now
     existing = {str(row["name"]) for row in conn.execute("PRAGMA table_info(bot_feedback)")}
     for name in ("internal_note", "resolution_reason", "diagnostics", "assigned_to", "resolved_at"):
         if name not in existing:
             default = "'{ }'".replace(" ", "") if name == "diagnostics" else "''"
             conn.execute(f"ALTER TABLE bot_feedback ADD COLUMN {name} TEXT NOT NULL DEFAULT {default}")
+    for name in ("reporter_seen_at", "hidden_at", "known_title", "fixed_in"):
+        if name not in existing:
+            conn.execute(f"ALTER TABLE bot_feedback ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+            if name == "reporter_seen_at":  # reports from before this count as read
+                conn.execute("UPDATE bot_feedback SET reporter_seen_at=?", (utc_now().isoformat(),))
+    conn.execute("""CREATE TABLE IF NOT EXISTS bot_feedback_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        feedback_id TEXT NOT NULL REFERENCES bot_feedback(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        actor_id TEXT NOT NULL DEFAULT '',
+        actor_name TEXT NOT NULL DEFAULT '',
+        by_team INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_events ON bot_feedback_events(feedback_id, created_at)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS bot_feedback_followers (
+        feedback_id TEXT NOT NULL REFERENCES bot_feedback(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(feedback_id, user_id)
+    )""")
     conn.execute("""CREATE TABLE IF NOT EXISTS bot_feedback_messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         feedback_id TEXT NOT NULL,
@@ -834,6 +857,17 @@ def get_events_since(cursor: int, limit: int = 120, data_dir: Path | str | None 
 
 
 
+def _upgrade_feedback_only(conn: sqlite3.Connection) -> None:
+    """Adds what Bugs & Updates needs to a current database. All of it or nothing, and no other table is touched."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _migrate_bot_feedback_columns(conn)
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
 def _ensure_schema(data_dir: Path | str | None = None, *, force_migrations: bool = False) -> tuple[sqlite3.Connection, Path]:
     d = get_data_dir(data_dir)
     db_path = d / "kurtex.sqlite3"
@@ -864,6 +898,8 @@ def _ensure_schema(data_dir: Path | str | None = None, *, force_migrations: bool
                             and meta_rows.get("live_board_normalized_v1") == "1"
                             and meta_rows.get("live_board_schema_version") == _LIVE_BOARD_SCHEMA_VERSION
                         ):
+                            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_feedback_followers'").fetchone():
+                                _upgrade_feedback_only(conn)
                             _INITIALIZED_DBS.add(resolved)
                             return conn, d
                     except sqlite3.Error:

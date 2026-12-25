@@ -42,6 +42,8 @@ def _row_to_dict(row) -> dict:
         "resolution_reason": str(row["resolution_reason"] or ""),
         "resolved_by": str(row["resolved_by"] or ""),
         "resolved_at": str(row["resolved_at"] or ""),
+        "known_title": str(row["known_title"] or ""),
+        "fixed_in": str(row["fixed_in"] or ""),
         "created_at": str(row["created_at"] or ""),
         "updated_at": str(row["updated_at"] or ""),
     }
@@ -150,7 +152,8 @@ def list_feedback(status: Optional[str] = None, limit: int = 200) -> dict:
             ).fetchall()
         ver_row = conn.execute("SELECT value FROM meta WHERE key='feedback_version'").fetchone()
         ver = int(ver_row["value"]) if ver_row else 1
-    return {"items": [_row_to_dict(r) for r in rows], "counts": counts, "version": ver}
+        people = {r["feedback_id"]: int(r["n"]) for r in conn.execute("SELECT feedback_id,COUNT(*) AS n FROM bot_feedback_followers GROUP BY feedback_id")}
+    return {"items": [{**_row_to_dict(r), "followers": people.get(str(r["id"]), 0)} for r in rows], "counts": counts, "version": ver}
 
 
 def update_feedback(
@@ -162,6 +165,8 @@ def update_feedback(
     resolution_reason: Optional[str] = None,
     assigned_to: Optional[str] = None,
     resolved_by: Optional[str] = None,
+    actor_id: str = "",
+    known_title: Optional[str] = None,
 ) -> Optional[dict]:
     """Updates are atomic, and resolution permanently locks the report."""
     fid = (feedback_id or "").strip()
@@ -188,12 +193,21 @@ def update_feedback(
         resolver = actor if new_status == "resolved" else ("" if current["status"] == "resolved" else current["resolved_by"])
         resolved_at = (now if new_status == "resolved" and current["status"] != "resolved"
                        else current["resolved_at"] if new_status == "resolved" else "")
+        known = current["known_title"] if known_title is None else str(known_title).strip()[:120]
         conn.execute(
             """UPDATE bot_feedback
-               SET status=?, admin_note=?, internal_note=?, resolution_reason=?, resolved_by=?, resolved_at=?, updated_at=?, assigned_to=?
+               SET status=?, admin_note=?, internal_note=?, resolution_reason=?, resolved_by=?, resolved_at=?, updated_at=?, assigned_to=?, known_title=?
                WHERE id=?""",
-            (new_status, public_message, private_notes, reason, resolver, resolved_at, now, assignee, fid),
+            (new_status, public_message, private_notes, reason, resolver, resolved_at, now, assignee, known, fid),
         )
+        if new_status != current["status"]:
+            from backend.storage.my_reports import add_event
+            was_closed = current["status"] == "resolved"
+            if was_closed:  # an update can no longer claim to have fixed it
+                conn.execute("UPDATE bot_feedback SET fixed_in='' WHERE id=?", (fid,))
+            add_event(conn, fid, "reopened" if was_closed else {"open": "waiting"}.get(new_status, new_status), note=reason if new_status == "resolved" else "",
+                      actor_id=actor_id, actor_name=str(resolved_by or ""), team=True, at=now)
+            conn.execute("UPDATE bot_feedback SET hidden_at='' WHERE id=?", (fid,))
         db.bump_version(conn, "feedback_version")
         updated = conn.execute("SELECT * FROM bot_feedback WHERE id=?", (fid,)).fetchone()
         return _row_to_dict(updated) if updated else None
@@ -215,7 +229,8 @@ def delete_feedback(feedback_id: str) -> bool:
         files = [str(r["local_file_key"]) for r in conn.execute(
             "SELECT local_file_key FROM bot_feedback_messages WHERE feedback_id=?", (fid,)
         ).fetchall()]
-        conn.execute("DELETE FROM bot_feedback_messages WHERE feedback_id=?", (fid,))
+        for table in ("bot_feedback_messages", "bot_feedback_events", "bot_feedback_followers"):
+            conn.execute(f"DELETE FROM {table} WHERE feedback_id=?", (fid,))
         cur = conn.execute("DELETE FROM bot_feedback WHERE id=?", (fid,))
         if cur.rowcount == 0:
             return False
@@ -300,7 +315,7 @@ def add_feedback_message(
              str(telegram_file_id or "")[:400], str(file_name or "")[:160],
              str(mime_type or "")[:100], ts, str(local_file_key or "")[:130]),
         )
-        conn.execute("UPDATE bot_feedback SET updated_at=? WHERE id=?", (ts, feedback_id))
+        conn.execute("UPDATE bot_feedback SET updated_at=?, hidden_at='' WHERE id=?", (ts, feedback_id))
         db.bump_version(conn, "feedback_version")
         return {"id": cursor.lastrowid, "feedback_id": feedback_id, "author_name": author_name[:120],
                 "sender_role": sender_role, "message": body, "media_type": kind,

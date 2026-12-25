@@ -13,7 +13,6 @@ class IssueCenterAPITests(unittest.TestCase):
         for token in (
             'def api_bot_feedback_list():',
             '@app.route("/api/bot/feedback", methods=["GET", "POST"])',
-            'def api_bot_feedback_mine():',
             'def api_bot_feedback_messages(feedback_id):',
             'def api_bot_feedback_media(feedback_id, message_id):',
             'def _feedback_thread_access(feedback_id: str):',
@@ -27,6 +26,7 @@ class IssueCenterAPITests(unittest.TestCase):
             'if "report_issue" not in data[role]',
         ):
             self.assertIn(token,source)
+        self.assertIn('def api_bot_feedback_mine():',(ROOT/'api/routes/my_reports.py').read_text(encoding='utf-8'))
         self.assertNotIn('def _notify_feedback_reporter(',source)
         self.assertNotIn('text="Reply from Kurtex support:',source)
 
