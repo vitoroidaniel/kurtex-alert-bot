@@ -5,6 +5,28 @@ from backend.storage.unit_tags import has_unit, unit_tags
 
 
 def register(app, logger, DataUnavailable, _current_allowed_pages, valid_date, load_cases, chicago_date_str, is_testing, chicago_now, _home_case_attention, case_local_date, today_str, week_start_str, is_history_test_case, _cached_case_intelligence_tags, serialize_case, _ki_case_id, agent_person):
+    known = {}
+
+    def problem_of(case):
+        """The problem category of a case. Reading it from the text takes a moment, so it is kept until the case changes."""
+        from api.server import _request_issue_categories, _resolve_case_category
+        if case.get("issue_category"):
+            return str(case["issue_category"]).strip()
+        key, stamp = str(case.get("id")), (case.get("updated_at"), len(case.get("workspace_notes") or []), tuple(_request_issue_categories()))
+        found = known.get(key)
+        if not found or found[0] != stamp:
+            if len(known) > 20000:
+                known.clear()
+            found = known[key] = (stamp, _resolve_case_category(case)[0])
+        return found[1]
+
+    @app.route("/api/cases/categories")
+    def api_case_categories():
+        if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
+        if "cases" not in _current_allowed_pages(): return jsonify({"error": "You do not have access to Cases."}), 403
+        from api.server import _request_issue_categories
+        return jsonify(categories=_request_issue_categories())
+
     @app.route("/api/cases")
     def api_cases():
         if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
@@ -88,7 +110,14 @@ def register(app, logger, DataUnavailable, _current_allowed_pages, valid_date, l
                 cases = [c for c in cases if str(c.get("vehicle_type") or "").lower() == equipment]
             status_f = request.args.get("status","").strip().lower()
             if status_f:
-                cases = [c for c in cases if (c.get("status") or "").lower() == status_f]
+                # Every list shows "assigned" as Open: somebody has it, the report is still missing.
+                wanted = {"open", "assigned"} if status_f == "open" else {status_f}
+                cases = [c for c in cases if (c.get("status") or "").lower() in wanted]
+            if request.args.get("hide") == "missed":
+                cases = [c for c in cases if c.get("status") != "missed"]
+            category = request.args.get("category", "").strip()[:120]
+            if category:
+                cases = [c for c in cases if problem_of(c) == category]
             if search:
                 # Search across history; include AI retrieval aliases and fuzzy fault wording
                 # only when explicitly requested. The matching is deterministic and never

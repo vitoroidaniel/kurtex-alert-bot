@@ -7114,6 +7114,8 @@ def api_support_private_note_file(feedback_id,note_id):
 
 
 # The reporter's own side: unread, reopen, edit, withdraw, known problems.
+from api.routes.home import register as _register_home
+api_home_overview = _register_home(app, _sys.modules[__name__])
 from api.routes.my_reports import register as _register_my_reports
 api_bot_feedback_mine = _register_my_reports(app, lambda: _feedback_csrf_error(), lambda: _user_chats(), _website_role, logger)
 
