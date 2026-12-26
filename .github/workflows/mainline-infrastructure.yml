@@ -61,6 +61,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_parts_fleet_costs.py' -v
           python -m unittest discover -s tests -p 'test_native_features_postgres.py' -v
           python -m unittest discover -s tests -p 'test_native_ai_postgres.py' -v
+          python -m unittest discover -s tests -p 'test_desktop_contract.py' -v
       - name: Transactional expense write rehearsal
         run: python -m backend.infrastructure.expense_write_rehearsal
 

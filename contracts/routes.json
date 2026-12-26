@@ -1,0 +1,716 @@
+{
+  "/api/agent": [
+    "GET"
+  ],
+  "/api/agents": [
+    "GET"
+  ],
+  "/api/agents/*/cases": [
+    "GET"
+  ],
+  "/api/ai/chat": [
+    "POST"
+  ],
+  "/api/ai/chats": [
+    "GET",
+    "POST"
+  ],
+  "/api/ai/chats/*": [
+    "DELETE",
+    "GET",
+    "PATCH"
+  ],
+  "/api/ai/chats/*/context": [
+    "PATCH"
+  ],
+  "/api/ai/chats/*/feedback": [
+    "POST"
+  ],
+  "/api/ai/chats/*/files": [
+    "POST"
+  ],
+  "/api/ai/chats/*/files/*": [
+    "DELETE",
+    "GET"
+  ],
+  "/api/ai/chats/*/files/*/transcript": [
+    "GET",
+    "PATCH",
+    "POST"
+  ],
+  "/api/ai/chats/*/suggestions": [
+    "POST"
+  ],
+  "/api/ai/feedback": [
+    "GET"
+  ],
+  "/api/ai/fleet-knowledge": [
+    "GET",
+    "POST"
+  ],
+  "/api/ai/fleet-knowledge/import-csv": [
+    "POST"
+  ],
+  "/api/ai/knowledge": [
+    "GET",
+    "POST"
+  ],
+  "/api/ai/knowledge/*": [
+    "DELETE",
+    "PUT"
+  ],
+  "/api/ai/knowledge/*/file": [
+    "GET",
+    "POST"
+  ],
+  "/api/ai/knowledge/analytics": [
+    "GET"
+  ],
+  "/api/ai/knowledge/options": [
+    "GET"
+  ],
+  "/api/ai/knowledge/reindex": [
+    "POST"
+  ],
+  "/api/ai/knowledge/tags": [
+    "POST"
+  ],
+  "/api/ai/knowledge/upload": [
+    "POST"
+  ],
+  "/api/ai/learning": [
+    "GET"
+  ],
+  "/api/ai/learning/*": [
+    "PATCH"
+  ],
+  "/api/ai/learning/import": [
+    "POST"
+  ],
+  "/api/ai/related_cases": [
+    "POST"
+  ],
+  "/api/ai/settings": [
+    "GET",
+    "PUT"
+  ],
+  "/api/ai/status": [
+    "GET"
+  ],
+  "/api/ai/test": [
+    "POST"
+  ],
+  "/api/avatar/*": [
+    "GET"
+  ],
+  "/api/bot/feedback": [
+    "GET",
+    "POST"
+  ],
+  "/api/bot/feedback/*": [
+    "DELETE",
+    "PATCH",
+    "POST"
+  ],
+  "/api/bot/feedback/*/media/*": [
+    "GET"
+  ],
+  "/api/bot/feedback/*/messages": [
+    "GET",
+    "POST"
+  ],
+  "/api/bot/feedback/*/own/*": [
+    "POST"
+  ],
+  "/api/bot/feedback/known": [
+    "GET"
+  ],
+  "/api/bot/feedback/mine": [
+    "GET"
+  ],
+  "/api/bot/feedback/unread": [
+    "GET"
+  ],
+  "/api/bot/health": [
+    "GET"
+  ],
+  "/api/case": [
+    "GET"
+  ],
+  "/api/case-summary": [
+    "GET"
+  ],
+  "/api/cases": [
+    "GET"
+  ],
+  "/api/cases/*/media/*": [
+    "GET"
+  ],
+  "/api/cases/categories": [
+    "GET"
+  ],
+  "/api/comparison": [
+    "GET"
+  ],
+  "/api/dashboard/releases": [
+    "GET",
+    "POST"
+  ],
+  "/api/dashboard/releases/*": [
+    "DELETE",
+    "PATCH"
+  ],
+  "/api/dashboard/releases/planned/*": [
+    "DELETE",
+    "PATCH"
+  ],
+  "/api/dashboard/support-insights": [
+    "POST"
+  ],
+  "/api/dashboard/support/*/private-notes": [
+    "GET",
+    "POST"
+  ],
+  "/api/dashboard/support/*/private-notes/*": [
+    "PATCH"
+  ],
+  "/api/dashboard/support/*/private-notes/*/file": [
+    "GET"
+  ],
+  "/api/developer/database": [
+    "POST"
+  ],
+  "/api/developer/operations": [
+    "GET"
+  ],
+  "/api/developer/permissions": [
+    "GET",
+    "PUT"
+  ],
+  "/api/developer/security": [
+    "POST"
+  ],
+  "/api/developer/status": [
+    "GET"
+  ],
+  "/api/developer/test/telegram": [
+    "POST"
+  ],
+  "/api/developer/users": [
+    "GET",
+    "POST"
+  ],
+  "/api/developer/users/*": [
+    "DELETE",
+    "PATCH"
+  ],
+  "/api/developer/users/*/cases": [
+    "GET",
+    "POST"
+  ],
+  "/api/export": [
+    "GET"
+  ],
+  "/api/fleet": [
+    "GET"
+  ],
+  "/api/fleet-sheets": [
+    "GET",
+    "POST"
+  ],
+  "/api/fleet-sheets/*": [
+    "GET",
+    "PATCH"
+  ],
+  "/api/fleet-sheets/*/access": [
+    "GET",
+    "PUT"
+  ],
+  "/api/fleet-sheets/*/comments/*": [
+    "DELETE"
+  ],
+  "/api/fleet-sheets/*/conversations": [
+    "GET"
+  ],
+  "/api/fleet-sheets/*/events": [
+    "GET"
+  ],
+  "/api/fleet-sheets/*/export": [
+    "GET"
+  ],
+  "/api/fleet-sheets/*/files": [
+    "GET",
+    "POST"
+  ],
+  "/api/fleet-sheets/*/files/*": [
+    "DELETE",
+    "GET"
+  ],
+  "/api/fleet-sheets/*/folder": [
+    "PUT"
+  ],
+  "/api/fleet-sheets/*/import-xlsx": [
+    "POST"
+  ],
+  "/api/fleet-sheets/*/notes": [
+    "GET",
+    "POST"
+  ],
+  "/api/fleet-sheets/*/notes/*": [
+    "DELETE"
+  ],
+  "/api/fleet-sheets/*/ownership": [
+    "GET",
+    "PUT"
+  ],
+  "/api/fleet-sheets/*/presence": [
+    "POST"
+  ],
+  "/api/fleet-sheets/*/rows/*": [
+    "GET",
+    "POST"
+  ],
+  "/api/fleet-sheets/*/rows/*/files/*": [
+    "DELETE",
+    "GET"
+  ],
+  "/api/fleet-sheets/*/summary": [
+    "GET"
+  ],
+  "/api/fleet-sheets/*/summary-fields": [
+    "PUT"
+  ],
+  "/api/fleet-sheets/*/sync": [
+    "GET"
+  ],
+  "/api/fleet-sheets/access": [
+    "GET",
+    "PUT"
+  ],
+  "/api/fleet-sheets/folders": [
+    "GET",
+    "POST"
+  ],
+  "/api/fleet-sheets/folders/*": [
+    "DELETE",
+    "GET",
+    "PATCH"
+  ],
+  "/api/fleet-sheets/folders/*/ownership": [
+    "GET",
+    "PUT"
+  ],
+  "/api/fleet-sheets/folders/*/sheets": [
+    "GET"
+  ],
+  "/api/fleet-sheets/import-workbook": [
+    "POST"
+  ],
+  "/api/fleet_expenses": [
+    "GET"
+  ],
+  "/api/fleet_expenses/highlights": [
+    "GET"
+  ],
+  "/api/fleet_intelligence": [
+    "GET"
+  ],
+  "/api/frontend/bootstrap": [
+    "GET"
+  ],
+  "/api/home/agent-dashboard": [
+    "GET"
+  ],
+  "/api/home/ai-summary": [
+    "GET"
+  ],
+  "/api/home/briefing": [
+    "GET"
+  ],
+  "/api/home/overview": [
+    "GET"
+  ],
+  "/api/issue_search": [
+    "GET"
+  ],
+  "/api/knowledge_notes": [
+    "GET",
+    "POST"
+  ],
+  "/api/knowledge_notes/*": [
+    "DELETE",
+    "PUT"
+  ],
+  "/api/kurtex_intelligence": [
+    "GET"
+  ],
+  "/api/kurtex_intelligence/state": [
+    "POST"
+  ],
+  "/api/mobile/logout": [
+    "POST"
+  ],
+  "/api/mobile/session": [
+    "GET"
+  ],
+  "/api/mobile/token": [
+    "POST"
+  ],
+  "/api/my_profile": [
+    "GET"
+  ],
+  "/api/notifications": [
+    "GET"
+  ],
+  "/api/notifications/*/seen": [
+    "POST"
+  ],
+  "/api/notifications/delete": [
+    "POST"
+  ],
+  "/api/notifications/seen-all": [
+    "POST"
+  ],
+  "/api/part_cases": [
+    "GET"
+  ],
+  "/api/part_image": [
+    "GET"
+  ],
+  "/api/part_search": [
+    "GET"
+  ],
+  "/api/parts-manual": [
+    "GET",
+    "POST"
+  ],
+  "/api/parts-manual/*": [
+    "DELETE",
+    "GET",
+    "PUT"
+  ],
+  "/api/parts-manual/*/confirm-details": [
+    "POST"
+  ],
+  "/api/parts-manual/*/confirm-identity": [
+    "POST"
+  ],
+  "/api/parts-manual/*/image-feedback": [
+    "POST"
+  ],
+  "/api/parts-manual/*/intelligence": [
+    "GET"
+  ],
+  "/api/parts-manual/*/manual-photos": [
+    "POST"
+  ],
+  "/api/parts-manual/*/reference-photos": [
+    "POST"
+  ],
+  "/api/parts-manual/*/refresh-ai": [
+    "POST"
+  ],
+  "/api/parts-manual/*/similar-cases": [
+    "GET"
+  ],
+  "/api/parts-manual/ai-enrich": [
+    "POST"
+  ],
+  "/api/parts-manual/enrichment-jobs": [
+    "POST"
+  ],
+  "/api/parts-manual/enrichment-jobs/*": [
+    "DELETE",
+    "GET"
+  ],
+  "/api/parts-manual/import-item": [
+    "POST"
+  ],
+  "/api/parts-manual/import-job": [
+    "GET",
+    "POST"
+  ],
+  "/api/parts-manual/import-lock": [
+    "POST"
+  ],
+  "/api/parts-manual/import-sources": [
+    "GET"
+  ],
+  "/api/parts-manual/import-status": [
+    "GET"
+  ],
+  "/api/parts-manual/import-unlock": [
+    "POST"
+  ],
+  "/api/parts-manual/maintenance": [
+    "GET",
+    "POST"
+  ],
+  "/api/parts-manual/maintenance/refresh/*": [
+    "POST"
+  ],
+  "/api/parts-manual/manual-photos/*": [
+    "GET"
+  ],
+  "/api/parts-manual/similar-cases": [
+    "GET"
+  ],
+  "/api/parts-manual/suppliers": [
+    "GET",
+    "PUT"
+  ],
+  "/api/parts-manual/visual-assets/*": [
+    "GET"
+  ],
+  "/api/preferences/home-grid": [
+    "GET",
+    "PUT"
+  ],
+  "/api/preferences/home-notes": [
+    "GET",
+    "PUT"
+  ],
+  "/api/preferences/interface": [
+    "GET",
+    "PUT"
+  ],
+  "/api/preferences/overview": [
+    "GET",
+    "PUT"
+  ],
+  "/api/recurring_problems": [
+    "GET"
+  ],
+  "/api/report": [
+    "GET"
+  ],
+  "/api/report/ai-draft": [
+    "POST"
+  ],
+  "/api/report/pdf": [
+    "GET",
+    "POST"
+  ],
+  "/api/shifts": [
+    "GET",
+    "POST"
+  ],
+  "/api/shifts/*": [
+    "DELETE",
+    "PATCH"
+  ],
+  "/api/shifts/on-duty": [
+    "GET"
+  ],
+  "/api/shifts/users/*": [
+    "PUT"
+  ],
+  "/api/similar_cases": [
+    "GET"
+  ],
+  "/api/smart-lists": [
+    "GET",
+    "POST"
+  ],
+  "/api/smart-lists/*": [
+    "DELETE",
+    "GET",
+    "PATCH",
+    "PUT"
+  ],
+  "/api/smart-lists/*/entries": [
+    "POST"
+  ],
+  "/api/smart-lists/*/entries/*": [
+    "DELETE",
+    "PUT"
+  ],
+  "/api/smart-lists/*/entries/bulk": [
+    "POST"
+  ],
+  "/api/smart-lists/history": [
+    "GET"
+  ],
+  "/api/stats": [
+    "GET"
+  ],
+  "/api/team-schedule": [
+    "GET"
+  ],
+  "/api/team-schedule/adjustments": [
+    "POST"
+  ],
+  "/api/team-schedule/adjustments/*": [
+    "DELETE",
+    "PUT"
+  ],
+  "/api/team-schedule/audit": [
+    "GET"
+  ],
+  "/api/team-schedule/blocks": [
+    "POST"
+  ],
+  "/api/team-schedule/blocks/*": [
+    "DELETE",
+    "PUT"
+  ],
+  "/api/team-schedule/blocks/bulk": [
+    "POST"
+  ],
+  "/api/team-schedule/payouts": [
+    "GET",
+    "PUT"
+  ],
+  "/api/team-schedule/payouts/bulk": [
+    "POST"
+  ],
+  "/api/team-schedule/payroll-settings": [
+    "GET",
+    "PUT"
+  ],
+  "/api/team-schedule/rates": [
+    "DELETE",
+    "PUT"
+  ],
+  "/api/team-schedule/rates/*": [
+    "DELETE",
+    "PUT"
+  ],
+  "/api/team-schedule/year-counts": [
+    "GET"
+  ],
+  "/api/trends": [
+    "GET"
+  ],
+  "/api/unit": [
+    "GET"
+  ],
+  "/api/web/exchange": [
+    "POST"
+  ],
+  "/api/workspace/agents": [
+    "GET"
+  ],
+  "/api/workspace/agents/*/recent-actions": [
+    "GET"
+  ],
+  "/api/workspace/board": [
+    "GET"
+  ],
+  "/api/workspace/board/clear": [
+    "POST"
+  ],
+  "/api/workspace/board/close-all": [
+    "POST"
+  ],
+  "/api/workspace/cases": [
+    "POST"
+  ],
+  "/api/workspace/cases/*": [
+    "DELETE",
+    "PATCH"
+  ],
+  "/api/workspace/cases/*/ai-insights": [
+    "GET"
+  ],
+  "/api/workspace/cases/*/attachments": [
+    "POST"
+  ],
+  "/api/workspace/cases/*/attachments/*": [
+    "DELETE",
+    "GET",
+    "PATCH"
+  ],
+  "/api/workspace/cases/*/attachments/*/versions": [
+    "POST"
+  ],
+  "/api/workspace/cases/*/attachments/*/versions/*": [
+    "GET"
+  ],
+  "/api/workspace/cases/*/attachments/bulk": [
+    "POST"
+  ],
+  "/api/workspace/cases/*/attachments/direct/finish": [
+    "POST"
+  ],
+  "/api/workspace/cases/*/attachments/direct/start": [
+    "POST"
+  ],
+  "/api/workspace/cases/*/telegram-media/*": [
+    "DELETE"
+  ],
+  "/api/workspace/cases/bulk": [
+    "POST"
+  ],
+  "/api/workspace/categories": [
+    "DELETE",
+    "GET",
+    "PATCH",
+    "POST",
+    "PUT"
+  ],
+  "/api/workspace/expense-types": [
+    "DELETE",
+    "GET",
+    "PATCH",
+    "POST",
+    "PUT"
+  ],
+  "/api/workspace/history": [
+    "GET"
+  ],
+  "/api/workspace/lanes": [
+    "DELETE",
+    "GET",
+    "PATCH",
+    "POST"
+  ],
+  "/api/workspace/lanes/*": [
+    "DELETE",
+    "PATCH"
+  ],
+  "/api/workspace/lanes/restore": [
+    "POST"
+  ],
+  "/api/workspace/order": [
+    "GET",
+    "PUT"
+  ],
+  "/api/workspace/order/reset": [
+    "POST"
+  ],
+  "/api/workspace/preferences": [
+    "GET",
+    "PUT"
+  ],
+  "/api/workspace/presence": [
+    "GET",
+    "POST"
+  ],
+  "/api/workspace/proofs": [
+    "GET"
+  ],
+  "/api/workspace/quick-replies": [
+    "GET",
+    "PUT"
+  ],
+  "/api/workspace/read-state": [
+    "POST"
+  ],
+  "/api/workspace/realtime-ticket": [
+    "POST"
+  ],
+  "/api/workspace/shared-views/*": [
+    "DELETE",
+    "PUT"
+  ],
+  "/api/workspace/shops": [
+    "GET"
+  ],
+  "/api/workspace/stream": [
+    "GET"
+  ],
+  "/api/workspace/version": [
+    "GET"
+  ]
+}
