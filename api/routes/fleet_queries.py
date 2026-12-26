@@ -8,7 +8,7 @@ from backend.storage import db as kurtex_db
 from backend.storage.unit_tags import equipment_map, has_unit, unit_tags
 
 
-def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chicago_now, load_cases, case_local_date, _resolve_case_category, serialize_case, fmt_dt, ai_text=None):
+def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chicago_now, load_cases, case_local_date, _resolve_case_category, serialize_case, fmt_dt, ai_text=None, agent_name=None, case_media=None):
     @app.route("/api/fleet_expenses")
     def api_fleet_expenses():
         if not session.get("user"):return jsonify(error="unauthorized"),401
@@ -104,6 +104,39 @@ def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chi
             raise
         except Exception as e:
             logger.error(f"api_unit error: {e}")
+            return jsonify({"error": "Unable to load data. Please retry."}), 500
+
+
+    studio_cache = {"version": None, "units": {}}
+
+    @app.route("/api/unit/studio")
+    def api_unit_studio():
+        """Unit Studio: cases, costs, invoices, files, shops and drivers of one unit."""
+        if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
+        pages = _current_allowed_pages()
+        if "cases" not in pages: return jsonify(error="forbidden"), 403
+        unit = request.args.get("unit","").strip()[:60]
+        kind = request.args.get("vtype","").strip().lower()
+        if not unit.lstrip("#").strip(): return jsonify({"error":"no unit"}), 400
+        if kind not in ("truck", "trailer", "reefer"): kind = ""
+        from backend.ai.unit_studio import build
+        # Costs are for people who may open Fleet Expenses.
+        money, today = "kurtex_intelligence" in pages, chicago_now().date()
+        try:
+            version = (str(DATA_DIR), kurtex_db.get_version("cases_version", DATA_DIR), today.isoformat())
+            key = (unit.upper(), kind, money)
+            if studio_cache["version"] == version and key in studio_cache["units"]:
+                return jsonify(studio_cache["units"][key])
+            data = build(load_cases(), unit, kind, local_date=case_local_date, today=today, resolver=_resolve_case_category,
+                         person=agent_name or (lambda c: c.get("agent_name")), when=fmt_dt, media=case_media or (lambda c: []), money=money)
+            if studio_cache["version"] != version or len(studio_cache["units"]) > 60:
+                studio_cache.update(version=version, units={})
+            studio_cache["units"][key] = data
+            return jsonify(data)
+        except DataUnavailable:
+            raise
+        except Exception:
+            logger.exception("Unit Studio failed")
             return jsonify({"error": "Unable to load data. Please retry."}), 500
 
 
