@@ -4485,23 +4485,33 @@ def build_kurtex_intelligence(cases):
     """Deterministic evidence engine. AI may explain findings elsewhere, never invent them."""
     cases=[c for c in cases if not is_testing(c)]
     today=chicago_now().date(); resolved={"done","resolved","closed"}
+    # Each date and category is needed several times per case; working them out once keeps this fast.
+    dates={}; categories={}
+    def _date(c):
+        k=id(c)
+        if k not in dates: dates[k]=_ki_date(c)
+        return dates[k]
+    def _category(c):
+        k=id(c)
+        if k not in categories: categories[k]=_ki_category(c)
+        return categories[k]
     def _ki_meta(group_cases):
         open_cnt=sum(1 for gc in group_cases if str(gc.get("status") or "").lower() not in resolved)
-        dates=[_ki_date(gc) for gc in group_cases]
-        latest=max((d for d in dates if d),default=None)
+        days_of=[_date(gc) for gc in group_cases]
+        latest=max((d for d in days_of if d),default=None)
         return open_cnt,(latest.strftime("%b %d") if latest else "")
     recent_start=today-timedelta(days=13); prev_start=today-timedelta(days=27); prev_end=recent_start-timedelta(days=1)
-    recent=[c for c in cases if _ki_date(c) and recent_start<=_ki_date(c)<=today]
-    previous=[c for c in cases if _ki_date(c) and prev_start<=_ki_date(c)<=prev_end]
+    recent=[c for c in cases if _date(c) and recent_start<=_date(c)<=today]
+    previous=[c for c in cases if _date(c) and prev_start<=_date(c)<=prev_end]
     findings=[]; case_tags={}
     def tag(case_ids, label, kind, finding_id):
         for cid in case_ids:
             if cid: case_tags.setdefault(cid,[]).append({"label":label,"kind":kind,"finding_id":finding_id})
-    rc=Counter(_ki_category(c) for c in recent); pc=Counter(_ki_category(c) for c in previous)
+    rc=Counter(_category(c) for c in recent); pc=Counter(_category(c) for c in previous)
     for cat,n in rc.items():
         old=pc.get(cat,0)
         if cat=="Other" or n<3 or n<old+2 or (old and n<old*2): continue
-        related=[c for c in recent if _ki_category(c)==cat]; ids=[_ki_case_id(c) for c in related]
+        related=[c for c in recent if _category(c)==cat]; ids=[_ki_case_id(c) for c in related]
         units=sorted({str(c.get("unit_number") or "").strip() for c in related if str(c.get("unit_number") or "").strip()})
         pct=None if old==0 else round((n-old)/old*100)
         fid="emerging:"+cat.lower().replace(" ","-").replace("&","and").replace("/","-")
@@ -4512,21 +4522,21 @@ def build_kurtex_intelligence(cases):
         tag(ids,"Emerging","emerging",fid)
     by_unit={}
     for c in cases:
-        u=str(c.get("unit_number") or "").strip(); d=_ki_date(c)
+        u=str(c.get("unit_number") or "").strip(); d=_date(c)
         if u and d: by_unit.setdefault(u,[]).append((d,c))
     for unit,rows in by_unit.items():
         rows.sort(key=lambda x:x[0]); unit_recent=[c for d,c in rows if d>=today-timedelta(days=29)]
         if len(unit_recent)>=4:
-            ids=[_ki_case_id(c) for c in unit_recent]; cats=Counter(_ki_category(c) for c in unit_recent if _ki_category(c)!="Other")
+            ids=[_ki_case_id(c) for c in unit_recent]; cats=Counter(_category(c) for c in unit_recent if _category(c)!="Other")
             fid="chronic:"+unit
             open_cnt,latest_dt=_ki_meta(unit_recent)
             findings.append({"id":fid,"type":"chronic_unit","title":f"Unit {unit} has frequent maintenance reports","category":cats.most_common(1)[0][0] if cats else "Multiple systems","severity":"elevated" if len(unit_recent)<6 else "critical","evidence":f"{len(unit_recent)} cases in the last 30 days","summary":f"Unit {unit} has returned {len(unit_recent)} times in the last 30 days. Review its case history for related failures.","case_ids":ids,"units":[unit],"count":len(unit_recent),"open_count":open_cnt,"latest_date":latest_dt})
             tag(ids,"Chronic unit","chronic",fid)
         for i,(d,c) in enumerate(rows):
             if str(c.get("status") or "").lower() in resolved: continue
-            fam=_ki_category(c)
+            fam=_category(c)
             if fam=="Other" or d<today-timedelta(days=30): continue
-            prior=[(pd,p) for pd,p in rows[:i] if str(p.get("status") or "").lower() in resolved and _ki_category(p)==fam and 0<=(d-pd).days<=30]
+            prior=[(pd,p) for pd,p in rows[:i] if str(p.get("status") or "").lower() in resolved and _category(p)==fam and 0<=(d-pd).days<=30]
             if not prior: continue
             pd,prior_case=prior[-1]; days=(d-pd).days; ids=[_ki_case_id(prior_case),_ki_case_id(c)]
             fid="repeat:"+unit+":"+fam.lower().replace(" ","-").replace("/","-")
@@ -4858,12 +4868,37 @@ _case_intelligence_cache = {"signature": None, "tags": {}}
 _case_intelligence_lock = Lock()
 
 
-def _cached_case_intelligence_tags():
-    """Compute fleet intelligence once per case version, not per agent/case."""
+_case_intelligence_refresh = Lock()
+
+
+def _refresh_case_intelligence():
+    try:
+        with app.app_context():
+            _cached_case_intelligence_tags()
+    except Exception:
+        logger.warning("Case hints could not be refreshed", exc_info=True)
+    finally:
+        _case_intelligence_refresh.release()
+
+
+def _cached_case_intelligence_tags(wait=True):
+    """Compute fleet intelligence once per case version, not per agent/case.
+    With wait=False the previous hints are used while new ones are worked out, so opening a case never waits for them."""
     try:
         signature = (str(DATA_DIR), kurtex_db.get_version("cases_version", DATA_DIR))
     except Exception:
         signature = None
+    if not wait and signature is not None:
+        kept, tags = _case_intelligence_cache["signature"], _case_intelligence_cache["tags"]
+        if kept == signature:
+            return tags
+        if kept and kept[0] == signature[0]:
+            if _case_intelligence_refresh.acquire(blocking=False):
+                try:
+                    Thread(target=_refresh_case_intelligence, daemon=True, name="case-hints").start()
+                except RuntimeError:
+                    _case_intelligence_refresh.release()
+            return tags
     with _case_intelligence_lock:
         if signature is not None and _case_intelligence_cache["signature"] == signature:
             return _case_intelligence_cache["tags"]
@@ -4958,6 +4993,11 @@ def api_case_telegram_media(case_id, index):
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
                 if cache_path.stat().st_size <= 20 * 1024 * 1024:
+                    if request.args.get("thumb") == "1" and kind == "photo":
+                        from backend.storage import photo_small
+                        data = photo_small.small(cache_path)
+                        if data:
+                            return Response(data, mimetype="image/webp")
                     return send_file(cache_path, mimetype=meta.get("mime", "application/octet-stream"),
                                      as_attachment=False, download_name=meta.get("filename", "attachment"),
                                      max_age=300)

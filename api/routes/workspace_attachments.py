@@ -4,10 +4,10 @@ File storage and metadata transactions remain unchanged.
 import re
 import uuid
 from pathlib import Path
-from flask import jsonify, request, send_file, redirect
+from flask import Response, jsonify, request, send_file, redirect
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.utils import secure_filename
-from backend.storage import attachment_bucket, case_store
+from backend.storage import attachment_bucket, case_store, photo_small
 from backend.storage.case_store import is_maintenance_report, workspace_attachment_lookup, workspace_attachment_write
 
 def register(server, _data_dir, _workspace_actor, _workspace_actor_read):
@@ -242,6 +242,10 @@ def register(server, _data_dir, _workspace_actor, _workspace_actor_read):
                 else:return jsonify({"url":url,"available":bool(url),"expires_in":(180 if thumbnail or preview else 900) if url else 0})
             if not path.is_file():
                 return jsonify({"error": "File unavailable."}), 404
+            if request.args.get("thumb") == "1" and ext in photo_small.TYPES:
+                data = photo_small.small(path)
+                if data:
+                    return Response(data, mimetype="image/webp")
             return send_file(path, as_attachment=not inline, download_name=item["name"], mimetype=mime)
         except PermissionError as exc:
             return jsonify({"error": str(exc)}), 403

@@ -35,7 +35,7 @@ def register(app, logger, DataUnavailable, DATA_DIR, _using_default_snapshot, lo
                     expense_ms = (perf_counter() - phase_start) * 1000
                     phase_start = perf_counter()
                     try:
-                        ki_tags = _cached_case_intelligence_tags()
+                        ki_tags = _cached_case_intelligence_tags(wait=False)
                         data["ki_tags"] = ki_tags.get(_ki_case_id(c), [])
                     except Exception:
                         data["ki_tags"] = []
