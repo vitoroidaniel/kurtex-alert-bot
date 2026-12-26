@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import io
 import os
 import unittest
+from unittest.mock import patch
 
 from native_app_fixture import AGENT, DEVELOPER, MANAGER, OTHER, native_app
 
@@ -170,6 +171,57 @@ class NativeFeatures(unittest.TestCase):
         self.assertEqual(home["board"]["open"], sum(lane["count"] for lane in home["board"]["lanes"]))
         self.assertTrue(self.agent("GET", "/api/cases/categories")["categories"])
         self.assertEqual(self.developer("GET", "/api/fleet_expenses/highlights")["text"], "")
+
+
+    def test_background_jobs_of_the_worker_service(self):
+        """The worker process chooses the import once; nothing here runs inside a request."""
+        from threading import Event, Thread
+        from backend.ai.parts.identity import use_identity_source
+        from backend.infrastructure import store_workers
+        from backend.storage import db, parts_catalog_maintenance, release_plans
+        self.manager("POST", "/api/parts-manual", 201, json={"part_number": "QA-882", "name": "Slack adjuster"})
+        search = self.agent("POST", "/api/parts-manual/enrichment-jobs", 202, json={"part_number": "QA-881", "name": "Chamber"})["job_id"]
+        failed = []
+
+        def work():
+            stop = Event()
+            try:
+                store_workers.choose_database(self.services.parts.catalog)
+                past = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+                with db.write_tx(None) as conn:
+                    conn.execute("INSERT INTO dashboard_release_plans(version,title,body,created_by,created_at,publish_at,fixed_json) VALUES(?,?,?,?,?,?,?)",
+                                 ("9.9", "Planned by the worker", "Body", "Dan", past, past, "[]"))
+                with patch.dict(os.environ, {"PARTS_ENGINE_MAINTENANCE": "1"}), \
+                        patch("backend.ai.parts_ai_lookup.enrich_part_with_ai", return_value={"draft": {"part_number": "QA-881"}}), \
+                        patch.object(parts_catalog_maintenance, "check_part", return_value="ok") as checked:
+                    jobs = {job.name: job for job in store_workers.jobs(parts=True, ai=None)}
+                    self.assertEqual(set(jobs), {"planned-updates", "parts-enrichment", "parts-maintenance"})
+                    self.assertTrue(jobs["parts-enrichment"].step())
+                    self.assertFalse(jobs["parts-enrichment"].step())
+                    jobs["planned-updates"].step()
+                    jobs["parts-maintenance"].step()
+                    self.assertEqual(checked.call_count, 1)
+                    self.assertFalse(release_plans.publish_due(None))
+                    jobs["planned-updates"].start(stop)
+                    self.assertTrue(jobs["planned-updates"].alive())
+                    stop.set()
+                    jobs["planned-updates"].thread.join(10)
+                    self.assertFalse(jobs["planned-updates"].alive())
+            except BaseException as exc:
+                failed.append(exc)
+            finally:
+                stop.set()
+                db.use_database(None)
+                use_identity_source(None)
+        worker = Thread(target=work)
+        worker.start()
+        worker.join(60)
+        if failed:
+            raise failed[0]
+        self.assertEqual(self.agent("GET", "/api/parts-manual/enrichment-jobs/" + search)["status"], "complete")
+        with db.using_database(self.services.parts.catalog.stores), db.read_conn(None) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM dashboard_release_notes WHERE title=?", ("Planned by the worker",)).fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT status FROM parts_maintenance_state").fetchone()[0], "ok")
 
 
 if __name__ == "__main__":

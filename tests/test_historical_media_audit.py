@@ -19,18 +19,21 @@ class MediaAuditTests(unittest.TestCase):
             root=Path(tmp)
             ai=b"AI original";support=b"%PDF-1.7"
             digest=hashlib.sha256(ai).hexdigest();key="a"*40+".pdf"
-            originals={"ai-media/"+digest:ai,"feedback_uploads/"+key:support}
+            manual=b"brake manual";book="c"*32+".pdf"
+            originals={"ai-media/"+digest:ai,"feedback_uploads/"+key:support,"ai_knowledge_files/"+book:manual}
             receipts={}
             for name,data in originals.items():
                 path=root/name;path.parent.mkdir(exist_ok=True);path.write_bytes(data)
                 receipts[name]={"size":len(data),"sha256":hashlib.sha256(data).hexdigest()}
-            refs={"ai":{digest},"support":{key},"telegram":{"existing","missing"}}
-            store=Store({"ai-media/v1/"+digest:ai,"support/v1/"+key:support})
+            refs={"ai":{digest},"support":{key},"knowledge":{book},"telegram":{"existing","missing"}}
+            store=Store({"ai-media/v1/"+digest:ai,"support/v1/"+key:support,"knowledge/v1/"+book:manual})
             r=verify(refs,root,receipts,store,Telegram())
-            self.assertTrue(r["ai_and_support_exact"])
+            self.assertTrue(r["originals_exact"])
             self.assertFalse(r["telegram_access_verified"])
             self.assertFalse(r["external_attachments_verified"])
             self.assertEqual(r["domains"]["telegram"]["retrievable"],1)
+            del store.objects["knowledge/v1/"+book]
+            self.assertFalse(verify(refs,root,receipts,store,Telegram())["originals_exact"])
             store.objects["support/v1/"+key]=b"changed"
             r=verify(refs,root,receipts,store)
             self.assertEqual(r["domains"]["support"]["destination_missing_or_invalid"],1)

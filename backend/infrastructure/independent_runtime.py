@@ -70,11 +70,12 @@ def main():
     cache=Cache(os.environ["KURTEX_REDIS_URL"],os.environ.get("KURTEX_REDIS_NAMESPACE","kurtex"),private_only=True)
     state={"database":False,"redis":False,"queue":False,"checked_at":0.0,"worker_last_ok":0.0,"knowledge_last_ok":0.0,"parts_last_ok":0.0,"job_counts":{}}
     lock=threading.Lock()
-    with Postgres(os.environ["KURTEX_DATABASE_URL"],private_only=True,min_size=1,max_size=4) as pg:
+    with Postgres(os.environ["KURTEX_DATABASE_URL"],private_only=True,min_size=1,max_size=8) as pg:
         queue=None
         parts=None
         parts_thread=None
         knowledge_thread=None
+        store_jobs=[]
         if role=="worker":
             native_parts=os.environ.get('KURTEX_PARTS_WORKER_ENABLED')=='1'
             native_knowledge=os.environ.get('KURTEX_FLEET_KNOWLEDGE_WORKER_ENABLED')=='1'
@@ -99,6 +100,11 @@ def main():
                 def parts_progress(stamp):
                     with lock:state["parts_last_ok"]=stamp
                 parts_thread=threading.Thread(target=parts.jobs.run,args=(shutdown,ai._cf_ai if ai.configured() else None,parts_progress),name='parts-import',daemon=True)
+            if native_parts or native_knowledge:
+                from backend.infrastructure import store_workers
+                from backend.infrastructure.postgres_parts_manual import PostgresPartsManual
+                store_workers.choose_database(parts.catalog if parts else PostgresPartsManual(pg,'kurtex_aux_'+os.environ['KURTEX_NATIVE_IMPORT_ID']))
+                store_jobs=store_workers.jobs(parts=bool(parts),ai=ai._cf_ai if parts and ai.configured() else None)
         def probe():
             while not shutdown.is_set():
                 pg_ok=redis_ok=queue_ok=False
@@ -133,11 +139,12 @@ def main():
                     ready=bool(ready and knowledge_thread.is_alive() and time.monotonic()-current["knowledge_last_ok"]<90)
                 if parts_thread is not None:
                     ready=bool(ready and time.monotonic()-current["parts_last_ok"]<90)
+                ready=bool(ready and all(job.alive() for job in store_jobs))
                 ok=self.path=="/health/live" or (self.path=="/health/infrastructure" and infrastructure) or (self.path=="/health/ready" and ready)
                 self.send_response(200 if ok else 503)
                 self.send_header("Content-Type","application/json")
                 self.end_headers()
-                self.wfile.write(json.dumps({"role":role,"postgres":current["database"],"redis":current["redis"],"queue":current["queue"],"application_ready":ready,"parts_worker":bool(parts_thread and parts_thread.is_alive()),"fleet_knowledge_worker":bool(knowledge_thread and knowledge_thread.is_alive()),"jobs":current["job_counts"]}).encode())
+                self.wfile.write(json.dumps({"role":role,"postgres":current["database"],"redis":current["redis"],"queue":current["queue"],"application_ready":ready,"parts_worker":bool(parts_thread and parts_thread.is_alive()),"fleet_knowledge_worker":bool(knowledge_thread and knowledge_thread.is_alive()),"store_workers":{job.name:job.alive() for job in store_jobs},"jobs":current["job_counts"]}).encode())
             def log_message(self,*_):
                 pass
         worker=threading.Thread(target=run_worker,args=(queue,cache,shutdown,state,lock),daemon=True) if queue else None
@@ -147,6 +154,8 @@ def main():
             parts_thread.start()
         if knowledge_thread:
             knowledge_thread.start()
+        for job in store_jobs:
+            job.start(shutdown)
         threading.Thread(target=probe,daemon=True).start()
         server=ThreadingHTTPServer(("0.0.0.0",int(os.environ.get("PORT","8080"))),Handler)
         server.timeout=1
@@ -163,6 +172,8 @@ def main():
                 parts_thread.join(timeout=10)
             if knowledge_thread:
                 knowledge_thread.join(timeout=10)
+            for job in store_jobs:
+                job.thread.join(timeout=10)
     cache.close()
 
 

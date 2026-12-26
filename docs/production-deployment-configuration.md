@@ -38,7 +38,7 @@ All native database URLs must point to the final kurtex_live_<import-id> databas
 
 ### Telegram and worker variables
 
-Telegram: KURTEX_RUNTIME=telegram-postgres; BOT_TOKEN (same bot, only after legacy polling stops); native restricted database URL; final import ID, manifest SHA and KURTEX_TELEGRAM_SESSION_SHA256 from verified import; bot group/identity/developer configuration as required by current bot. Worker: KURTEX_RUNTIME=worker; restricted DB and Redis URLs; dedicated namespace; KURTEX_STORAGE_ENGINE=postgres; final import/manifest; KURTEX_FLEET_KNOWLEDGE_WORKER_ENABLED=1 and KURTEX_PARTS_WORKER_ENABLED=1 only after real provider/job behavior acceptance. Both use actual backend SHA. Do not start business writers during freeze.
+Telegram: KURTEX_RUNTIME=telegram-postgres; BOT_TOKEN (same bot, only after legacy polling stops); native restricted database URL; final import ID, manifest SHA and KURTEX_TELEGRAM_SESSION_SHA256 from verified import; bot group/identity/developer configuration as required by current bot. Worker: KURTEX_RUNTIME=worker; restricted DB and Redis URLs; dedicated namespace; KURTEX_STORAGE_ENGINE=postgres; final import/manifest; KURTEX_FLEET_KNOWLEDGE_WORKER_ENABLED=1 and KURTEX_PARTS_WORKER_ENABLED=1 only after real provider/job behavior acceptance. With either of them the worker also publishes planned release posts; the parts worker also runs part searches, and catalog checks when PARTS_ENGINE_MAINTENANCE=1, as on the old service. Both use actual backend SHA. Do not start business writers during freeze.
 
 ### Frontend variables and networking
 

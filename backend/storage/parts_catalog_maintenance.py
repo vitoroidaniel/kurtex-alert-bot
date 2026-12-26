@@ -9,7 +9,7 @@ import logging
 import os
 import time
 import uuid
-from backend.storage.db import read_conn,write_tx
+from backend.storage.db import write_tx
 
 log=logging.getLogger(__name__)
 SCHEMA=(
@@ -32,7 +32,7 @@ def claim():
         for stmt in SCHEMA:
             db.execute(stmt)
         db.execute("DELETE FROM parts_maintenance_daily WHERE day<?",((datetime.now(timezone.utc).date()).isoformat(),))
-        db.execute("INSERT OR IGNORE INTO parts_maintenance_daily VALUES(?,0)",(day,))
+        db.execute("INSERT INTO parts_maintenance_daily VALUES(?,0) ON CONFLICT(day) DO NOTHING",(day,))
         if db.execute("SELECT jobs FROM parts_maintenance_daily WHERE day=?",(day,)).fetchone()[0]>=cap:
             return None
         if db.execute("SELECT 1 FROM parts_maintenance_state WHERE lease_until>?",(now,)).fetchone():
@@ -91,26 +91,34 @@ def check_part(pid):
     return "ok"
 
 
+def enabled():
+    return os.getenv("PARTS_ENGINE_MAINTENANCE","").lower() in ("1","true","yes")
+
+
+def run_once():
+    task=None
+    try:
+        task=claim()
+        if task:
+            pid,lease=task
+            started=time.monotonic()
+            status=check_part(pid)
+            finish(pid,lease,status)
+            from backend.storage.parts_intelligence_store import event
+            event("maintenance",status,int((time.monotonic()-started)*1000),1)
+    except Exception:
+        log.exception("Parts catalog maintenance check failed")
+        if task:
+            try:
+                finish(task[0],task[1],"error")
+            except Exception:
+                pass
+
+
 def run_worker():
-    if os.getenv("PARTS_ENGINE_MAINTENANCE","").lower() not in ("1","true","yes"):
+    if not enabled():
         return
     time.sleep(30)
     while True:
-        task=None
-        try:
-            task=claim()
-            if task:
-                pid,lease=task
-                started=time.monotonic()
-                status=check_part(pid)
-                finish(pid,lease,status)
-                from backend.storage.parts_intelligence_store import event
-                event("maintenance",status,int((time.monotonic()-started)*1000),1)
-        except Exception:
-            log.exception("Parts catalog maintenance check failed")
-            if task:
-                try:
-                    finish(task[0],task[1],"error")
-                except Exception:
-                    pass
+        run_once()
         time.sleep(60)

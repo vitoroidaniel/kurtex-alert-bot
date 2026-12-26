@@ -122,12 +122,18 @@ def process(task,ai_fn):
         done.set()
 
 
+def run_once(ai_fn):
+    """True when a search was done, so the next one can start right away."""
+    task=claim()
+    if task:
+        process(task,ai_fn)
+    return bool(task)
+
+
 def run_worker(ai_fn):
     while True:
         try:
-            task=claim()
-            if task:
-                process(task,ai_fn)
+            if run_once(ai_fn):
                 continue
         except Exception:
             log.exception("Part enrichment worker failed")

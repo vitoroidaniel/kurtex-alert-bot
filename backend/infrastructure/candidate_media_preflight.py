@@ -8,7 +8,8 @@ import json
 import os
 import re
 from urllib.parse import urlsplit
-from backend.infrastructure.historical_media_audit import collect,AI_LIMIT,SUPPORT_LIMIT
+from backend.infrastructure.historical_media_audit import collect
+from backend.infrastructure.media_layout import KINDS
 from backend.infrastructure.native_providers import ObjectStore,TelegramProvider
 from backend.infrastructure.postgres import Postgres
 
@@ -16,7 +17,7 @@ MAX_SAMPLE=10
 
 def probe(refs,store,telegram):
     result={}
-    for domain,prefix,limit in (("ai","ai-media/v1/",AI_LIMIT),("support","support/v1/",SUPPORT_LIMIT)):
+    for domain,prefix,limit,*_ in KINDS.values():
         ids=sorted(refs[domain])
         checked=ids[:MAX_SAMPLE];valid=0;invalid=0
         for ident in checked:

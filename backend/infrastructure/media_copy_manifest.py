@@ -3,19 +3,20 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-from backend.infrastructure.native_providers import DIGEST,SUPPORT_KEY
+from backend.infrastructure.native_providers import DIGEST
 from backend.storage.migration_inventory import checksum
-from backend.infrastructure.media_layout import ai_directory
+from backend.infrastructure.media_layout import KINDS,directory as media_directory
 
 def inventory(root,snapshot_sha):
     if not DIGEST.fullmatch(snapshot_sha):raise ValueError("Pinned snapshot digest required")
     if root.is_symlink() or not root.is_dir():raise ValueError("Invalid restored volume root")
     files=[]
-    for folder,pattern in (("ai-media",DIGEST),("feedback_uploads",SUPPORT_KEY)):
-        directory=ai_directory(root) if folder=='ai-media' else root/folder
+    for folder,kind in KINDS.items():
+        directory=media_directory(root,folder)
+        if not kind.required and not directory.is_symlink() and not directory.exists():continue
         if directory.is_symlink() or not directory.is_dir():raise ValueError("Missing restored original directory: "+folder)
         for path in sorted(directory.iterdir()):
-            if path.is_symlink() or not path.is_file() or not pattern.fullmatch(path.name):
+            if path.is_symlink() or not path.is_file() or not kind.pattern.fullmatch(path.name):
                 raise ValueError("Unexpected media file; reconcile before proceeding: "+folder)
             before=path.stat()
             sha=checksum(path)

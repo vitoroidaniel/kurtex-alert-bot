@@ -33,3 +33,13 @@ class TransferTests(unittest.TestCase):
             self.assertFalse(result["passed"])
             self.assertEqual(result["counts"]["conflicts"],1)
             self.assertEqual(store.items["support/v1/"+name],b"different")
+
+    def test_knowledge_originals_get_the_key_the_application_reads(self):
+        from backend.infrastructure.native_providers import KnowledgeFiles
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);name="c"*32+".pdf";path="ai_knowledge_files/"+name
+            (root/"ai_knowledge_files").mkdir();(root/path).write_bytes(b"manual")
+            store=Store()
+            receipts={path:{"size":6,"sha256":hashlib.sha256(b"manual").hexdigest()}}
+            self.assertTrue(transfer(root,receipts,store,apply=True)["passed"])
+            self.assertEqual(KnowledgeFiles(store).read({"file":name}),(b"manual",".pdf"))

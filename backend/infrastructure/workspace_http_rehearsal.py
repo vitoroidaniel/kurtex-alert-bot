@@ -28,6 +28,8 @@ from backend.infrastructure.postgres_board_configuration import PostgresBoardCon
 from backend.infrastructure.postgres_board_preferences import PostgresBoardPreferences
 from backend.infrastructure.postgres_case_lifecycle import PostgresCaseLifecycle
 from backend.infrastructure.postgres_documents import PostgresDocuments
+from api import native_stores
+from backend.infrastructure.postgres_parts_manual import PostgresPartsManual
 from backend.infrastructure.postgres_roster import PostgresRoster
 from backend.infrastructure.postgres_workspace import PostgresWorkspace, is_maintenance_report
 from backend.infrastructure.validation_probe import settings
@@ -432,6 +434,7 @@ def verify_team(pg,services,cases_schema):
     from backend.core.app_time import chicago_now
     services.cases=PostgresCaseReader(pg,cases_schema)
     services.roster.add_user(104,"Synthetic Developer","qa_dev","developer")
+    services.parts=SimpleNamespace(catalog=PostgresPartsManual(pg,"kurtex_aux_"+cases_schema.removeprefix("kurtex_domain_")))
     app=Flask(__name__)
     app.config.update(TESTING=True,SECRET_KEY=secrets.token_urlsafe(32))
     allow=(("POST","api_team_schedule_create_block"),("PUT","api_team_schedule_modify_block"),
@@ -440,6 +443,7 @@ def verify_team(pg,services,cases_schema):
            ("DELETE","api_shift_item"),("PUT","api_shift_user_assignments"))
     register_session_guard(app,services,test_writes=allow)
     native_team.register(app,services)
+    native_stores.bind(app,services)
     def shift_actor(write=False):
         actor=g.native_actor
         if write and actor["role"] not in ("developer","super_admin"):
@@ -592,9 +596,7 @@ def verify_native_attachments(pg,cases_schema,core_schema):
 
 
 def verify_support(pg,core_schema,security_schema):
-    from api import native_stores
     from api.routes import native_support,notifications
-    from backend.infrastructure.postgres_parts_manual import PostgresPartsManual
     import io
     class FixtureFiles:
         def __init__(self):self.items={}

@@ -27,3 +27,14 @@ class ManifestTests(unittest.TestCase):
             self.assertEqual(inventory(root,"a"*64)["files"][0]["path"],"ai-media/"+digest)
             (root/"ai-media").mkdir()
             with self.assertRaises(ValueError):inventory(root,"a"*64)
+
+    def test_knowledge_originals_are_listed_when_there_are_any(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"ai_media").mkdir();(root/"feedback_uploads").mkdir()
+            self.assertEqual(inventory(root,"a"*64)["files"],[])
+            folder=root/"ai_knowledge_files";folder.mkdir()
+            (folder/("c"*32+".pdf")).write_bytes(b"manual")
+            self.assertEqual(inventory(root,"a"*64)["files"][0]["path"],"ai_knowledge_files/"+"c"*32+".pdf")
+            (folder/"notes.txt").write_bytes(b"unknown")
+            with self.assertRaises(ValueError):inventory(root,"a"*64)

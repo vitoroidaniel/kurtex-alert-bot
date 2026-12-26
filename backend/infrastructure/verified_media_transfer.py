@@ -1,4 +1,4 @@
-"""Copy only pinned AI/support originals from a read-only restored volume.
+"""Copy only pinned AI, support and knowledge originals from a read-only restored volume.
 
 Never overwrite or delete a destination. Existing objects must match exactly.
 This is a separate operator tool, not production startup or release approval.
@@ -9,15 +9,16 @@ import json
 import os
 from pathlib import Path
 import mimetypes
-from backend.infrastructure.historical_media_audit import load_manifest,local_bytes,AI_LIMIT,SUPPORT_LIMIT
+from backend.infrastructure.historical_media_audit import load_manifest,local_bytes
+from backend.infrastructure.media_layout import KINDS
 from backend.infrastructure.native_providers import ObjectStore
 
 def transfer(root,receipts,store,*,apply=False):
     totals={"verified_existing":0,"would_copy":0,"copied_verified":0,"conflicts":0,"source_invalid":0,"destination_errors":0}
     for path,receipt in sorted(receipts.items()):
         folder,name=path.split("/")
-        limit=AI_LIMIT if folder=="ai-media" else SUPPORT_LIMIT
-        key=("ai-media/v1/" if folder=="ai-media" else "support/v1/")+name
+        limit=KINDS[folder].limit
+        key=KINDS[folder].prefix+name
         try:
             raw=local_bytes(root,path,receipt,limit)
             sha=hashlib.sha256(raw).hexdigest()
@@ -44,7 +45,7 @@ def transfer(root,receipts,store,*,apply=False):
             totals["destination_errors"]+=1
     return {"counts":totals,"applied":apply,
             "passed":not any(totals[k] for k in ("conflicts","source_invalid","destination_errors","would_copy")),
-            "scope":"pinned original AI/support files only; not full attachment acceptance",
+            "scope":"pinned original AI, support and knowledge files only; not full attachment acceptance",
             "external_attachments_verified":False}
 
 def main():

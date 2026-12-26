@@ -15,11 +15,9 @@ from psycopg import sql
 from backend.infrastructure.ai_domain_migration import references
 from backend.infrastructure.native_providers import ObjectStore, TelegramProvider, SUPPORT_KEY, DIGEST
 from backend.infrastructure.postgres import Postgres
-from backend.infrastructure.media_layout import ai_directory
+from backend.infrastructure.media_layout import KINDS,KNOWLEDGE_KEY,directory
 
 FILE_ID=re.compile(r"[A-Za-z0-9_-]{1,512}")
-AI_LIMIT=80*1024*1024
-SUPPORT_LIMIT=10*1024*1024
 
 def case_refs(raw,issues=None):
     from backend.core.telegram_media_reference import parse
@@ -65,7 +63,7 @@ def case_refs(raw,issues=None):
 def collect(pg,import_id,manifest_sha,*,diagnostic_issues=None):
     if not re.fullmatch(r"[a-f0-9]{32}",import_id) or not DIGEST.fullmatch(manifest_sha):
         raise ValueError("Exact candidate identity required")
-    refs={"ai":set(),"support":set(),"telegram":set()}
+    refs={"ai":set(),"support":set(),"knowledge":set(),"telegram":set()}
     core="kurtex_core_"+import_id;domain="kurtex_domain_"+import_id;ai="kurtex_ai_"+import_id
     with pg.transaction(read_only=True) as c:
         c.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -77,6 +75,12 @@ def collect(pg,import_id,manifest_sha,*,diagnostic_issues=None):
             raise RuntimeError("Candidate evidence mismatch")
         for row in c.execute(sql.SQL("SELECT chats FROM {}").format(sql.Identifier(ai,"chat_users"))):
             refs["ai"].update(references(row["chats"]))
+        row=c.execute(sql.SQL("SELECT data_json FROM {} WHERE key=%s").format(sql.Identifier(core,"kv_state")),("document:ai-maintenance-knowledge",)).fetchone()
+        for item in json.loads(row["data_json"]) if row else ():
+            name=item.get("file")
+            if not name:continue
+            if not KNOWLEDGE_KEY.fullmatch(str(name)):raise ValueError("Invalid knowledge file key")
+            refs["knowledge"].add(name)
         for table,key in (("bot_feedback_messages","local_file_key"),("feedback_private_notes","file_key")):
             for row in c.execute(sql.SQL("SELECT {} AS key FROM {} WHERE coalesce({},'')<>''").format(sql.Identifier(key),sql.Identifier(core,table),sql.Identifier(key))):
                 if not SUPPORT_KEY.fullmatch(row["key"]):raise ValueError("Invalid support file key")
@@ -98,7 +102,7 @@ def load_manifest(path,expected_sha,snapshot_sha):
     entries={}
     for row in value["files"]:
         key=row["path"];parts=key.split("/")
-        if len(parts)!=2 or not ((parts[0]=="ai-media" and DIGEST.fullmatch(parts[1])) or (parts[0]=="feedback_uploads" and SUPPORT_KEY.fullmatch(parts[1]))):
+        if len(parts)!=2 or parts[0] not in KINDS or not KINDS[parts[0]].pattern.fullmatch(parts[1]):
             raise ValueError("Invalid media manifest path")
         if key in entries or not DIGEST.fullmatch(row["sha256"]) or type(row["size"]) is not int or row["size"]<0:
             raise ValueError("Invalid media receipt")
@@ -107,7 +111,7 @@ def load_manifest(path,expected_sha,snapshot_sha):
 
 def local_bytes(root,key,receipt,limit):
     folder,name=key.split("/")
-    path=(ai_directory(root) if folder=='ai-media' else root/folder)/name
+    path=directory(root,folder)/name
     if root.is_symlink() or path.parent.is_symlink() or path.is_symlink() or not path.is_file():raise FileNotFoundError("Original missing")
     if receipt is None:raise LookupError("Original receipt missing")
     if receipt["size"]>limit or path.stat().st_size!=receipt["size"]:raise ValueError("Original size mismatch")
@@ -117,7 +121,7 @@ def local_bytes(root,key,receipt,limit):
 
 def verify(refs,root,receipts,store,telegram=None):
     counts={};ledger=hashlib.sha256()
-    for domain,folder,prefix,limit in (("ai","ai-media","ai-media/v1/",AI_LIMIT),("support","feedback_uploads","support/v1/",SUPPORT_LIMIT)):
+    for folder,(domain,prefix,limit,*_) in KINDS.items():
         result={"referenced":len(refs[domain]),"matched":0,"source_missing_or_invalid":0,"destination_missing_or_invalid":0}
         for ident in sorted(refs[domain]):
             key=folder+"/"+ident
@@ -146,9 +150,9 @@ def verify(refs,root,receipts,store,telegram=None):
         except Exception:result["unavailable_or_oversize"]+=1
     counts["telegram"]=result
     return {"domains":counts,"ledger_sha256":ledger.hexdigest(),
-            "ai_and_support_exact":all(counts[d]["matched"]==counts[d]["referenced"] for d in ("ai","support")),
+            "originals_exact":all(counts[d]["matched"]==counts[d]["referenced"] for d in ("ai","support","knowledge")),
             "telegram_access_verified":result["retrievable"]==result["referenced"],
-            "scope":"AI/support exact source-to-bucket bytes; Telegram retrievability only; workspace originals and remaining volume files separate",
+            "scope":"AI/support/knowledge exact source-to-bucket bytes; Telegram retrievability only; workspace originals and remaining volume files separate",
             "external_attachments_verified":False}
 
 def main():
@@ -168,6 +172,6 @@ def main():
     telegram=TelegramProvider(os.environ["KURTEX_TELEGRAM_API_TOKEN"]) if a.check_telegram else None
     result=verify(refs,a.copy,receipts,ObjectStore(),telegram)
     print("[HISTORICAL MEDIA AUDIT] "+json.dumps(result,sort_keys=True),flush=True)
-    if not result["ai_and_support_exact"] or not result["telegram_access_verified"]:raise SystemExit(1)
+    if not result["originals_exact"] or not result["telegram_access_verified"]:raise SystemExit(1)
 
 if __name__=="__main__":main()

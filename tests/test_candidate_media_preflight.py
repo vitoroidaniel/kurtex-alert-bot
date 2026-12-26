@@ -10,7 +10,7 @@ class PreflightTests(unittest.TestCase):
         def download(key):
             calls.append(key)
             return raw,"application/octet-stream","fixture"
-        refs={"ai":{digest},"support":set(),"telegram":{str(i) for i in range(40)}}
+        refs={"ai":{digest},"support":set(),"knowledge":set(),"telegram":{str(i) for i in range(40)}}
         report=probe(refs,SimpleNamespace(read=lambda *a:raw),SimpleNamespace(download=download))
         self.assertEqual(len(calls),MAX_SAMPLE)
         self.assertEqual(report["domains"]["telegram"]["references"],40)
