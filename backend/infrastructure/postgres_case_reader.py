@@ -93,7 +93,8 @@ class PostgresCaseReader:
             predicates.extend([sql.SQL("status='done'"),sql.SQL("NOT {}").format(truth("board_hidden")),
                 sql.SQL("EXISTS(SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(data_json::jsonb->'workspace_history')='array' THEN data_json::jsonb->'workspace_history' ELSE '[]'::jsonb END) h WHERE h->>'action'='close')")])
         if status:
-            predicates.append(sql.SQL("lower(coalesce(nullif(status,''),'open'))=%s"));args.append(status)
+            # Every list shows "assigned" as Open: somebody has it, the report is still missing.
+            predicates.append(sql.SQL("lower(coalesce(nullif(status,''),'open'))=ANY(%s)"));args.append(["open","assigned"] if status=="open" else [status])
         where=sql.SQL(" AND ").join(predicates) if predicates else sql.SQL("TRUE")
         with self.pg.transaction(read_only=True) as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")

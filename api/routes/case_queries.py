@@ -31,6 +31,27 @@ def register(app, logger, DataUnavailable, _current_allowed_pages, valid_date, l
         if "cases" not in _current_allowed_pages(): return jsonify({"error": "You do not have access to Cases."}), 403
         return jsonify(categories=issue_categories())
 
+    def answer(page, total, f, unit_tag, offset, limit, mobile_filters, tags=True):
+        # The active board does not need historical AI/analytics on every poll.
+        ki_tags = {}
+        if not (f == "workspace" or request.args.get("lite") == "1" or not tags):
+            try:
+                ki_tags = _cached_case_intelligence_tags()
+            except Exception:
+                logger.exception("Case findings could not be computed")
+        serialized = []
+        for c in page:
+            row = serialize_case(c)
+            row["ki_tags"] = ki_tags.get(_ki_case_id(c), [])
+            row["unit_tags"] = unit_tags(row.get("unit_number"))
+            serialized.append(row)
+        return jsonify({
+            "cases": serialized, "unit_tag": unit_tag,
+            "total": total, "offset": offset, "limit": limit,
+            "has_more": offset + limit < total,
+            "mobile_filters": mobile_filters,
+        })
+
     @app.route("/api/cases")
     def api_cases():
         if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
@@ -49,15 +70,11 @@ def register(app, logger, DataUnavailable, _current_allowed_pages, valid_date, l
                 limit = max(1, min(int(request.args.get("limit", 100)), 500))
             except (TypeError, ValueError):
                 limit = 100
-            # Fast path for plain Case History and the Done lane. Other filters
-            # preserve the complete shared Python behavior.
-            if history_page is not None and f in ("all","active","missed","workspace_closed","testing") and not any(request.args.get(k) for k in ("search","date","start","end","agent","source","equipment","exclude_test")):
+            # Fast path for plain Case History and the Done lane. Every other filter,
+            # also one added later, uses the complete rules below.
+            if history_page is not None and f in ("all","active","missed","workspace_closed","testing") and all(k in ("filter","status","include_test","offset","limit","lite") for k,v in request.args.items() if v):
                 result=history_page(kind=f,status=request.args.get("status","").strip().lower(),include_test=request.args.get("include_test")=="1",offset=offset,limit=limit)
-                rows=[]
-                for c in result["cases"]:
-                    row=serialize_case(c);row["ki_tags"]=[];rows.append(row)
-                return jsonify(cases=rows,total=result["total"],offset=offset,limit=limit,has_more=offset+limit<result["total"],
-                    mobile_filters={"start":"","end":"","equipment":""})
+                return answer(result["cases"],result["total"],f,"",offset,limit,{"start":"","end":"","equipment":""})
             cases = load_cases()
             if f == "workspace":
                 if "cases" not in _current_allowed_pages():
@@ -166,25 +183,8 @@ def register(app, logger, DataUnavailable, _current_allowed_pages, valid_date, l
                 cases = [c for c in cases if not is_history_test_case(c)]
             total = len(cases)
             page = cases[offset:offset+limit]
-            # The active board does not need historical AI/analytics on every poll.
-            if f == "workspace" or request.args.get("lite") == "1" or (search and request.args.get("smart") == "1"):
-                ki_tags = {}
-            else:
-                try:
-                    ki_tags=_cached_case_intelligence_tags()
-                except Exception:
-                    ki_tags={}
-            serialized=[]
-            for c in page:
-                row=serialize_case(c); cid=_ki_case_id(c); row["ki_tags"]=ki_tags.get(cid,[])
-                row["unit_tags"] = unit_tags(row.get("unit_number"))
-                serialized.append(row)
-            return jsonify({
-                "cases": serialized, "unit_tag": unit_tag,
-                "total": total, "offset": offset, "limit": limit,
-                "has_more": offset + limit < total,
-                "mobile_filters": {"start": start, "end": end, "equipment": equipment},
-            })
+            return answer(page, total, f, unit_tag, offset, limit, {"start": start, "end": end, "equipment": equipment},
+                          tags=not (search and request.args.get("smart") == "1"))
         except DataUnavailable:
             raise
         except Exception as e:

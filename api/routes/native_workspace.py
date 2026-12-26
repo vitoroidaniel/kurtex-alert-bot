@@ -8,7 +8,7 @@ from backend.core.board_lane_rules import BUILTIN_STAGES
 from backend.core.note_presentation import normalize_case_notes
 from backend.core.quick_reply_rules import normalize_quick_replies
 from api.routes import case_detail, reports, report_pdf, workspace_mutations
-from api.routes.native_common import agents
+from api.routes.native_common import agents,case_tags
 from backend.core.board_presentation import _agent_key, summarize_board_case
 from backend.core.app_time import chicago_now, month_start_str, today_str, valid_date, week_start_str, utc_now
 from backend.core.case_presentation import case_local_date, fmt_dt, fmt_secs, serialize_case, telegram_media_metadata
@@ -337,7 +337,7 @@ def register(app,services):
     case_detail.register_with_lookup(
         app, app.logger, DataUnavailable, lookup_case=lookup_case,
         viewer=lambda: g.native_actor, serialize_case=lambda case: case_serializer(g.native_actor)(case),
-        viewer_role=lambda actor: actor["role"], intelligence_tags=lambda _case: [],
+        viewer_role=lambda actor: actor["role"], intelligence_tags=lambda case: case_tags(app,services)().get(str(case["id"]), []),
         format_date=fmt_dt, format_duration=fmt_secs, issue_categories=categories, expense_types=configuration.expense_types,
         can_move=can_move, telegram_media=telegram_media_metadata, normalize_notes=normalize_notes,
         can_manage=can_manage, delete_permissions=lambda case, _role: delete_permissions(case, g.native_actor),

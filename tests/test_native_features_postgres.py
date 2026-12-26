@@ -7,6 +7,7 @@ import io
 import os
 import unittest
 from unittest.mock import patch
+from urllib.parse import quote
 
 from native_app_fixture import AGENT, DEVELOPER, MANAGER, OTHER, native_app
 
@@ -172,6 +173,34 @@ class NativeFeatures(unittest.TestCase):
         self.assertTrue(self.agent("GET", "/api/cases/categories")["categories"])
         self.assertEqual(self.developer("GET", "/api/fleet_expenses/highlights")["text"], "")
 
+
+    def test_the_quick_case_list_is_the_same_as_the_complete_one(self):
+        """"source=any" filters nothing, but it takes the way that knows every filter."""
+        for cid in ("qa-list-open", "qa-list-assigned"):
+            self.services.lifecycle.create_case(cid, "Fixture Driver", "driver", "Fleet Operations", "Brake repair")
+        self.services.lifecycle.assign_case("qa-list-assigned", AGENT, "Alex Agent", "alex")
+        unit = next(c for c in self.services.cases.report_candidates() if c.get("unit_number"))
+        category = self.agent("GET", "/api/cases?filter=all&limit=1")["cases"][0]["issue_category"]
+        filters = ["", "&status=open", "&status=assigned", "&status=done", "&hide=missed", "&lite=1", "&unit_tag=" + quote(unit["unit_number"]), "&unit_tag=none",
+                   "&category=" + quote(category), "&category=nothing", "&exclude_test=1", "&include_test=1"]
+        for kind in ("all", "active", "missed", "workspace_closed", "testing"):
+            for more in filters:
+                url = "/api/cases?filter=" + kind + more
+                self.assertEqual(self.agent("GET", url), self.agent("GET", url + "&source=any"), url)
+        self.assertEqual(self.agent("GET", "/api/cases?filter=all&unit_tag=none")["total"], 0)
+        self.assertEqual(self.agent("GET", "/api/cases?filter=all&category=nothing")["total"], 0)
+        listed = {c["full_id"] for c in self.agent("GET", "/api/cases?filter=all&status=open")["cases"]}
+        self.assertLessEqual({"qa-list-open", "qa-list-assigned"}, listed)
+
+    def test_cases_carry_the_findings_about_the_fleet(self):
+        from backend.core.app_time import chicago_now
+        case = next(c for c in self.services.cases.report_candidates() if c.get("unit_number"))
+        day = chicago_now().isoformat()
+        repeated = [{**case, "id": "finding-%d" % n, "opened_at": day, "issue_text": "Air brake leak", "status": "assigned"} for n in range(4)]
+        with patch("api.routes.native_common.db.get_version", return_value="findings"), \
+                patch.object(self.services.cases, "report_candidates", return_value=repeated):
+            rows = self.agent("GET", "/api/cases?filter=all&source=any")["cases"]
+        self.assertTrue(rows and all(row["ki_tags"] for row in rows))
 
     def test_background_jobs_of_the_worker_service(self):
         """The worker process chooses the import once; nothing here runs inside a request."""

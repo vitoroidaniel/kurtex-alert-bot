@@ -7,7 +7,7 @@ from backend.core.case_presentation import fmt_secs
 from backend.core.test_case_rules import is_test_group_name
 from backend.core.operational_analytics import compute_stats,build_kurtex_intelligence
 from api.routes import case_queries,fleet_queries,home,home_overview
-from api.routes.native_common import agents
+from api.routes.native_common import agents,case_tags
 from api.routes.native_workspace import category_resolver,can_move
 from backend.core.case_snapshot import DataUnavailable
 from backend.core.case_presentation import case_local_date,fmt_dt,serialize_case
@@ -42,7 +42,7 @@ def register(app,services,ai):
     timestamp,_,attention,*_=home.register(app,app.logger,load,case_local_date,testing,serialize,ai,allowed,chicago_timestamp,chicago_now,
                                     cases_version=version,maintenance_report=is_maintenance_report)
     case_queries.register(app,app.logger,DataUnavailable,allowed,valid_date,load,chicago_date_str,testing,chicago_now,attention,
-                          case_local_date,today_str,week_start_str,history_test,lambda:{},serialize,lambda c:c["id"],agent_person,
+                          case_local_date,today_str,week_start_str,history_test,case_tags(app,services),serialize,lambda c:c["id"],agent_person,
                           maintenance_report=is_maintenance_report,history_page=services.cases.history_page,issue_categories=categories,resolve_category=resolve)
     fleet_queries.register(app,app.logger,DataUnavailable,None,allowed,chicago_now,load,case_local_date,resolve,serialize,fmt_dt,ai,
                            cases_version=version)
