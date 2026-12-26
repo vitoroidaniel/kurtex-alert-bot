@@ -11,8 +11,21 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: kurtex_test
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: kurtex_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U kurtex_test -d kurtex_test"
+          --health-interval 5s --health-timeout 3s --health-retries 15
     env:
       BOT_TOKEN: "123456:TEST"
+      VALIDATION_DATABASE_URL: postgresql://kurtex_test:ci-only-password@127.0.0.1:5432/kurtex_test
+      KURTEX_LOCAL_TEST_PG: postgresql://kurtex_test:ci-only-password@127.0.0.1:5432/kurtex_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
