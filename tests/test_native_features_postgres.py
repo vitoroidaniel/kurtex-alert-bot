@@ -42,6 +42,22 @@ class NativeFeatures(unittest.TestCase):
     def report(self, text="The board does not load"):
         return self.agent("POST", "/api/bot/feedback", 201, json={"message": text, "diagnostics": {"page": "cases"}})["item"]["id"]
 
+    def test_the_control_center_sees_the_load(self):
+        self.agent("GET", "/api/cases")
+        self.agent("GET", "/api/developer/operations", 403)
+        told = self.developer("GET", "/api/developer/operations")
+        self.assertTrue(told["endpoints"])
+        self.assertGreater(told["api"]["count"], 0)
+        self.assertGreater(told["storage"]["reads"]["count"], 0)
+        self.assertEqual((told["storage_engine"], told["bot"], told["backup"]["state"], told["resources"]["disk"]),
+                         ("postgresql", {"heartbeat_at": None, "polling_running": None}, "external", {}))
+        self.assertNotIn("sqlite", told)
+        ask = lambda command, status=200: self.developer("POST", "/api/developer/database", status, json={"command": command})
+        self.assertEqual({part["name"] for part in ask("storage health")["databases"]}, {"domain", "core", "security", "aux", "sheets", "ai"})
+        self.assertTrue(all(part["bytes"] > 0 for part in ask("storage health")["databases"]))
+        self.assertEqual((ask("backup list")["points"], ask("backup status")["provider"]), ([], "railway"))
+        self.assertIn("Railway", ask("backup now", 503)["error"])
+
     def test_every_page_opens(self):
         failed = []
         for rule in self.app.url_map.iter_rules():

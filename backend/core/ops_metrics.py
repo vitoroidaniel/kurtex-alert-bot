@@ -39,13 +39,15 @@ def resources(data_dir):
         result["cpu_usage_usec"]=int(raw["usage_usec"])
         result["cpu_monotonic_seconds"]=time.monotonic()
     except (OSError,ValueError,KeyError):pass
+    if data_dir is None:return result
     try:
         d=shutil.disk_usage(data_dir)
         result["disk"]={"total_bytes":d.total,"free_bytes":d.free,"used_percent":round(100*d.used/d.total,1)}
     except OSError:pass
     return result
 
-def collect(data_dir):
+def collect(data_dir=None):
+    """Without a data directory nothing is said about a disk."""
     cutoff=time.monotonic()-900
     with _lock:
         events=[e for e in _events if e[0]>=cutoff]; db=[e for e in _db if e[0]>=cutoff]

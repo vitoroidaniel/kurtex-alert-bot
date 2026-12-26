@@ -96,6 +96,13 @@ class Recovery:
     def audit(self,cid=None):
         with self.pg.transaction(read_only=True) as conn:
             return [dict(r) for r in conn.execute(sql.SQL("SELECT * FROM {} WHERE (%s::text IS NULL OR case_id=%s) ORDER BY id DESC LIMIT 100").format(self.t("financial_audit")),(cid,cid))]
+    def sizes(self):
+        """How much each part of the imported data takes, indexes included."""
+        ident=self.schema.rsplit("_",1)[1]
+        with self.pg.transaction(read_only=True) as conn:
+            return [dict(r) for r in conn.execute("""SELECT split_part(n.nspname,'_',2) AS name,sum(pg_total_relation_size(c.oid))::bigint AS bytes
+                FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE c.relkind='r' AND n.nspname LIKE %s GROUP BY n.nspname ORDER BY bytes DESC""",("kurtex\\_%\\_"+ident,))]
     def diagnostics(self,integrity=False):
         with self.pg.transaction(read_only=True) as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")

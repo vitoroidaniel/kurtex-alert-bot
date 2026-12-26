@@ -1,7 +1,10 @@
 """Explicit PostgreSQL connection and transaction boundaries; not a SQLite adapter."""
 from contextlib import contextmanager
+import time
 from urllib.parse import urlsplit,parse_qsl
 from psycopg.conninfo import conninfo_to_dict
+from psycopg.errors import DeadlockDetected,LockNotAvailable
+from backend.core import ops_metrics
 
 def validate_url(url, private_only=False):
     parsed=urlsplit(url)
@@ -41,7 +44,16 @@ class Postgres:
 
     @contextmanager
     def transaction(self,read_only=False):
+        asked=time.monotonic()
         with self.pool.connection(timeout=5) as conn:
-            with conn.transaction():
-                if read_only:conn.execute("SET TRANSACTION READ ONLY")
-                yield conn
+            started=time.monotonic()
+            ops_metrics.db_sample("wait",started-asked)
+            try:
+                with conn.transaction():
+                    if read_only:conn.execute("SET TRANSACTION READ ONLY")
+                    yield conn
+            except (LockNotAvailable,DeadlockDetected):
+                ops_metrics.db_sample("lock",time.monotonic()-started,locked=True)
+                raise
+            finally:
+                ops_metrics.db_sample("read" if read_only else "write",time.monotonic()-started)

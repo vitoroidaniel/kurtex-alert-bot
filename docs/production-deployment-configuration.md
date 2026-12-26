@@ -21,7 +21,8 @@ Keep the original bot volume at /app/data and mobile volume at /data. Retain all
 | kurtex-worker | same backend SHA; python -m backend.infrastructure.independent_runtime | /health/ready | enable native business workers only after approved write activation |
 | kurtex-desktop | modernization-phase5-7-assets @ 4cb18a0bf281b32af3e09e0a8b164bf7d95897e6; Dockerfile.release | /health | APP_MODE desktop; keep 503 until cutover approval |
 | kurtex-live-board | same desktop SHA and Dockerfile.release | /health | KURTEX_APP_MODE=live-board; keep 503 until cutover approval |
-| kurtex-mobile | kurtex-2-release-validation @ 958252aaa1a05270ee616376ec475616fb0df82d; Dockerfile.release | /health | persistent /data; PUSH_WORKER_DISABLED=1 until push storage resolved |
+| kurtex-mobile | main, once it holds the PostgreSQL push storage (`push_postgres.py`) | /health | KURTEX_PUSH_ENGINE=postgres only after the push import; /data is retained |
+| kurtex-admin | main, once it holds `control/database.py` | /health | its own database `kurtex_admin` (ADMIN_DATABASE_URL), set up before the business cutover, see its README |
 
 All native database URLs must point to the final kurtex_live_<import-id> database using restricted role credentials, not the archive administrator or retained rehearsal connection. Runtime values are supplied via Railway secret references, never committed.
 
@@ -54,3 +55,9 @@ Do not activate until final migration coordinator, restricted roles, exact recon
 ## Updated final-import and push requirements
 
 The frozen bundle import coordinator is documented in final-import-bundle.md. After its reviewed import, import mobile push storage into kurtex_push_<import_id> using the same bundle digest. Native gateway configuration uses KURTEX_PUSH_ENGINE=postgres, KURTEX_PUSH_DATABASE_URL (restricted mobile role), KURTEX_NATIVE_IMPORT_ID, KURTEX_FINAL_MANIFEST_SHA256, KURTEX_PUSH_SNAPSHOT_SHA256 and KURTEX_BACKEND_RELEASE_SHA. Preserve the legacy FRONTEND_SECRET and VAPID keys. The backend activation gate requires the actual push import receipt and rejects runtime roles that can mutate protected acceptance evidence or create objects in public. The mobile role must similarly be restricted: only its own push schema DML and SELECT on acceptance evidence, no DML on import receipts, no ownership or elevated roles. API, Telegram and worker roles need SELECT on the push import receipt but not push subscription contents. Apply permissions with the dedicated migration administrator, never grant access to archived sensitive rows. Update pinned frontend and backend SHAs only after final CI and combined rehearsal. No configuration is applied by this document.
+
+## Control center and backups
+
+kurtex-admin moves on its own, before the business data, because it shows the 503 screens during the cutover. Its database must not be `kurtex_live_*`, and the final import never touches it. At the cutover only its BOT_API_URL changes, to the private address of kurtex-api.
+
+The hourly backup, its restore drill and "Back up now" belong to the SQLite service and end with it. For PostgreSQL, Railway's point-in-time recovery takes their place. It must be on and tried with a real restore into a separate service before `backup_restore_verified` is recorded. The application can't see those backups and says so; it never reports them as good.

@@ -178,7 +178,7 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
     native_team.register(app,services)
     native_security.register(app,services)
     native_support.register(app,services,support_files=support_files,telegram=telegram_provider,ai_configured=configured,ai_call=ai_call)
-    native_developer.register(app,services)
+    native_developer.register(app,services,bot_health=bot_health)
     native_telegram.register(app,services,provider=telegram_provider)
     native_remaining.register(app,services,ai=ai_provider,telegram=telegram_provider,part_search=part_search,bot_health=bot_health)
 
