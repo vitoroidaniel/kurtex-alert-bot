@@ -9,7 +9,7 @@ import re
 import threading
 import time
 import uuid
-from backend.storage.db import db_path_for, read_conn, write_tx
+from backend.storage.db import chosen_database, db_path_for, read_conn, write_tx
 
 CATEGORIES = ("air", "brakes", "engine", "electrical", "aftertreatment", "reefer", "trailer", "other")
 EQUIPMENT_TYPES = ("", "truck", "trailer", "reefer", "all")
@@ -59,11 +59,23 @@ SCHEMA = (
     )""",
 )
 
+IDENTITY_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS parts_verified_identity (
+        part_number_norm TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL,
+        confirmed_by TEXT NOT NULL, confirmed_at TEXT DEFAULT CURRENT_TIMESTAMP)""",
+    """CREATE TABLE IF NOT EXISTS parts_identity_archive (
+        id INTEGER PRIMARY KEY, part_id TEXT NOT NULL, original_json TEXT NOT NULL,
+        reason TEXT NOT NULL, archived_at TEXT DEFAULT CURRENT_TIMESTAMP)""",
+    "CREATE TABLE IF NOT EXISTS parts_identity_migrations (name TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP)",
+)
+
 _INIT_LOCK = threading.Lock()
 _INIT_PATHS: set[str] = set()
 
 
 def init() -> None:
+    if chosen_database():  # the verified import has created everything
+        return
     path = str(db_path_for())
     if path in _INIT_PATHS:
         return
@@ -82,16 +94,9 @@ def init() -> None:
                 db.execute("ALTER TABLE parts_manual_items ADD COLUMN estimated_price TEXT NOT NULL DEFAULT ''")
             if "price_quotes_json" not in cols:
                 db.execute("ALTER TABLE parts_manual_items ADD COLUMN price_quotes_json TEXT NOT NULL DEFAULT '[]'")
-            # Preserve original rows before correcting confirmed identities.
-            from backend.ai.parts_ai_lookup import component_identity_agrees
-            db.execute("""CREATE TABLE IF NOT EXISTS parts_verified_identity (
-                part_number_norm TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL,
-                confirmed_by TEXT NOT NULL, confirmed_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
-            db.execute("""CREATE TABLE IF NOT EXISTS parts_identity_archive (
-                id INTEGER PRIMARY KEY, part_id TEXT NOT NULL, original_json TEXT NOT NULL,
-                reason TEXT NOT NULL, archived_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+            for stmt in IDENTITY_SCHEMA:
+                db.execute(stmt)
             # Historical corrections are imported once, never consulted by search.
-            db.execute("CREATE TABLE IF NOT EXISTS parts_identity_migrations (name TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP)")
             migration = "verified-identities-20261211"
             if not db.execute("SELECT 1 FROM parts_identity_migrations WHERE name=?", (migration,)).fetchone():
                 seed_file = Path(__file__).with_name("migrations") / "verified-identities-20261211.csv"

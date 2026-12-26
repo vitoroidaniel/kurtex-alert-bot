@@ -133,4 +133,6 @@ def migrate(pg, directory, manifest, schema):
                 raise ValueError("Auxiliary source snapshot changed")
         from backend.infrastructure.parts_recovery import prepare
         prepare(conn, schema)
+        from backend.infrastructure.store_runtime_schema import prepare_parts
+        prepare_parts(conn, schema)
     return {"tables":counts,"exact_rows_verified":True,"application_runtime_verified":False}

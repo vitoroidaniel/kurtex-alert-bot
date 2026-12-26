@@ -79,6 +79,9 @@ def _request(path, payload, service, timeout=8, cap=2_000_000):
         return None,"unavailable"
 
 
+USAGE_SCHEMA = "CREATE TABLE IF NOT EXISTS parts_provider_usage (day TEXT PRIMARY KEY, requests INTEGER NOT NULL)"
+
+
 def reserve_search_request():
     """Persistent daily UTC allowance; reserve before sending, including failed calls."""
     from datetime import datetime, timezone
@@ -87,8 +90,8 @@ def reserve_search_request():
         limit = max(0, min(10000, int(os.getenv("PARTS_CF_DAILY_LIMIT", "100"))))
         day = datetime.now(timezone.utc).date().isoformat()
         with write_tx() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS parts_provider_usage (day TEXT PRIMARY KEY, requests INTEGER NOT NULL)")
-            db.execute("INSERT OR IGNORE INTO parts_provider_usage(day,requests) VALUES(?,0)",(day,))
+            db.execute(USAGE_SCHEMA)
+            db.execute("INSERT INTO parts_provider_usage(day,requests) VALUES(?,0) ON CONFLICT DO NOTHING",(day,))
             changed = db.execute("UPDATE parts_provider_usage SET requests=requests+1 WHERE day=? AND requests<?",(day,limit)).rowcount
         return changed == 1
     except Exception:

@@ -7,6 +7,8 @@ import threading
 import time
 from contextlib import closing
 
+from backend.storage.db import has_table
+
 log = logging.getLogger(__name__)
 GROUPS = {
     "units": ("unit_number", "unit_equipment", "vehicle_type"),
@@ -46,7 +48,7 @@ def record(conn, case, before, actor, now):
 
 
 def read(conn, case_id, version, viewer_id, can_view_history):
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_field_versions'").fetchone():
+    if not has_table(conn,"case_field_versions"):
         return None
     row = conn.execute("SELECT actor_id,changes_json FROM case_field_versions WHERE case_id=? AND id=?",
                        (case_id, version)).fetchone()

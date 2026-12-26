@@ -3,12 +3,50 @@ import hmac
 import io
 import json
 import re
-import secrets
 from datetime import datetime, timedelta, timezone
 from flask import g, jsonify, request, send_file, session
 from backend.storage import db as kurtex_db
+from backend.storage.feedback_files import FeedbackFiles, TYPES as FILE_TYPES
 
-def register(app, logger, get_data_dir, _website_role, _current_allowed_pages, ai_configured, _cf_ai, get_bot_token):
+MAX_FILE = 10 * 1024 * 1024
+
+def register(app, logger, get_data_dir, _website_role, _current_allowed_pages, ai_configured, _cf_ai, get_bot_token, *, files=None, telegram_file=None):
+    files = files or FeedbackFiles(lambda: get_data_dir() / "feedback_uploads")
+    if telegram_file is None:
+        def telegram_file(file_id):
+            import asyncio
+            from telegram import Bot
+            async def fetch():
+                async with Bot(get_bot_token()) as bot:
+                    return bytes(await (await bot.get_file(file_id)).download_as_bytearray())
+            return asyncio.run(fetch())
+
+    def _drop_file(key):
+        if key and hasattr(files, "drop"):
+            files.drop(key)
+
+    def _keep_file(raw, mime):
+        """(key, denied)"""
+        try:
+            return files.put(raw, mime), None
+        except Exception:
+            logger.exception("Unable to store a report attachment")
+            return "", (jsonify({"error": "The file couldn't be saved. Try again."}), 503)
+
+    def _read_file(key):
+        """(bytes, denied)"""
+        if not re.fullmatch(r"[0-9a-f]{40}\.(?:png|jpg|webp|pdf)", key):
+            return None, (jsonify({"error": "Attachment not found."}), 404)
+        try:
+            return files.read(key, MAX_FILE), None
+        except FileNotFoundError:
+            return None, (jsonify({"error": "Attachment is missing."}), 404)
+        except OverflowError:
+            return None, (jsonify({"error": "Attachment exceeds display limit."}), 413)
+        except Exception:
+            logger.exception("Unable to read a report attachment")
+            return None, (jsonify({"error": "Attachment is unavailable right now."}), 503)
+
     def _feedback_actor(write=False):
         from backend.storage.user_store import get_user
         user = session.get("user")
@@ -260,13 +298,10 @@ def register(app, logger, get_data_dir, _website_role, _current_allowed_pages, a
                    else (request.get_json(silent=True) or {}).get("body")) or "").strip()
         upload = request.files.get("file")
         file_key = file_name = mime = ""
-        file_path = None
         if upload:
             from werkzeug.utils import secure_filename
             mime = str(upload.mimetype or "").lower().split(";")[0]
-            ext = {"image/png":".png","image/jpeg":".jpg","image/webp":".webp",
-                   "application/pdf":".pdf"}.get(mime)
-            if not ext:
+            if mime not in FILE_TYPES:
                 return jsonify({"error": "Attach PNG, JPG, WebP or PDF files only."}), 415
             content=upload.stream.read(10*1024*1024+1)
             if len(content)>10*1024*1024:
@@ -278,19 +313,15 @@ def register(app, logger, get_data_dir, _website_role, _current_allowed_pages, a
             if not valid:
                 return jsonify({"error": "File contents do not match the selected type."}), 415
             file_name=secure_filename(upload.filename or "attachment")[:130] or "attachment"
-            file_key=secrets.token_hex(20)+ext
-            folder=get_data_dir()/"feedback_uploads"
-            folder.mkdir(parents=True,exist_ok=True)
-            file_path=folder/file_key
-            with file_path.open("xb") as dest:
-                dest.write(content)
+            file_key,denied=_keep_file(content,mime)
+            if denied:return denied
         user=get_user(int(actor["id"]))
         author=str(user.get("name") or user.get("first_name") or user.get("username") or actor["id"])
         try:
             saved=feedback_store.create_private_note(feedback_id,author_id=str(actor["id"]),
                 author_name=author,body=body,file_key=file_key,file_name=file_name,mime_type=mime)
         except (ValueError,LookupError) as exc:
-            if file_path: file_path.unlink(missing_ok=True)
+            _drop_file(file_key)
             return jsonify({"error":str(exc)}),400
         return jsonify({"ok":True,"id":saved["id"],
             "items":feedback_store.list_private_notes(feedback_id,str(actor["id"]))}),201
@@ -330,12 +361,11 @@ def register(app, logger, get_data_dir, _website_role, _current_allowed_pages, a
         if denied:return denied
         if role!="manager":return jsonify({"error":"Developer permission required."}),403
         media=feedback_store.get_private_note_file(feedback_id,note_id)
-        if not media or not re.fullmatch(r"[0-9a-f]{40}\.(?:png|jpg|webp|pdf)",media["file_key"]):
-            return jsonify({"error":"Attachment not found."}),404
-        file=get_data_dir()/"feedback_uploads"/media["file_key"]
-        if not file.is_file():return jsonify({"error":"Attachment is missing."}),404
+        if not media:return jsonify({"error":"Attachment not found."}),404
+        raw,denied=_read_file(media["file_key"])
+        if denied:return denied
         from werkzeug.utils import secure_filename
-        return send_file(file,mimetype=media["mime_type"],as_attachment=True,
+        return send_file(io.BytesIO(raw),mimetype=media["mime_type"],as_attachment=True,
             download_name=secure_filename(media["file_name"]) or "attachment",conditional=True)
 
 
@@ -370,14 +400,9 @@ def register(app, logger, get_data_dir, _website_role, _current_allowed_pages, a
             return jsonify({"error": "Write a message (up to 3000 characters) or attach a file."}), 400
 
         file_name = mime = kind = file_key = ""
-        upload_path = None
         if uploaded:
             mime = str(uploaded.mimetype or "").lower().split(";")[0]
-            extensions = {
-                "image/png": ".png", "image/jpeg": ".jpg",
-                "image/webp": ".webp", "application/pdf": ".pdf",
-            }
-            if mime not in extensions:
+            if mime not in FILE_TYPES:
                 return jsonify({"error": "Only PNG, JPG, WebP and PDF files are supported."}), 415
             binary = uploaded.stream.read(10 * 1024 * 1024 + 1)
             if len(binary) > 10 * 1024 * 1024:
@@ -394,19 +419,15 @@ def register(app, logger, get_data_dir, _website_role, _current_allowed_pages, a
             file_name = secure_filename(uploaded.filename or "attachment")[:130] or "attachment"
             kind = "photo" if mime.startswith("image/") else "document"
             # Existing Telegram images remain accessible by their old IDs;
-            # new dashboard files are private files under the persistent Railway volume.
-            file_key = secrets.token_hex(20) + extensions[mime]
-            directory = get_data_dir() / "feedback_uploads"
-            directory.mkdir(parents=True, exist_ok=True)
-            upload_path = directory / file_key
-            with upload_path.open("xb") as target:
-                target.write(binary)
+            # new dashboard files are private files in our own storage.
+            file_key, denied = _keep_file(binary, mime)
+            if denied:
+                return denied
 
         actor = session.get("user") or {}
         user = get_user(int(actor.get("id")))
         if not user:
-            if upload_path:
-                upload_path.unlink(missing_ok=True)
+            _drop_file(file_key)
             return jsonify({"error": "Sign in required."}), 401
         sender = str(user.get("name") or user.get("first_name") or user.get("username") or "Agent")
         try:
@@ -416,12 +437,10 @@ def register(app, logger, get_data_dir, _website_role, _current_allowed_pages, a
                 local_file_key=file_key, file_name=file_name, mime_type=mime,
             )
         except (ValueError, LookupError, PermissionError) as exc:
-            if upload_path:
-                upload_path.unlink(missing_ok=True)
+            _drop_file(file_key)
             return jsonify({"error": str(exc)}), 409 if "resolved" in str(exc).lower() else 403
         except Exception:
-            if upload_path:
-                upload_path.unlink(missing_ok=True)
+            _drop_file(file_key)
             raise
         if uploaded and not message and form.get("quiet") == "1":  # more files of the message before
             return jsonify({"ok": True, "item": saved})
@@ -446,7 +465,6 @@ def register(app, logger, get_data_dir, _website_role, _current_allowed_pages, a
     @app.route("/api/bot/feedback/<feedback_id>/media/<int:message_id>", methods=["GET"])
     def api_bot_feedback_media(feedback_id, message_id):
         """Authorization-checked media. New files are local; old Telegram IDs remain supported."""
-        import asyncio
         from backend.storage import feedback_store
         item, role, denied = _feedback_thread_access(feedback_id)
         if denied:
@@ -463,29 +481,22 @@ def register(app, logger, get_data_dir, _website_role, _current_allowed_pages, a
         local_key = str(media.get("local_file_key") or "")
         if local_key:
             # A random basename, never a user-supplied file path.
-            if not re.fullmatch(r"[0-9a-f]{40}\.(?:png|jpg|webp|pdf)", local_key):
-                return jsonify({"error": "Invalid attachment reference."}), 404
-            path = get_data_dir() / "feedback_uploads" / local_key
-            if not path.is_file():
-                return jsonify({"error": "Attachment not found on storage volume."}), 404
+            data, denied = _read_file(local_key)
+            if denied:
+                return denied
             response = send_file(
-                path, mimetype=mime, as_attachment=not mime.startswith("image/"),
+                io.BytesIO(data), mimetype=mime, as_attachment=not mime.startswith("image/"),
                 download_name=safe_name, conditional=True,
             )
         else:
             if not get_bot_token():
                 return jsonify({"error": "Older Telegram attachment unavailable."}), 503
-            from telegram import Bot
-            async def legacy_fetch():
-                async with Bot(get_bot_token()) as bot:
-                    file = await bot.get_file(media["telegram_file_id"])
-                    return bytes(await file.download_as_bytearray())
             try:
-                data = asyncio.run(legacy_fetch())
+                data = telegram_file(media["telegram_file_id"])
             except Exception:
                 logger.exception("Unable to load legacy Telegram attachment")
                 return jsonify({"error": "Older attachment unavailable."}), 502
-            if len(data) > 10 * 1024 * 1024:
+            if len(data) > MAX_FILE:
                 return jsonify({"error": "Attachment exceeds display limit."}), 413
             response = send_file(
                 io.BytesIO(data), mimetype=mime,

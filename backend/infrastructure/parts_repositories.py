@@ -35,7 +35,14 @@ class PartsRepositories:
         return cls(catalog,photos,visuals,jobs)
 
     def catalog_dependencies(self):
-        return dict(catalog=self.catalog,photos=self.photos,visuals=self.visuals)
+        from backend.storage import parts_intelligence_store
+        return dict(catalog=self.catalog,photos=self.photos,visuals=self.visuals,intelligence=parts_intelligence_store)
+
+    def intelligence_dependencies(self):
+        """The shared stores of searches, evidence and suppliers use the database chosen for the request."""
+        from backend.storage import parts_enrichment_jobs,parts_intelligence_store,parts_supplier_registry
+        return dict(catalog=self.catalog,visuals=self.visuals,intelligence=parts_intelligence_store,
+                    suppliers=parts_supplier_registry,jobs=parts_enrichment_jobs)
 
     def import_dependencies(self,smart_lists,fleet_sheets):
         expected="kurtex_sheets_"+self.catalog.schema.removeprefix("kurtex_aux_")

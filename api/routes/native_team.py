@@ -16,7 +16,6 @@ def register(app,services):
 
     from api.routes import team_schedule
     from backend.core.app_time import chicago_now
-    from backend.infrastructure.postgres_team_schedule import TeamSchedule
 
     def schedule_actor(*,write=False):
         actor=getattr(g,"native_actor",None)
@@ -25,8 +24,7 @@ def register(app,services):
             return None,(jsonify(error="Manager or developer access required"),403)
         return actor,None
 
-    team_schedule.register(app,schedule_actor,chicago_now,services.roster.get_all_user_dicts,
-                           TeamSchedule(services.board_configuration))
+    team_schedule.register(app,schedule_actor,chicago_now,services.roster.get_all_user_dicts)
 
     def change(actor,method,uid,data):
         try:return jsonify(team.change(actor,method,uid,data))

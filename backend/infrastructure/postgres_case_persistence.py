@@ -9,6 +9,8 @@ from psycopg import sql
 from backend.infrastructure.case_event_cursor import next_case_event
 from backend.infrastructure.postgres_case_expenses import encoded
 from backend.infrastructure.case_domain_migration import TABLES
+from backend.infrastructure.store_runtime_schema import UTC_TEXT
+from backend.storage.unit_tags import equipment_map,unit_tags
 
 
 def projection(case):
@@ -39,6 +41,9 @@ class CasePersistence:
         self.events=sql.Identifier(schema,"case_events")
         self.event_sequence=sql.Identifier(schema,"case_event_write_id_seq")
         self.meta=sql.Identifier(core_schema,"meta")
+        self.units=sql.Identifier(core_schema,"case_units")
+        self.unit_history=sql.Identifier(core_schema,"unit_number_history")
+        self.versions=sql.Identifier(core_schema,"case_field_versions")
 
     def save(self,conn,case,*,create=False,event="updated",actor_id="",actor_name=""):
         cols=[c for c,_ in TABLES["cases"]]
@@ -50,13 +55,36 @@ class CasePersistence:
                 self.cases,sql.SQL(",").join(map(sql.Identifier,cols)),
                 sql.SQL(",").join(sql.Placeholder() for _ in cols)),[values[k] for k in cols])
         else:
+            old=conn.execute(sql.SQL("SELECT unit_number FROM {} WHERE id=%s").format(self.cases),(values["id"],)).fetchone()
+            if old and old["unit_number"]!=values["unit_number"]:
+                conn.execute(sql.SQL("INSERT INTO {} (case_id,original,replacement,changed_at) VALUES(%s,%s,%s,"+UTC_TEXT+")").format(self.unit_history),
+                             (values["id"],old["unit_number"],values["unit_number"]))
             fields=[c for c in cols if c!="id"]
             changed=conn.execute(sql.SQL("UPDATE {} SET {} WHERE id=%s").format(
                 self.cases,sql.SQL(",").join(sql.SQL("{}=%s").format(sql.Identifier(k)) for k in fields)),
                 [values[k] for k in fields]+[values["id"]]).rowcount
             if changed!=1:
                 raise LookupError("Case not found")
+        self.index_units(conn,case)
         self.append_event(conn,case,event,actor_id,actor_name)
+
+    def index_units(self,conn,case):
+        """The searchable list of units of one case, the same as unit_tags keeps in SQLite."""
+        raw=str(case.get("unit_number") or "")
+        kinds=equipment_map(case)
+        wanted=[(position,tag,raw,kinds.get(tag,"")) for position,tag in enumerate(unit_tags(raw))]
+        columns=("position","unit_number","source_text","equipment_type")
+        found=[tuple(row[c] for c in columns) for row in conn.execute(
+            sql.SQL("SELECT position,unit_number,source_text,equipment_type FROM {} WHERE case_id=%s ORDER BY position").format(self.units),(str(case["id"]),))]
+        if found==wanted:return
+        conn.execute(sql.SQL("DELETE FROM {} WHERE case_id=%s").format(self.units),(str(case["id"]),))
+        for row in wanted:
+            conn.execute(sql.SQL("INSERT INTO {} (case_id,position,unit_number,source_text,equipment_type) VALUES(%s,%s,%s,%s,%s)").format(self.units),(str(case["id"]),*row))
+
+    def forget(self,conn,case_id):
+        """What SQLite removes together with a case."""
+        for table in (self.units,self.versions):
+            conn.execute(sql.SQL("DELETE FROM {} WHERE case_id=%s").format(table),(case_id,))
 
     def append_event(self,conn,case,event,actor_id,actor_name):
         summary={k:case.get(k) for k in ("status","agent_id","board_stage","board_rank","priority","unit_number")}

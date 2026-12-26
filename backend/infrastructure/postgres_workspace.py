@@ -18,6 +18,8 @@ from backend.infrastructure.postgres_case_persistence import CasePersistence
 from backend.infrastructure.postgres_board_configuration import lock_board, allowed_stages_in_transaction
 from backend.infrastructure.postgres_case_children import sync_children
 from backend.infrastructure.postgres_case_expenses import FINANCIAL_FIELDS,encoded
+from backend.infrastructure.postgres_store_connection import StoreConnection
+from backend.storage import case_versions
 
 
 def now_iso():
@@ -90,6 +92,9 @@ class PostgresWorkspaceTransaction:
 
     def delete_alert(self,case_id):
         self.conn.execute(sql.SQL("DELETE FROM {} WHERE alert_id=%s").format(sql.Identifier(self.core,"active_alerts")),(case_id,))
+
+    def record_version(self,case,before,actor,now):
+        return case_versions.record(StoreConnection.within(self.conn,self.core),case,before,actor,now)
 
     def save(self,case,*,create,event_type,actor_id,actor_name):
         before={k:self.original.get(k) for k in FINANCIAL_FIELDS} if self.original else None

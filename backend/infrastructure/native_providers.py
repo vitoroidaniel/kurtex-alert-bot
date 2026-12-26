@@ -7,6 +7,7 @@ import secrets
 from urllib.parse import quote, urlsplit
 import requests
 from backend.storage import attachment_bucket as bucket
+from backend.storage.knowledge_files import NAME as KNOWLEDGE_KEY
 
 MAX_MEDIA=20*1024*1024
 SUPPORT_KEY=re.compile(r"[0-9a-f]{40}\.(?:png|jpg|webp|pdf)")
@@ -107,6 +108,23 @@ class SupportFiles:
         key=secrets.token_hex(20)+extensions[mime]
         self.store.put("support/v1/"+key,raw,mime)
         return key
+
+class KnowledgeFiles:
+    """Originals of knowledge documents. Replaced originals stay in the bucket: nothing links to them anymore."""
+    def __init__(self,store):self.store=store
+    def read(self,item):
+        name=str((item or {}).get("file") or "")
+        if not KNOWLEDGE_KEY.fullmatch(name):return None
+        try:raw=self.store.read("knowledge/v1/"+name,10*1024*1024)
+        except FileNotFoundError:return None
+        return raw,"."+name.rpartition(".")[2]
+    def keep(self,item,raw,ext):
+        name=str(item["id"])+ext
+        if not KNOWLEDGE_KEY.fullmatch(name) or not isinstance(raw,bytes) or len(raw)>10*1024*1024:raise ValueError("Invalid knowledge file")
+        try:self.store.put("knowledge/v1/"+name,raw,"application/octet-stream")
+        except Exception as exc:raise OSError("Knowledge file was not stored") from exc
+        item["file"],item["file_size"]=name,len(raw)
+    def drop(self,item):pass
 
 def private_bot_health(url):
     p=urlsplit(url)

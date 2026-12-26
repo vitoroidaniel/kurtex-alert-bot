@@ -3,6 +3,8 @@ withdrawing, known problems, and the update that fixed a report."""
 
 from __future__ import annotations
 
+import json
+
 from backend.core.app_time import utc_now
 from backend.storage import db, feedback_store
 
@@ -69,8 +71,11 @@ def mark_seen(feedback_id: str, user_id: int) -> bool:
     with db.write_tx(_dir()) as conn:
         done = conn.execute("UPDATE bot_feedback SET reporter_seen_at=? WHERE id=? AND user_id=?", (utc_now().isoformat(), feedback_id, int(user_id))).rowcount
         if done:
-            conn.execute("UPDATE notifications SET seen=1, data_json=json_set(data_json,'$.seen',json('true')) "
-                         "WHERE user_key=? AND seen=0 AND json_extract(data_json,'$.report_id')=?", (str(int(user_id)), feedback_id))
+            for alert in conn.execute("SELECT id,data_json FROM notifications WHERE user_key=? AND seen=0", (str(int(user_id)),)).fetchall():
+                data = json.loads(alert["data_json"])
+                if data.get("report_id") == feedback_id:
+                    data["seen"] = True
+                    conn.execute("UPDATE notifications SET seen=1, data_json=? WHERE id=?", (json.dumps(data, ensure_ascii=False, separators=(",", ":")), alert["id"]))
     return bool(done)
 
 
@@ -153,7 +158,7 @@ def follow(feedback_id: str, user_id: int, on: bool) -> None:
         if not row or int(row["user_id"]) == int(user_id):
             raise LookupError("That problem is no longer on the list.")
         if on:
-            conn.execute("INSERT OR IGNORE INTO bot_feedback_followers(feedback_id,user_id,created_at) VALUES(?,?,?)", (feedback_id, int(user_id), utc_now().isoformat()))
+            conn.execute("INSERT INTO bot_feedback_followers(feedback_id,user_id,created_at) VALUES(?,?,?) ON CONFLICT DO NOTHING", (feedback_id, int(user_id), utc_now().isoformat()))
         else:
             conn.execute("DELETE FROM bot_feedback_followers WHERE feedback_id=? AND user_id=?", (feedback_id, int(user_id)))
 

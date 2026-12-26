@@ -10,9 +10,9 @@ import uuid
 from contextlib import contextmanager
 from psycopg import sql
 from backend.infrastructure import parts_recovery
+from backend.infrastructure.postgres_store_connection import PostgresStoreDatabase
 from backend.core.parts_manual_rules import (
-    CATEGORIES, normalize_part_number, clean_payload, _row_to_dict, _score_part,
-    _clean_text, _clean_photos, _clean_price_quotes
+    CATEGORIES, normalize_part_number, clean_payload, _row_to_dict, _score_part, _clean_text,
 )
 from backend.infrastructure.postgres_fleet_sheets import indexed_row
 
@@ -36,6 +36,7 @@ class PostgresPartsManual:
             raise ValueError("Only isolated auxiliary schemas are supported")
         self.pg=pg
         self.schema=schema
+        self.stores=PostgresStoreDatabase(pg,schema.removeprefix("kurtex_aux_"))
 
     @contextmanager
     def _connection(self,read_only):
@@ -45,6 +46,7 @@ class PostgresPartsManual:
             conn.execute(sql.SQL("SET LOCAL search_path TO {}, pg_catalog").format(sql.Identifier(self.schema)))
             if not read_only:
                 conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",(self.schema+":parts-catalog",))
+                self.stores.lock_writers(conn)
             previous=conn.row_factory
             conn.row_factory=indexed_row
             try:
@@ -58,13 +60,29 @@ class PostgresPartsManual:
     def write_tx(self):
         return self._connection(False)
 
+    def _shared(self, name, *args):
+        """The rules for changing a part have one implementation, in the shared store."""
+        from backend.storage import db, parts_manual_store
+        with db.using_database(self.stores):
+            return getattr(parts_manual_store, name)(*args)
+
     def get_verified_identity(self, part_number):
-        with self.read_conn() as db:
-            if not db.execute("SELECT to_regclass('parts_verified_identity') AS tab").fetchone()["tab"]:
-                return None
-            row = db.execute("SELECT name,category FROM parts_verified_identity WHERE part_number_norm=%s",
-                             (normalize_part_number(part_number),)).fetchone()
-            return (row["name"], row["category"]) if row else None
+        return self._shared("get_verified_identity", part_number)
+
+    def confirm_current_identity(self, part_id, actor_id, expected_name):
+        return self._shared("confirm_current_identity", part_id, actor_id, expected_name)
+
+    def get_part(self, part_id):
+        return self._shared("get_part", part_id)
+
+    def update_part(self, part_id, body):
+        return self._shared("update_part", part_id, body)
+
+    def refresh_dynamic_fields(self, part_id, expected, changes):
+        return self._shared("refresh_dynamic_fields", part_id, expected, changes)
+
+    def reidentify_part(self, part_id, expected, draft):
+        return self._shared("reidentify_part", part_id, expected, draft)
 
     def list_parts(self,q: str = "", category: str = "all") -> list[dict]:
 
@@ -90,12 +108,6 @@ class PostgresPartsManual:
                 scored.append((sc, item))
         scored.sort(key=lambda pair: (-pair[0], pair[1].get("created_at") or ""), reverse=False)
         return [item for _, item in scored]
-
-    def get_part(self,part_id: str) -> dict | None:
-
-        with self.read_conn() as db:
-            row = db.execute("SELECT * FROM parts_manual_items WHERE id=%s", (part_id,)).fetchone()
-        return _row_to_dict(row) if row else None
 
     def find_existing_part(self,part_number: str) -> dict | None:
         """Return existing catalog entry matching part_number by primary part_number_norm or OEM cross-reference."""
@@ -162,38 +174,6 @@ class PostgresPartsManual:
                 data["keywords"], str(actor_id or ""), str(actor_name or "")[:100],
             ),
         )
-
-    def update_part(self,part_id: str, body: dict) -> dict | None:
-
-        with self.write_tx() as db:
-            existing_row=db.execute("SELECT * FROM parts_manual_items WHERE id=%s FOR UPDATE",(part_id,)).fetchone()
-            if not existing_row:
-                return None
-            existing=_row_to_dict(existing_row)
-            data=clean_payload({**existing, **(body or {})})
-            db.execute(
-                """UPDATE parts_manual_items SET
-                    part_number=%s, part_number_norm=%s, name=%s, manufacturer=%s, category=%s,
-                    equipment_type=%s, related_context=%s, estimated_price=%s, price_quotes_json=%s, location=%s,
-                    oem_numbers_json=%s, compatibility=%s, summary=%s, how_it_works=%s,
-                    symptoms_json=%s, checks_json=%s, recommended_action=%s,
-                    specs_json=%s, photos_json=%s, sources_json=%s, keywords=%s,
-                    updated_at=to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')
-                   WHERE id=%s""",
-                (
-                    data["part_number"], data["part_number_norm"], data["name"],
-                    data["manufacturer"], data["category"],
-                    data["equipment_type"], data["related_context"], data["estimated_price"],
-                    json.dumps(data["price_quotes"]), data["location"],
-                    json.dumps(data["oem_numbers"]), data["compatibility"],
-                    data["summary"], data["how_it_works"],
-                    json.dumps(data["symptoms"]), json.dumps(data["checks"]),
-                    data["recommended_action"], json.dumps(data["specs"]),
-                    json.dumps(data["photos"]), json.dumps(data["sources"]),
-                    data["keywords"], part_id,
-                ),
-            )
-        return self.get_part(part_id)
 
     def recovery_batches(self,limit=50,offset=0):
         with self.read_conn() as db:
@@ -319,34 +299,6 @@ class PostgresPartsManual:
                 cur = db.execute("DELETE FROM parts_manual_import_lock WHERE id=1 AND actor_id=%s", (aid,))
                 return cur.rowcount > 0
         return False
-
-    def refresh_dynamic_fields(self,part_id, expected, changes):
-        """Atomic identity check and partial update; never overwrite concurrent technical edits."""
-
-        with self.write_tx() as db:
-            row=db.execute("SELECT * FROM parts_manual_items WHERE id=%s",(part_id,)).fetchone()
-            if not row or any(row[k]!=expected.get(k) for k in ("part_number","name","manufacturer")):
-                return None
-            current=_row_to_dict(row)
-            if changes.get("price_quotes") and any(current[k]!=expected.get(k) for k in ("estimated_price","price_quotes")):
-                return None
-            if changes.get("photos") and current["photos"]!=expected.get("photos"):
-                return None
-            updates={}
-            if changes.get("photos"):
-                from backend.ai.parts_ai_lookup import filter_product_photos
-                verified=filter_product_photos(_clean_photos(changes["photos"]),row["part_number"],row["name"],row["manufacturer"])
-                if verified:
-                    updates["photos_json"]=json.dumps(verified)
-            if changes.get("price_quotes"):
-                quotes=_clean_price_quotes(changes["price_quotes"])
-                if quotes:
-                    updates["price_quotes_json"]=json.dumps(quotes)
-                    if changes.get("estimated_price"):
-                        updates["estimated_price"]=_clean_text(changes["estimated_price"],60)
-            if updates:
-                db.execute("UPDATE parts_manual_items SET "+",".join(k+"=%s" for k in updates)+",updated_at=to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS') WHERE id=%s",(*updates.values(),part_id))
-        return self.get_part(part_id)
 
     def delete_all_parts(self,expected_count,*,actor_id=""):
         """Clear only Parts Manual catalog, guarded by exact count and active import lock."""

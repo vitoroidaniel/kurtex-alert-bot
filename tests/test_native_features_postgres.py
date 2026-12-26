@@ -1,0 +1,176 @@
+"""Features that were built for the SQLite application, on the PostgreSQL application.
+
+Runs on a disposable import in a local PostgreSQL. Skipped without KURTEX_LOCAL_TEST_PG.
+"""
+from datetime import datetime, timedelta, timezone
+import io
+import os
+import unittest
+
+from native_app_fixture import AGENT, DEVELOPER, MANAGER, OTHER, native_app
+
+PERIOD = "2026-12-14..2026-12-20"
+PNG = b"\x89PNG\r\n\x1a\n" + b"fixture"
+
+
+class KnowledgeOriginals:
+    def __init__(self):
+        self.data = {}
+
+    def read(self, item):
+        return self.data.get((item or {}).get("file"))
+
+    def keep(self, item, raw, ext):
+        item["file"], item["file_size"] = item["id"] + ext, len(raw)
+        self.data[item["file"]] = (raw, ext)
+
+    def drop(self, item):
+        self.data.pop(item.get("file"), None)
+
+
+@unittest.skipUnless(os.environ.get("KURTEX_LOCAL_TEST_PG"), "needs a local PostgreSQL")
+class NativeFeatures(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.context = native_app(knowledge_files=KnowledgeOriginals())
+        cls.app, cls.services, sign_in = cls.context.__enter__()
+        cls.addClassCleanup(cls.context.__exit__, None, None, None)
+        cls.agent, cls.manager, cls.developer, cls.other = map(sign_in, (AGENT, MANAGER, DEVELOPER, OTHER))
+
+    def report(self, text="The board does not load"):
+        return self.agent("POST", "/api/bot/feedback", 201, json={"message": text, "diagnostics": {"page": "cases"}})["item"]["id"]
+
+    def test_every_page_opens(self):
+        failed = []
+        for rule in self.app.url_map.iter_rules():
+            if "GET" not in rule.methods or rule.arguments or rule.endpoint in ("api_native_workspace_stream", "native_workspace_socket", "logout"):
+                continue
+            response = self.developer.client.get(rule.rule)
+            if response.status_code >= 500 and response.status_code != 503:
+                failed.append((rule.rule, response.status_code))
+        self.assertEqual(failed, [])
+
+    def test_reports_of_the_sender(self):
+        fid = self.report()
+        own = f"/api/bot/feedback/{fid}/own/"
+        self.other("POST", own + "seen", 404, json={})
+        self.manager("PATCH", f"/api/bot/feedback/{fid}", json={"status": "in_progress", "known_title": "The board is slow"})
+        self.assertEqual(self.agent("GET", "/api/bot/feedback/unread")["unread"], 1)
+        self.agent("POST", own + "seen", json={})
+        self.assertEqual(self.agent("GET", "/api/bot/feedback/unread")["unread"], 0)
+        self.assertIn(fid, [item["id"] for item in self.other("GET", "/api/bot/feedback/known")["items"]])
+        self.other("POST", own + "me-too", json={"on": True})
+        self.manager("PATCH", f"/api/bot/feedback/{fid}", json={"status": "resolved", "resolution_reason": "Fixed today"})
+        self.assertTrue(any(n["type"] == "issue_known" for n in self.other("GET", "/api/notifications")["items"]))
+        self.agent("POST", own + "edit", 409, json={"message": "A different text", "category": "bug"})
+        self.agent("POST", own + "reopen", json={"message": "It is still slow"})
+        messages = self.agent("GET", f"/api/bot/feedback/{fid}/messages")
+        self.assertIn("reopened", [event["kind"] for event in messages["events"]])
+        self.agent("POST", own + "edit", json={"message": "It is slow since today", "category": "performance"})
+        self.agent("POST", own + "withdraw", json={})
+        self.agent("POST", own + "hide", json={})
+        self.assertNotIn(fid, [item["id"] for item in self.agent("GET", "/api/bot/feedback/mine")["items"]])
+        self.agent("POST", own + "unknown", 404, json={})
+
+    def test_report_files_and_deletion(self):
+        fid = self.report("A picture of the problem")
+        sent = self.agent("POST", f"/api/bot/feedback/{fid}/messages", data={"file": (io.BytesIO(PNG), "board.png")})["item"]
+        media = f"/api/bot/feedback/{fid}/media/{sent['id']}"
+        self.assertEqual(self.agent("GET", media).data, PNG)
+        self.other("GET", media, 404)
+        self.manager("DELETE", f"/api/bot/feedback/{fid}")
+        self.agent("GET", f"/api/bot/feedback/{fid}/messages", 404)
+
+    def test_updates_planned_corrected_and_removed(self):
+        note = {"title": "Faster board", "body": "The board opens faster now.", "version": "12.26"}
+        self.manager("POST", "/api/dashboard/releases", 403, json=note)
+        fid = self.report("The board is slow for me")
+        self.manager("PATCH", f"/api/bot/feedback/{fid}", json={"status": "resolved", "resolution_reason": "Faster query"})
+        plan = self.developer("POST", "/api/dashboard/releases", 201, json={**note, "fixed": [fid], "publish_at": None})["plan"]
+        self.assertNotIn("planned", self.agent("GET", "/api/dashboard/releases"))
+        self.developer("PATCH", f"/api/dashboard/releases/planned/{plan}", json={"publish_at": (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()})
+        release = self.developer("PATCH", f"/api/dashboard/releases/planned/{plan}", json={"publish_now": True})["id"]
+        self.developer("DELETE", f"/api/dashboard/releases/planned/{plan}", 404)
+        item = next(i for i in self.agent("GET", "/api/dashboard/releases")["items"] if i["id"] == release)
+        self.assertTrue(item["fixed"])
+
+        self.assertTrue(any(n["type"] == "issue_fixed" for n in self.agent("GET", "/api/notifications")["items"]))
+
+        def told():
+            return [n["title"] for n in self.other("GET", "/api/notifications")["items"] if n.get("report_id") == f"release-{release}"]
+        self.assertEqual(told(), ["Kurtex update: Faster board"])
+        self.developer("PATCH", f"/api/dashboard/releases/{release}", json={**note, "title": "Much faster board"})
+        self.assertEqual(told(), ["Kurtex update: Much faster board"])
+        self.developer("DELETE", f"/api/dashboard/releases/{release}")
+        self.assertEqual(told(), [])
+
+    def test_a_planned_update_goes_out_by_itself_once(self):
+        from backend.storage import db, release_plans
+        with db.using_database(self.services.parts.catalog.stores):
+            release_plans.save(None, {"version": "", "title": "On time", "body": "It went out.", "fixed": []}, "2020-01-01T00:00:00+00:00", "QA")
+            self.assertEqual([release_plans.publish_due(None), release_plans.publish_due(None)], [1, 0])
+
+    def test_own_notifications_can_be_deleted(self):
+        self.report("Something for the developers")
+        ids = [n["id"] for n in self.developer("GET", "/api/notifications")["items"]]
+        self.agent("POST", "/api/notifications/delete", json={"ids": ids[:200]})
+        self.assertEqual(len(self.developer("GET", "/api/notifications")["items"]), len(ids))
+        self.developer("POST", "/api/notifications/delete", json={"ids": ids[:200]})
+        self.assertEqual(self.developer("GET", "/api/notifications")["items"], [])
+
+    def test_payouts_and_adjustments(self):
+        base = "/api/team-schedule"
+        self.agent("GET", base + "/payouts?period_key=" + PERIOD, 403)
+        body = {"period_key": PERIOD, "user_id": str(AGENT), "user_name": "Alex Agent", "status": "paid"}
+        self.manager("PUT", base + "/payouts", json=body)
+        self.manager("POST", base + "/payouts/bulk", json={"period_key": PERIOD, "status": "paid",
+                     "members": [{"user_id": str(OTHER), "user_name": "Olga Other"}]})
+        paid = self.manager("GET", base + "/payouts?period_key=" + PERIOD)["payouts"]
+        self.assertEqual({paid[str(uid)]["status"] for uid in (AGENT, OTHER)}, {"paid"})
+        created = self.manager("POST", base + "/adjustments", 201, json={"user_id": str(AGENT), "user_name": "Alex Agent",
+                               "kind": "bonus", "effective_date": "2026-12-20", "amount": 50})["adjustment"]
+        changed = self.manager("PUT", f"{base}/adjustments/{created['id']}", json={"amount": 75.5})["adjustment"]
+        self.assertEqual(changed["amount"], 75.5)
+        self.assertTrue(self.manager("GET", base + "/audit")["entries"])
+
+    def test_parts_identity_evidence_and_searches(self):
+        part = self.manager("POST", "/api/parts-manual", 201, json={"part_number": "QA-778", "name": "Brake chamber",
+                            "manufacturer": "QA", "category": "brakes"})["item"]
+        url = "/api/parts-manual/" + part["id"]
+        self.agent("POST", url + "/confirm-identity", 403, json={"confirmed": True, "name": part["name"]})
+        self.manager("POST", url + "/confirm-identity", json={"confirmed": True, "name": part["name"]})
+        self.assertEqual(self.services.parts.catalog.get_verified_identity("QA-778")[0], part["name"])
+        self.manager("PUT", url, json={"summary": "Holds the parking brake.", "specs": []})
+        current = self.manager("PUT", url, json={"summary": "", "name": "QA-778"})["item"]
+        self.assertEqual([current["summary"], current["name"]], ["Holds the parking brake.", "Brake chamber"])
+        self.manager("POST", url + "/confirm-details", json={"confirmed": True, "expected_updated_at": current["updated_at"], "fields": ["summary"]})
+        self.manager("POST", url + "/image-feedback", json={"decision": "rejected", "image_url": "https://www.finditparts.com/a.jpg"})
+        self.assertEqual(self.agent("GET", url + "/intelligence")["price_history"], [])
+        self.agent("GET", "/api/parts-manual/suppliers", 403)
+        supplier = self.developer("GET", "/api/parts-manual/suppliers")["suppliers"][0]
+        self.developer("PUT", "/api/parts-manual/suppliers", json={"domain": supplier["domain"], "enabled": False, "priority": 5})
+        search = self.agent("POST", "/api/parts-manual/enrichment-jobs", 202, json={"part_number": "QA-779", "name": "Hose"})["job_id"]
+        self.other("GET", "/api/parts-manual/enrichment-jobs/" + search, 404)
+        self.assertEqual(self.agent("DELETE", "/api/parts-manual/enrichment-jobs/" + search)["status"], "cancelled")
+
+    def test_knowledge_original_and_settings(self):
+        item = self.developer("POST", "/api/ai/knowledge/upload", 201, data={"file": (io.BytesIO(b"Drain the water separator."), "note.txt")})
+        self.assertEqual(self.developer("GET", f"/api/ai/knowledge/{item['id']}/file").data, b"Drain the water separator.")
+        self.developer("DELETE", f"/api/ai/knowledge/{item['id']}")
+        self.developer("GET", f"/api/ai/knowledge/{item['id']}/file", 404)
+        self.agent("GET", "/api/ai/settings", 403)
+        saved = self.developer("GET", "/api/ai/settings")
+        changed = {**saved["settings"], "name": "Kurtex Helper"}
+        self.assertEqual(self.developer("PUT", "/api/ai/settings", json={"settings": changed, "updated_at": saved["updated_at"]})["settings"]["name"], "Kurtex Helper")
+        self.developer("PUT", "/api/ai/settings", 409, json={"settings": changed, "updated_at": saved["updated_at"]})
+
+    def test_home_categories_and_highlights(self):
+        home = self.agent("GET", "/api/home/overview")
+        self.assertEqual({"board", "attention", "week", "findings", "shift", "version"} - set(home), set())
+        self.assertEqual(home["board"]["open"], sum(lane["count"] for lane in home["board"]["lanes"]))
+        self.assertTrue(self.agent("GET", "/api/cases/categories")["categories"])
+        self.assertEqual(self.developer("GET", "/api/fleet_expenses/highlights")["text"], "")
+
+
+if __name__ == "__main__":
+    unittest.main()

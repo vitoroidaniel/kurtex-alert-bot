@@ -4,7 +4,7 @@ from ipaddress import ip_address
 import time
 from threading import Lock
 from urllib.parse import urlsplit
-from backend.storage.db import read_conn,write_tx,db_path_for
+from backend.storage.db import cache_scope,get_data_dir,write_tx
 
 INITIAL_DOMAINS = (
     "haldex.com", "bendix.com", "firestoneip.com", "meritor.com",
@@ -24,18 +24,25 @@ INITIAL_DOMAINS += ("anythingtruck.com","customtruck.com","vanhorntruckparts.com
 _LOCK=Lock()
 _CACHE={}
 
+SUPPLIER_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS parts_suppliers (domain TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, priority INTEGER NOT NULL DEFAULT 50, browser_enabled INTEGER NOT NULL DEFAULT 0, adapter TEXT NOT NULL DEFAULT 'generic')",
+    "CREATE TABLE IF NOT EXISTS parts_supplier_migrations (id TEXT PRIMARY KEY)",
+)
+AUDIT_SCHEMA = "CREATE TABLE IF NOT EXISTS parts_supplier_audit (id INTEGER PRIMARY KEY,domain TEXT NOT NULL,actor TEXT NOT NULL,previous_enabled INTEGER NOT NULL,previous_priority INTEGER NOT NULL,enabled INTEGER NOT NULL,priority INTEGER NOT NULL,created INTEGER NOT NULL)"
+
+
 def init(db):
-    db.execute("CREATE TABLE IF NOT EXISTS parts_suppliers (domain TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, priority INTEGER NOT NULL DEFAULT 50, browser_enabled INTEGER NOT NULL DEFAULT 0, adapter TEXT NOT NULL DEFAULT 'generic')")
-    db.execute("CREATE TABLE IF NOT EXISTS parts_supplier_migrations (id TEXT PRIMARY KEY)")
-    if db.execute("INSERT OR IGNORE INTO parts_supplier_migrations VALUES ('initial-v1')").rowcount:
-        db.executemany("INSERT OR IGNORE INTO parts_suppliers(domain,adapter) VALUES (?,?)",[(d,"generic") for d in INITIAL_DOMAINS])
-    if db.execute("INSERT OR IGNORE INTO parts_supplier_migrations VALUES ('reviewed-air-spring-sources-v2')").rowcount:
-        db.executemany("INSERT OR IGNORE INTO parts_suppliers(domain,adapter) VALUES (?,?)",[(d,"generic") for d in ("truckspring.com","firestoneairide.com")])
+    for statement in SUPPLIER_SCHEMA:
+        db.execute(statement)
+    if db.execute("INSERT INTO parts_supplier_migrations VALUES ('initial-v1') ON CONFLICT DO NOTHING").rowcount:
+        db.executemany("INSERT INTO parts_suppliers(domain,adapter) VALUES (?,?) ON CONFLICT DO NOTHING",[(d,"generic") for d in INITIAL_DOMAINS])
+    if db.execute("INSERT INTO parts_supplier_migrations VALUES ('reviewed-air-spring-sources-v2') ON CONFLICT DO NOTHING").rowcount:
+        db.executemany("INSERT INTO parts_suppliers(domain,adapter) VALUES (?,?) ON CONFLICT DO NOTHING",[(d,"generic") for d in ("truckspring.com","firestoneairide.com")])
 
 def policies():
     global _CACHE
     with _LOCK:
-        key=str(db_path_for())
+        key=cache_scope(get_data_dir())
         hit=_CACHE.get(key)
         if hit and hit[0]>time.monotonic():
             return hit[1]
@@ -80,8 +87,8 @@ def configure(domain,enabled,priority,actor):
         if not row:
             raise ValueError("Unknown supplier")
         db.execute("UPDATE parts_suppliers SET enabled=?,priority=? WHERE domain=?",(int(enabled),priority,domain))
-        db.execute("CREATE TABLE IF NOT EXISTS parts_supplier_audit (id INTEGER PRIMARY KEY,domain TEXT NOT NULL,actor TEXT NOT NULL,previous_enabled INTEGER NOT NULL,previous_priority INTEGER NOT NULL,enabled INTEGER NOT NULL,priority INTEGER NOT NULL,created INTEGER NOT NULL)")
+        db.execute(AUDIT_SCHEMA)
         db.execute("INSERT INTO parts_supplier_audit(domain,actor,previous_enabled,previous_priority,enabled,priority,created) VALUES(?,?,?,?,?,?,?)",(domain,str(actor),row[0],row[1],int(enabled),priority,int(time.time())))
     with _LOCK:
-        _CACHE.pop(str(db_path_for()),None)
+        _CACHE.pop(cache_scope(get_data_dir()),None)
     return inventory()

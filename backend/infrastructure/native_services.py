@@ -24,7 +24,7 @@ from backend.infrastructure.postgres_permissions import PostgresPermissions, Pos
 from backend.infrastructure.postgres_auth_state import PostgresAuthState
 from backend.infrastructure.postgres_web_security import PostgresWebSecurity
 from backend.infrastructure.postgres_documents import PostgresDocuments
-from backend.infrastructure.native_document_state import NativeDocumentState
+from backend.infrastructure.native_document_state import NativeDocumentState,SettingsDocument
 from backend.infrastructure.postgres_smart_lists import PostgresSmartLists
 from backend.infrastructure.postgres_fleet_sheets import PostgresFleetSheets
 from backend.infrastructure.parts_repositories import PartsRepositories
@@ -72,6 +72,9 @@ class NativeServices:
 
     def document(self,key,kind):
         return NativeDocumentState(self.documents,key,kind)
+
+    def ai_settings(self):
+        return SettingsDocument(self.documents,"ai-settings",dict)
 
     @classmethod
     def from_rehearsal(cls,pg,import_id,*,media,permission_defaults,pages,presence=None):

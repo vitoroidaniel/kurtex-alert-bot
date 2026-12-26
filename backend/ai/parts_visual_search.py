@@ -183,10 +183,13 @@ def _cache_get(key):
     return None
 
 
+VERDICT_SCHEMA = "CREATE TABLE IF NOT EXISTS parts_visual_verdicts (cache_key TEXT PRIMARY KEY, verdict TEXT NOT NULL, checked_at INTEGER NOT NULL)"
+
+
 def _cache_put(key, verdict):
     try:
         with write_tx() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS parts_visual_verdicts (cache_key TEXT PRIMARY KEY, verdict TEXT NOT NULL, checked_at INTEGER NOT NULL)")
+            db.execute(VERDICT_SCHEMA)
             now = int(time.time())
             db.execute("DELETE FROM parts_visual_verdicts WHERE checked_at<?", (now - CACHE_TTL,))
             db.execute("INSERT INTO parts_visual_verdicts VALUES(?,?,?) ON CONFLICT(cache_key) DO UPDATE SET verdict=excluded.verdict,checked_at=excluded.checked_at", (key, verdict, now))

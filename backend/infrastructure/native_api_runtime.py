@@ -7,7 +7,7 @@ from api.native_app import create_production_app
 from backend.infrastructure.postgres import Postgres
 from backend.infrastructure.redis_presence import RedisPresence
 from backend.infrastructure.native_attachment_bucket import NativeAttachmentBucket
-from backend.infrastructure.native_providers import ObjectStore, ChatMedia, SupportFiles, TelegramProvider, private_bot_health
+from backend.infrastructure.native_providers import ObjectStore, ChatMedia, KnowledgeFiles, SupportFiles, TelegramProvider, private_bot_health
 from backend.ai.workers_ai_client import WorkersAI
 from backend.ai.parts_ai_lookup import search_part_images,search_provider_configured
 from backend.storage import attachment_bucket
@@ -42,7 +42,7 @@ def create_app():
         app=create_production_app(pg,import_id=import_id,manifest=os.environ["KURTEX_FINAL_MANIFEST_SHA256"],release_sha=sha,
             session_secret=os.environ["KURTEX_SESSION_SECRET"],bot_token=token,render_login=login,media=ChatMedia(objects),
             attachment_storage=NativeAttachmentBucket(),presence=presence,ai_provider=ai,telegram_provider=telegram,
-            support_files=SupportFiles(objects),part_search=search_part_images,bot_health=bot_health,readiness_probe=readiness)
+            support_files=SupportFiles(objects),knowledge_files=KnowledgeFiles(objects),part_search=search_part_images,bot_health=bot_health,readiness_probe=readiness)
         app.config["NATIVE_REALTIME_ORIGINS"]=origins
         atexit.register(pg.pool.close)
         atexit.register(presence.cache.close)

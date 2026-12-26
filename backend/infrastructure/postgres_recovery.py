@@ -41,6 +41,7 @@ class Recovery:
             for table in children:conn.execute(sql.SQL("DELETE FROM {} WHERE case_id=%s").format(self.t(table)),(cid,))
             conn.execute(sql.SQL("DELETE FROM {} WHERE alert_id=%s").format(self.board.alerts),(cid,))
             conn.execute(sql.SQL("DELETE FROM {} WHERE id=%s").format(self.t("cases")),(cid,))
+            self.persistence.forget(conn,cid)
             self.board._clean_order(conn,{cid})
             # Preserve historical event and financial audit rows; the new
             # deletion event itself contains no sensitive case summary.

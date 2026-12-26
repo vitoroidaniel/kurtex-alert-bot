@@ -5,12 +5,14 @@ from backend.core.operational_analytics import matches_agent,duplicate_user_name
 from backend.core.case_presentation import fmt_secs
 from backend.core.test_case_rules import is_test_group_name
 from backend.core.operational_analytics import compute_stats,build_kurtex_intelligence
-from api.routes import case_queries,fleet_queries,home
+from api.routes import case_queries,fleet_queries,home,home_overview
+from api.routes.native_common import agents
 from api.routes.native_workspace import category_resolver,can_move
 from backend.core.case_snapshot import DataUnavailable
 from backend.core.case_presentation import case_local_date,fmt_dt,serialize_case
 from backend.core.app_time import chicago_now,chicago_timestamp,chicago_date_str,valid_date,today_str,week_start_str
 from backend.core.test_case_rules import is_auto_test_report
+from backend.infrastructure.postgres_board_configuration import BUILTIN_NAMES
 from backend.infrastructure.postgres_workspace import is_maintenance_report
 
 
@@ -24,8 +26,11 @@ def register(app,services,ai):
         if not hasattr(g,"native_category_resolver"):
             g.native_category_resolver=category_resolver(services)
         return g.native_category_resolver(case)
+    roster,agent_person=agents(services)
     def serialize(case):
-        return serialize_case(case,resolve_category=resolve,can_reassign=lambda c:can_move(c,g.native_actor),logger=app.logger)
+        return serialize_case(case,resolve_category=resolve,can_reassign=lambda c:can_move(c,g.native_actor),logger=app.logger,agent_person=agent_person)
+    def categories():
+        return services.board_configuration.snapshot()["issue_categories"]
     def history_test(case):
         return str(case.get("board_stage") or "").lower()=="test" or is_auto_test_report(case)
     def testing(case):
@@ -33,15 +38,29 @@ def register(app,services,ai):
     def load():
         if not hasattr(g,'native_case_snapshot'):g.native_case_snapshot=services.cases.report_candidates()
         return g.native_case_snapshot
-    _,_,attention,*_=home.register(app,app.logger,load,case_local_date,testing,serialize,ai,allowed,chicago_timestamp,chicago_now,
+    timestamp,_,attention,*_=home.register(app,app.logger,load,case_local_date,testing,serialize,ai,allowed,chicago_timestamp,chicago_now,
                                     cases_version=version,maintenance_report=is_maintenance_report)
     case_queries.register(app,app.logger,DataUnavailable,allowed,valid_date,load,chicago_date_str,testing,chicago_now,attention,
-                          case_local_date,today_str,week_start_str,history_test,lambda:{},serialize,lambda c:c["id"],
-                          maintenance_report=is_maintenance_report,history_page=services.cases.history_page)
-    fleet_queries.register(app,app.logger,DataUnavailable,None,allowed,chicago_now,load,case_local_date,resolve,serialize,fmt_dt,
+                          case_local_date,today_str,week_start_str,history_test,lambda:{},serialize,lambda c:c["id"],agent_person,
+                          maintenance_report=is_maintenance_report,history_page=services.cases.history_page,issue_categories=categories,resolve_category=resolve)
+    fleet_queries.register(app,app.logger,DataUnavailable,None,allowed,chicago_now,load,case_local_date,resolve,serialize,fmt_dt,ai,
                            cases_version=version)
     fleet_analytics.register(app,app.logger,DataUnavailable,lambda:"native",load,fmt_dt,case_local_date,history_test,chicago_now,cases_version=version)
     agent_analytics.register(app,app.logger,DataUnavailable,load,services.roster.get_all_user_dicts,allowed,serialize)
+
+    def lanes():
+        board=services.board_configuration.snapshot()
+        return board["lane_labels"],set(board["deleted_builtin_lanes"]),board["custom_lanes"],BUILTIN_NAMES
+    def shift():
+        state=services.roster.get_on_shift_state()
+        return {"name":", ".join(s["name"] for s in state["active_shifts"]),
+                "people":[{"id":str(u["id"]),"name":str(u.get("name") or u.get("username") or "")} for u in state["on_duty_users"]]}
+    def versions():
+        from backend.storage import db
+        return [db.get_version(key) for key in ("cases_version","users_version")]
+    home_overview.register(app,app.logger,scope=lambda:services.import_id,allowed_pages=allowed,versions=versions,load_cases=load,
+        is_testing=testing,maintenance_report=is_maintenance_report,lanes=lanes,roster=roster,agent_person=agent_person,now=chicago_now,
+        date_of=chicago_date_str,timestamp=timestamp,case_date=case_local_date,shift=shift)
 
     parts_related.register(app,load,history_test,is_test_group_name,serialize,part_lookup=services.parts.catalog.get_part)
 

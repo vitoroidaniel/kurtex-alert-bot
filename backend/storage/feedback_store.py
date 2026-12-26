@@ -19,6 +19,8 @@ DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 
 
 def _storage_dir() -> Path:
+    if db.chosen_database():
+        return DATA_DIR
     env_dir = Path(os.getenv("DATA_DIR", "/app/data"))
     target = env_dir if env_dir != Path("/app/data") else DATA_DIR
     target.mkdir(parents=True, exist_ok=True)
@@ -235,6 +237,8 @@ def delete_feedback(feedback_id: str) -> bool:
         if cur.rowcount == 0:
             return False
         db.bump_version(conn, "feedback_version")
+    if db.chosen_database():  # there the files are kept in the bucket
+        return True
     path = _storage_dir() / "feedback_uploads"
     for name in files:
         if re.fullmatch(r"[0-9a-f]{40}\.(?:png|jpg|webp|pdf)", name):

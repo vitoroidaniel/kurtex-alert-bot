@@ -5,7 +5,7 @@ The cutover importer must materialize every required document before activation.
 """
 from contextlib import contextmanager
 from psycopg import sql
-from backend.infrastructure.postgres_documents import PostgresDocuments
+from backend.infrastructure.postgres_documents import DocumentConflict,PostgresDocuments
 from backend.storage.document_state import StateImportError
 
 
@@ -43,3 +43,16 @@ class NativeDocumentState:
                              .format(self.repository.table),(after,self.key))
             if after_change is not None and (before!=after or force_sync):
                 after_change(conn,value)
+
+
+class SettingsDocument(NativeDocumentState):
+    """A document that only exists after somebody saved it. Until then the defaults of the application apply."""
+    def read(self):
+        return super().read() if self.repository.get(self.key) is not None else self.kind()
+
+    @contextmanager
+    def edit(self):
+        if self.repository.get(self.key) is None:
+            try:self.repository.create(self.key,self.kind())
+            except DocumentConflict:pass
+        with super().edit() as value:yield value

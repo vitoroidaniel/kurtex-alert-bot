@@ -21,10 +21,10 @@ def run():
         now="2026-12-10T12:00:00+00:00"
         with db.write_tx(source) as c:
             c.execute("INSERT INTO users(id,name,username,role,extra_json) VALUES(101,'Synthetic developer','qa','developer','{}')")
-            # Changing a unit number fills the unit tables and their history by itself.
-            case=c.execute("SELECT id FROM cases ORDER BY id LIMIT 1").fetchone()[0]
-            c.execute("UPDATE cases SET unit_number='R101+T202' WHERE id=?",(case,))
-            c.execute("INSERT OR IGNORE INTO case_units(case_id,position,unit_number,source_text) VALUES(?,0,'R101','R101+T202')",(case,))
+            # Every new unit number is kept by a trigger. Two identical lines must both survive the import.
+            for unit in ("R101","T202","R101","T202"):
+                c.execute("UPDATE cases SET unit_number=?,data_json=json_set(data_json,'$.unit_number',?,'$.vehicle_type','truck') WHERE id='synthetic-case-1'",(unit,unit))
+            c.execute("UPDATE unit_number_history SET original='R101',replacement='T202',changed_at=?",(now,))
             c.execute("INSERT INTO shifts(id,name,start_time,end_time,days_json) VALUES('qa','QA','08:00','16:00','[1,2]')")
             c.execute("INSERT INTO user_shifts VALUES(101,'qa')")
             c.execute("INSERT INTO active_alerts(alert_id,data_json) VALUES('qa','{}')")
@@ -41,13 +41,6 @@ def run():
             note=c.execute("INSERT INTO feedback_private_notes(feedback_id,author_id,author_name,created_at) VALUES('qa','101','QA',?)",(now,)).lastrowid
             c.execute("INSERT INTO feedback_note_reactions VALUES(?,'101',1)",(note,))
             c.execute("INSERT INTO workspace_presence(session_id,user_id,user_name,action,updated_at,expires_at) VALUES('ephemeral',101,'QA','view',0,1)")
-            c.execute("CREATE TABLE case_units(case_id TEXT,position INTEGER,unit_number TEXT,source_text TEXT,equipment_type TEXT,PRIMARY KEY(case_id,position))")
-            c.execute("INSERT INTO case_units VALUES('synthetic-case-1',0,'QA-100','QA-100','truck')")
-            c.execute("CREATE TABLE unit_tag_pending(case_id TEXT PRIMARY KEY)")
-            c.execute("INSERT INTO unit_tag_pending VALUES('synthetic-case-2')")
-            c.execute("CREATE TABLE unit_number_history(case_id TEXT,original TEXT,replacement TEXT,changed_at TEXT)")
-            for _ in range(2):
-                c.execute("INSERT INTO unit_number_history VALUES('synthetic-case-1',NULL,'QA-100',?)",(now,))
             c.execute("CREATE TABLE case_field_versions(id TEXT PRIMARY KEY,case_id TEXT,actor_id TEXT,created_at TEXT,changes_json TEXT)")
             c.execute("INSERT INTO case_field_versions VALUES('edit','synthetic-case-1','101',?,'{}')",(now,))
         security_events.record(source,101,"restore apply","success","synthetic-case-1")
@@ -84,7 +77,7 @@ def run():
                                                  for p in (path,schedule)]}))
         records=load(target,manifest)
         schema="kurtex_core_"+uuid.uuid4().hex
-        assert len(records["unit_number_history"]) == 2
+        assert len(records["unit_number_history"]) == 4
         assert records["case_units"][0][-1] == "truck"
         assert [r[1] for r in records["ts_payroll_payouts"]] == ["101", "102"]
         empty=[name for name,rows in records.items() if not rows]

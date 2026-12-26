@@ -8,6 +8,7 @@ from backend.core.board_lane_rules import BUILTIN_STAGES
 from backend.core.note_presentation import normalize_case_notes
 from backend.core.quick_reply_rules import normalize_quick_replies
 from api.routes import case_detail, reports, report_pdf, workspace_mutations
+from api.routes.native_common import agents
 from backend.core.board_presentation import _agent_key, summarize_board_case
 from backend.core.app_time import chicago_now, month_start_str, today_str, valid_date, week_start_str, utc_now
 from backend.core.case_presentation import case_local_date, fmt_dt, fmt_secs, serialize_case, telegram_media_metadata
@@ -53,9 +54,16 @@ def register(app,services):
         record=services.documents.issue_categories()
         return _sanitize_issue_categories(record["value"]) if record else list(DEFAULT_ISSUE_CATEGORIES)
 
+    _,agent_person=agents(services)
+
     def case_serializer(actor):
         resolve=category_resolver(services)
-        return lambda case:serialize_case(case,resolve_category=resolve,can_reassign=lambda c:can_move(c,actor),logger=app.logger)
+        return lambda case:serialize_case(case,resolve_category=resolve,can_reassign=lambda c:can_move(c,actor),logger=app.logger,agent_person=agent_person)
+
+    def field_changes(case_id,version,viewer_id,can_view_history):
+        from backend.storage import case_versions,db
+        with db.read_conn() as conn:
+            return case_versions.read(conn,case_id,version,viewer_id,can_view_history)
 
     def actor_lookup():
         actor=getattr(g,"native_actor",None)
@@ -333,7 +341,7 @@ def register(app,services):
         format_date=fmt_dt, format_duration=fmt_secs, issue_categories=categories, expense_types=configuration.expense_types,
         can_move=can_move, telegram_media=telegram_media_metadata, normalize_notes=normalize_notes,
         can_manage=can_manage, delete_permissions=lambda case, _role: delete_permissions(case, g.native_actor),
-        can_edit=workspace_can_edit, revision=workspace_revision,
+        can_edit=workspace_can_edit, revision=workspace_revision, field_changes=field_changes,
     )
 
     def csv_cell(value):
@@ -343,7 +351,7 @@ def register(app,services):
         app,app.logger,DataUnavailable,services.cases.report_candidates,valid_date,reports.top_units_for,csv_cell,
         today_str,week_start_str,month_start_str,case_local_date,fmt_secs,
         lambda case:case_serializer(g.native_actor)(case),chicago_now,lambda:False,lambda *a,**k:None,
-        load_report_cases=services.cases.report_candidates,export_cases=services.cases.export_cases,viewer=lambda:g.native_actor)
+        load_report_cases=services.cases.report_candidates,export_cases=services.cases.export_cases,viewer=lambda:g.native_actor,agent_person=agent_person)
     report_pdf.register(app,app.logger,DataUnavailable,compute,chicago_now)
 
     @app.before_request

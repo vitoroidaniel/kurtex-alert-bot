@@ -5,8 +5,9 @@ import json
 import logging
 import time
 import uuid
+from contextvars import copy_context
 from threading import Event, Thread
-from backend.storage.db import read_conn,write_tx
+from backend.storage.db import has_table,read_conn,write_tx
 
 log=logging.getLogger(__name__)
 LEASE=120
@@ -56,7 +57,7 @@ def create(actor,body):
 
 def get(actor,ident):
     with read_conn() as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='parts_enrichment_jobs'").fetchone():
+        if not has_table(db,"parts_enrichment_jobs"):
             return None
         row=db.execute("SELECT * FROM parts_enrichment_jobs WHERE id=? AND actor=?",(ident,actor)).fetchone()
         if not row:
@@ -106,7 +107,7 @@ def process(task,ai_fn):
                     db.execute("UPDATE parts_enrichment_jobs SET lease_until=?,updated=? WHERE id=? AND lease=? AND status='running'",(time.time()+LEASE,time.time(),ident,lease))
             except Exception:
                 log.warning("Part search heartbeat failed")
-    Thread(target=beat,daemon=True).start()
+    Thread(target=copy_context().run,args=(beat,),daemon=True).start()
     try:
         result=enrich_part_with_ai(**payload,ai_fn=ai_fn,progress_fn=lambda stage,data=None:advance(ident,lease,stage,data))
         with write_tx() as db:

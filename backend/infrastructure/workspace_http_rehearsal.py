@@ -592,7 +592,9 @@ def verify_native_attachments(pg,cases_schema,core_schema):
 
 
 def verify_support(pg,core_schema,security_schema):
-    from api.routes import native_support,native_remaining,notifications
+    from api import native_stores
+    from api.routes import native_support,notifications
+    from backend.infrastructure.postgres_parts_manual import PostgresPartsManual
     import io
     class FixtureFiles:
         def __init__(self):self.items={}
@@ -606,17 +608,18 @@ def verify_support(pg,core_schema,security_schema):
     services=SimpleNamespace(roster=PostgresRoster(pg,core_schema),
         accounts=PostgresBoardPreferences(pg,core_schema),
         security=PostgresWebSecurity(pg,security_schema),
-        permissions=PostgresPermissions(pg,core_schema,ROLE_PERMISSION_DEFAULTS,ROLE_PERMISSION_PAGES))
+        permissions=PostgresPermissions(pg,core_schema,ROLE_PERMISSION_DEFAULTS,ROLE_PERMISSION_PAGES),
+        parts=SimpleNamespace(catalog=PostgresPartsManual(pg,core_schema.replace("kurtex_core_","kurtex_aux_",1))))
     services.roster.add_user(106,"Support QA","support_qa","agent")
     app=Flask(__name__)
     app.config.update(TESTING=True,SECRET_KEY=secrets.token_urlsafe(32))
     register_session_guard(app,services,test_writes=(
-        ("POST","api_native_support_list"),("PATCH","api_native_support_item"),
-        ("DELETE","api_native_support_item"),("POST","api_native_support_messages"),
-        ("POST","api_native_support_releases"),("POST","api_notification_seen"),("POST","api_notifications_seen_all"),
-        ("POST","api_native_support_private_notes"),("PATCH","api_native_support_private_note_item")))
+        ("POST","api_bot_feedback_list"),("PATCH","api_bot_feedback_item"),
+        ("DELETE","api_bot_feedback_item"),("POST","api_bot_feedback_messages"),
+        ("POST","api_dashboard_release_notes"),("POST","api_notification_seen"),("POST","api_notifications_seen_all"),
+        ("POST","api_support_private_notes"),("PATCH","api_support_private_note_update")))
+    native_stores.bind(app,services)
     native_support.register(app,services,support_files=files)
-    native_remaining.register(app,services,support_files=files)
     notifications.register(app,None,lambda:str(g.native_actor["id"]),lambda:g.native_actor["role"]=="developer",repository=services.accounts)
     def signed(uid):
         client=app.test_client()
@@ -870,7 +873,7 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     except RuntimeError:pass
     else:raise AssertionError("Writable provider accepted by preview")
     app=create_validation_app(services,session_secret=secrets.token_urlsafe(32),bot_token="123456:OFFLINE_FIXTURE",
-        render_login=lambda **data:jsonify(data),test_writes=(("PUT","api_interface_preferences"),("POST","api_ai_chats"),("POST","api_native_developer_security"),("PUT","api_native_workspace_preferences"),("POST","api_report_ai_draft"),("POST","api_report_pdf"),("POST","api_native_intelligence_state"),("POST","api_native_team_cases_write"),("POST","api_native_developer_test_telegram"),("POST","api_ai_native_related_cases"),("POST","api_native_support_insights")))
+        render_login=lambda **data:jsonify(data),test_writes=(("PUT","api_interface_preferences"),("POST","api_ai_chats"),("POST","api_native_developer_security"),("PUT","api_native_workspace_preferences"),("POST","api_report_ai_draft"),("POST","api_report_pdf"),("POST","api_native_intelligence_state"),("POST","api_native_team_cases_write"),("POST","api_native_developer_test_telegram"),("POST","api_ai_native_related_cases"),("POST","api_dashboard_support_insights")))
     # Never publish an application-ready health result from a test fixture.
     client=app.test_client()
     assert require_status(client.get("/health/live"),200)["application_ready"] is False

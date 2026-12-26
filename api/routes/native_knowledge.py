@@ -4,7 +4,7 @@ import csv
 import io
 import json
 from flask import g,jsonify,request
-from api.routes import ai_knowledge
+from api.routes import ai_knowledge,ai_settings
 from backend.ai.ai_learning_routes import register_learning_routes
 from backend.core.app_time import chicago_now
 from backend.core.test_case_rules import is_auto_test_report,is_test_group_name
@@ -31,13 +31,21 @@ def excluded(case):
                 or is_test_group_name(case.get("group_name") or case.get("group") or ""))
 
 
-def register(app,services,ai):
+class NoFiles:
+    """Without a verified bucket the text is still kept and searched, only the original is not."""
+    def read(self,item):return None
+    def keep(self,item,raw,ext):raise OSError("Verified knowledge storage unavailable")
+    def drop(self,item):pass
+
+
+def register(app,services,ai,*,files=None):
     document=KnowledgeDocuments(services.document("ai-maintenance-knowledge",list),services.knowledge_index)
     def trainer():return g.native_actor["role"]=="developer"
     def owner():return str(g.native_actor["id"])
     ai_knowledge.register(app,app.logger,document,trainer,document.read,document.edit,
         services.cases.report_candidates,excluded,lambda:chicago_now().isoformat(timespec="seconds"),owner,ai,
-        sync_on_analytics=False)
+        files=files or NoFiles(),sync_on_analytics=False)
+    ai_settings.register(app,trainer,lambda:None,services.ai_settings)  # the session guard checks the CSRF token of every write
     register_learning_routes(app,services.learning,services.chats,owner,trainer,services.cases.report_candidates,excluded,lambda fn:fn)
 
     @app.route("/api/ai/fleet-knowledge",methods=["GET","POST"])

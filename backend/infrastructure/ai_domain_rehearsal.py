@@ -86,7 +86,7 @@ def verify_knowledge_http(pg,schema):
     from api.routes import native_knowledge,native_generation
     import io
     from backend.infrastructure.postgres_documents import PostgresDocuments
-    from backend.infrastructure.native_document_state import NativeDocumentState
+    from backend.infrastructure.native_document_state import NativeDocumentState,SettingsDocument
     from backend.infrastructure.postgres_knowledge_index import PostgresKnowledgeIndex
     from backend.infrastructure.postgres_learning import PostgresLearningStore
     from backend.infrastructure.postgres_fleet_knowledge import PostgresFleetKnowledgeStore
@@ -101,6 +101,7 @@ def verify_knowledge_http(pg,schema):
         docs.create("document:ai-maintenance-knowledge",[{"id":"manual","title":"QA","content":"Synthetic maintenance content"}])
         idx=PostgresKnowledgeIndex(pg,schema,embed=lambda texts:[[1.0]+[0.0]*1023 for _ in texts])
         services=SimpleNamespace(document=lambda key,kind:NativeDocumentState(docs,key,kind),
+            ai_settings=lambda:SettingsDocument(docs,"ai-settings",dict),
             knowledge_index=idx,learning=PostgresLearningStore(pg,schema),
             fleet_knowledge=PostgresFleetKnowledgeStore(pg,schema),
             chats=PostgresChatStore(pg,schema,SimpleNamespace()),

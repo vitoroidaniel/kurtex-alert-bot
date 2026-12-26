@@ -5,7 +5,7 @@ import json
 import logging
 import time
 from datetime import datetime, timezone
-from backend.storage.db import read_conn, write_tx
+from backend.storage.db import has_table, read_conn, write_tx
 
 log=logging.getLogger(__name__)
 SCHEMA=(
@@ -50,8 +50,8 @@ def cache_put(namespace,value,payload,ttl=21600):
         with write_tx() as db:
             schema(db)
             db.execute("DELETE FROM parts_search_cache WHERE expires<=?",(now,))
-            db.execute("INSERT OR REPLACE INTO parts_search_cache VALUES(?,?,?)",(key(namespace,value),raw,now+ttl))
-            db.execute("DELETE FROM parts_search_cache WHERE key IN (SELECT key FROM parts_search_cache ORDER BY expires DESC LIMIT -1 OFFSET 3000)")
+            db.execute("INSERT INTO parts_search_cache VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,expires=excluded.expires",(key(namespace,value),raw,now+ttl))
+            db.execute("DELETE FROM parts_search_cache WHERE key IN (SELECT key FROM parts_search_cache ORDER BY expires DESC LIMIT 1000000 OFFSET 3000)")
     except Exception:
         log.debug("Parts cache write unavailable")
 
@@ -80,10 +80,10 @@ def record_evidence(pn,name,manufacturer,quotes,refs):
             schema(db)
             for q in quotes:
                 day=q["observed_at"][:10]
-                db.execute("INSERT OR REPLACE INTO parts_price_history VALUES(?,?,?,?,?,?)",
+                db.execute("INSERT INTO parts_price_history VALUES(?,?,?,?,?,?) ON CONFLICT(identity,source,day) DO UPDATE SET observed_at=excluded.observed_at,price=excluded.price,payload=excluded.payload",
                            (ident,q["source"],day,q["observed_at"],q["price_num"],json.dumps(q)))
             for r in refs:
-                db.execute("INSERT OR REPLACE INTO parts_cross_reference_evidence VALUES(?,?,?,?)",
+                db.execute("INSERT INTO parts_cross_reference_evidence VALUES(?,?,?,?) ON CONFLICT(identity,code,source_url) DO UPDATE SET payload=excluded.payload",
                            (ident,r["part_number"],r["source_url"],json.dumps(r)))
     except Exception:
         log.warning("Parts evidence persistence unavailable")
@@ -108,10 +108,10 @@ def feedback(pn,name,manufacturer,image_url,decision,actor,digest=""):
         raise ValueError("Invalid image URL")
     with write_tx() as db:
         schema(db)
-        db.execute("INSERT OR REPLACE INTO parts_image_feedback VALUES(?,?,?,?,?)",
+        db.execute("INSERT INTO parts_image_feedback VALUES(?,?,?,?,?) ON CONFLICT(identity,image_url) DO UPDATE SET decision=excluded.decision,actor=excluded.actor,created=excluded.created",
                    (identity(pn,name,manufacturer),image_url,decision,str(actor),int(time.time())))
         if digest:
-            db.execute("INSERT OR REPLACE INTO parts_image_fingerprints VALUES(?,?,?)",(identity(pn,name,manufacturer),image_url,digest))
+            db.execute("INSERT INTO parts_image_fingerprints VALUES(?,?,?) ON CONFLICT(identity,image_url) DO UPDATE SET digest=excluded.digest",(identity(pn,name,manufacturer),image_url,digest))
 
 
 def rejected(pn,name,manufacturer):
@@ -172,7 +172,8 @@ def diagnostics():
     result={"events":[],"daily_requests":0,"cache_entries":0,"feedback":[],"maintenance":[],"corrections":0,"benchmark":None,"enrichment_jobs":[],"optional_usage":[],"confirmed_details":0}
     try:
         with read_conn() as db:
-            tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            names=("parts_engine_events","parts_provider_usage","parts_optional_usage","parts_confirmed_details","parts_search_cache","parts_image_feedback","parts_maintenance_state","parts_correction_log","parts_enrichment_jobs","parts_benchmark_runs")
+            tables={name for name in names if has_table(db,name)}
             if "parts_engine_events" in tables:
                 result["events"]=[dict(r) for r in db.execute("SELECT kind,status,COUNT(*) AS requests,ROUND(AVG(duration_ms)) AS avg_ms,SUM(count) AS results FROM parts_engine_events WHERE created>? GROUP BY kind,status",(int(time.time())-86400,))]
             if "parts_provider_usage" in tables:
@@ -210,7 +211,7 @@ def reserve_optional(provider):
         day=datetime.now(timezone.utc).date().isoformat()
         with write_tx() as db:
             schema(db)
-            db.execute("INSERT OR IGNORE INTO parts_optional_usage VALUES(?,?,0)",(provider,day))
+            db.execute("INSERT INTO parts_optional_usage VALUES(?,?,0) ON CONFLICT DO NOTHING",(provider,day))
             return db.execute("UPDATE parts_optional_usage SET requests=requests+1 WHERE provider=? AND day=? AND requests<?",(provider,day,cap)).rowcount==1
     except Exception:
         return False

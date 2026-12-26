@@ -14,7 +14,8 @@ class IssueCenterAPITests(unittest.TestCase):
         support=(ROOT/'api/routes/support.py').read_text(encoding='utf-8')
         ast.parse(source)
         ast.parse(support)
-        source += '\n' + support + '\n' + (ROOT/'api/routes/case_queries.py').read_text(encoding='utf-8') + '\n' + (ROOT/'api/routes/home.py').read_text(encoding='utf-8')
+        # The random private name is given where the files are written.
+        source += '\n' + support + '\n' + (ROOT/'backend/storage/feedback_files.py').read_text(encoding='utf-8') + '\n' + (ROOT/'api/routes/case_queries.py').read_text(encoding='utf-8') + '\n' + (ROOT/'api/routes/home.py').read_text(encoding='utf-8')
         for token in (
             'def api_bot_feedback_list():',
             '@app.route("/api/bot/feedback", methods=["GET", "POST"])',
@@ -23,7 +24,7 @@ class IssueCenterAPITests(unittest.TestCase):
             'def _feedback_thread_access(feedback_id: str):',
             '_feedback_csrf_error()',
             'feedback_store.get_feedback_by_user(feedback_id',
-            'file_key = secrets.token_hex(20)',
+            'key = secrets.token_hex(20)',
             'get_data_dir() / "feedback_uploads"',
             'Resolved reports are read-only.',
             'def _cached_home_briefing(',

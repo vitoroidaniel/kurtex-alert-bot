@@ -1425,23 +1425,8 @@ def _ai_settings():
         logger.exception("AI settings unreadable; using the defaults")
         return ai_settings.load({})
 
-@app.route("/api/ai/settings",methods=["GET","PUT"])
-def api_ai_settings():
-    if not session.get("user"):return jsonify(error="unauthorized"),401
-    if not _ai_is_trainer():return jsonify(error="forbidden"),403
-    if request.method=="PUT":
-        denied=_feedback_csrf_error()
-        if denied:return denied
-        data=request.get_json(silent=True) or {}
-        try:fresh=ai_settings.clean(data.get("settings"))
-        except ValueError as error:return jsonify(error=str(error)),400
-        user=session.get("user") or {}
-        with _ai_settings_store().edit() as saved:
-            if str(saved.get("updated_at") or "")!=str(data.get("updated_at") or ""):
-                return jsonify(error="Someone else changed these settings. Reload to see them, then make your change again."),409
-            saved.clear();saved.update(fresh,updated_at=ai_settings.now(),updated_by=str(user.get("name") or user.get("first_name") or "Developer")[:120])
-    saved=_ai_settings_store().read()
-    return jsonify(settings=ai_settings.load(saved),updated_at=saved.get("updated_at") or "",updated_by=saved.get("updated_by") or "",defaults=ai_settings.defaults())
+from api.routes.ai_settings import register as _register_ai_settings
+api_ai_settings = _register_ai_settings(app, lambda: _ai_is_trainer(), lambda: _feedback_csrf_error(), lambda: _ai_settings_store())
 
 def _ai_web_search(query, limit=5):
     return search_research(query,limit)

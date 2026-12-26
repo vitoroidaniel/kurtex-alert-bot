@@ -9,14 +9,14 @@ from flask import Flask, g, jsonify, redirect
 from pathlib import Path
 from api.native_session import register_session_guard
 from api.routes import native_attachments, native_team, parts_import, native_support
-from api import native_chat
+from api import native_chat,native_stores
 from api.routes import native_generation
 from api.native_login import register_native_login
 from api.routes import native_queries,native_security,native_knowledge
 from api.routes import native_realtime,native_telegram,native_developer,native_remaining
 from backend.core.app_time import chicago_now
 from backend.infrastructure.native_services import NativeServices, ReadOnlyTransactions
-from api.routes import preferences, notifications, smart_lists, fleet_sheets, knowledge_notes, parts_catalog, native_workspace, shifts
+from api.routes import preferences, notifications, smart_lists, fleet_sheets, knowledge_notes, parts_catalog, parts_intelligence, native_workspace, shifts
 
 
 def create_rehearsal_app(services, *, session_secret=None, attachment_storage=None, presence=None):
@@ -25,7 +25,7 @@ def create_rehearsal_app(services, *, session_secret=None, attachment_storage=No
     return _create_app(services,session_secret=session_secret,attachment_storage=attachment_storage,presence=presence)
 
 
-def create_validation_app(services, *, session_secret, bot_token, render_login, test_writes=(), attachment_storage=None, presence=None, ai_provider=None, telegram_provider=None, telegram_queue=None, support_files=None, part_search=None, bot_health=None):
+def create_validation_app(services, *, session_secret, bot_token, render_login, test_writes=(), attachment_storage=None, presence=None, ai_provider=None, telegram_provider=None, telegram_queue=None, support_files=None, knowledge_files=None, part_search=None, bot_health=None):
     from backend.infrastructure.validation_probe import settings
     settings()
     if not isinstance(services,NativeServices) or isinstance(services.cases.pg,ReadOnlyTransactions):
@@ -41,12 +41,12 @@ def create_validation_app(services, *, session_secret, bot_token, render_login, 
         if name.startswith(("kurtex_live_","kurtex_rehearsal_")) or name!=urlsplit(url).path.lstrip("/"):
             raise RuntimeError("Retained and live databases cannot accept validation writes")
     return _create_app(services,session_secret=session_secret,attachment_storage=attachment_storage,presence=presence,
-                       test_writes=test_writes,login=(bot_token,render_login),ai_provider=ai_provider,telegram_provider=telegram_provider,telegram_queue=telegram_queue,support_files=support_files,part_search=part_search,bot_health=bot_health)
+                       test_writes=test_writes,login=(bot_token,render_login),ai_provider=ai_provider,telegram_provider=telegram_provider,telegram_queue=telegram_queue,support_files=support_files,knowledge_files=knowledge_files,part_search=part_search,bot_health=bot_health)
 
 
 def create_production_app(pg, *, import_id, manifest, release_sha, session_secret, bot_token, render_login,
                           media, attachment_storage, presence, ai_provider, telegram_provider,
-                          support_files, part_search, bot_health, readiness_probe):
+                          support_files, knowledge_files, part_search, bot_health, readiness_probe):
     """Construct the writable WSGI application only after final acceptance.
     
     No test-mode authentication, fallback database, implicit provider, or automatic
@@ -61,7 +61,7 @@ def create_production_app(pg, *, import_id, manifest, release_sha, session_secre
         raise RuntimeError("Existing session signing key and Telegram verification token required.")
     required=((media,("put_blob","read_blob")),(attachment_storage,("put_verified","signed_read","signed_upload","staged_bytes","direct_enabled")),
               (presence,("heartbeat","issue_ticket","consume_ticket","cursor")),(ai_provider,("configured","_cf_ai")),
-              (telegram_provider,("download","avatar","get_me")),(support_files,("read","put")))
+              (telegram_provider,("download","avatar","get_me")),(support_files,("read","put")),(knowledge_files,("read","keep","drop")))
     if any(obj is None or any(not callable(getattr(obj,k,None)) for k in methods) for obj,methods in required):
         raise RuntimeError("Native production providers are incomplete.")
     if not all(callable(x) for x in (render_login,part_search,bot_health,readiness_probe)) or not ai_provider.configured():
@@ -70,7 +70,7 @@ def create_production_app(pg, *, import_id, manifest, release_sha, session_secre
     services=NativeServices._compose(pg,import_id,media,ROLE_PERMISSION_DEFAULTS,ROLE_PERMISSION_PAGES,presence)
     app=_create_app(services,session_secret=session_secret,attachment_storage=attachment_storage,presence=presence,
         test_writes=writes,login=(bot_token,render_login),ai_provider=ai_provider,telegram_provider=telegram_provider,
-        support_files=support_files,part_search=part_search,bot_health=bot_health,production=True)
+        support_files=support_files,knowledge_files=knowledge_files,part_search=part_search,bot_health=bot_health,production=True)
     verify_route_contracts(app,writes)
     def ready():
         try:
@@ -87,7 +87,7 @@ def create_production_app(pg, *, import_id, manifest, release_sha, session_secre
     return app
 
 
-def _create_app(services, *, session_secret=None, attachment_storage=None, presence=None, test_writes=(), login=None, ai_provider=None, telegram_provider=None, telegram_queue=None, support_files=None, part_search=None, bot_health=None, production=False):
+def _create_app(services, *, session_secret=None, attachment_storage=None, presence=None, test_writes=(), login=None, ai_provider=None, telegram_provider=None, telegram_queue=None, support_files=None, knowledge_files=None, part_search=None, bot_health=None, production=False):
     if not isinstance(services,NativeServices):
         raise TypeError("Native application services required")
     # Independent of legacy application startup. No generated signing keys.
@@ -102,6 +102,7 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
     from backend.infrastructure.maintenance import register_api_gate
     register_api_gate(app)
     app.extensions["kurtex_native_services"]=services
+    native_stores.bind(app,services)
 
     if production and (login is None or isinstance(services.cases.pg,ReadOnlyTransactions)):
         raise RuntimeError('Production requires writable native services and real login.')
@@ -136,10 +137,12 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
         return ai_provider._cf_ai(*args,**kwargs)
     parts_catalog.register(app,app.logger,lambda _user:g.native_actor["role"],ai_call,configured,
                            **services.parts.catalog_dependencies())
+    parts_intelligence.register(app,app.logger,lambda _user:g.native_actor["role"],lambda _user:g.native_actor["role"] in ("developer","super_admin"),
+                                **services.parts.intelligence_dependencies())
     model=lambda:ai_provider.model if configured() else ""
     native_chat.register(app,services.chats,lambda:services.document("ai-maintenance-knowledge",list).read(),configured=configured,model=model)
     native_generation.register(app,services,ai_provider)
-    native_knowledge.register(app,services,ai_call)
+    native_knowledge.register(app,services,ai_call,files=knowledge_files)
     # Native import requests only enqueue durable jobs. External enrichment is
     # performed by a separately configured worker, never by the API process.
     from backend.core.case_snapshot import normalize
@@ -174,10 +177,10 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
     native_realtime.register(app,services,presence)
     native_team.register(app,services)
     native_security.register(app,services)
-    native_support.register(app,services,support_files=support_files)
+    native_support.register(app,services,support_files=support_files,telegram=telegram_provider,ai_configured=configured,ai_call=ai_call)
     native_developer.register(app,services)
     native_telegram.register(app,services,provider=telegram_provider)
-    native_remaining.register(app,services,ai=ai_provider,telegram=telegram_provider,support_files=support_files,part_search=part_search,bot_health=bot_health)
+    native_remaining.register(app,services,ai=ai_provider,telegram=telegram_provider,part_search=part_search,bot_health=bot_health)
 
     def attachment_actor(*,write=False):
         actor=g.native_actor

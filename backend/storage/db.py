@@ -14,6 +14,7 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Iterator
 
@@ -986,8 +987,49 @@ def _ensure_ready(data_dir=None, *, force_migrations=False):
     return conn, d
 
 
+_process_database = None
+_chosen_database = ContextVar("chosen_database", default=None)
+
+
+def use_database(database) -> None:
+    """The PostgreSQL application calls this once at startup. Without it the stores use the SQLite file."""
+    global _process_database
+    _process_database = database
+
+
+@contextmanager
+def using_database(database):
+    """The same for one block of work, for example one request."""
+    token = _chosen_database.set(database)
+    try:
+        yield
+    finally:
+        _chosen_database.reset(token)
+
+
+def chosen_database():
+    return _chosen_database.get() or _process_database
+
+
+def cache_scope(data_dir) -> str:
+    """What a cache in memory belongs to: the folder of the SQLite file, or the PostgreSQL import."""
+    database = chosen_database()
+    return database.name if database else str(Path(data_dir).resolve())
+
+
+def has_table(conn, name: str) -> bool:
+    if not isinstance(conn, sqlite3.Connection):
+        return conn.has_table(name)
+    return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
+
+
 @contextmanager
 def read_conn(data_dir: Path | str | None = None) -> Iterator[sqlite3.Connection]:
+    database = chosen_database()
+    if database:
+        with database.read_conn() as conn:
+            yield conn
+        return
     from backend.core import ops_metrics
     started=time.monotonic()
     conn, _ = _ensure_ready(data_dir)
@@ -1000,6 +1042,11 @@ def read_conn(data_dir: Path | str | None = None) -> Iterator[sqlite3.Connection
 
 @contextmanager
 def write_tx(data_dir: Path | str | None = None) -> Iterator[sqlite3.Connection]:
+    database = chosen_database()
+    if database:
+        with database.write_tx() as conn:
+            yield conn
+        return
     from backend.core import ops_metrics
     started=time.monotonic()
     conn, _ = _ensure_ready(data_dir)

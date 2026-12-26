@@ -15,7 +15,7 @@ POLICIES={
     "realtime_stream":(30,60),
 }
 def category(endpoint,method):
-    if endpoint in ("api_ai_native_generate","api_ai_native_followups","api_ai_native_test","api_native_support_insights","api_report_ai_draft") and method=="POST":return "ai_generation"
+    if endpoint in ("api_ai_native_generate","api_ai_native_followups","api_ai_native_test","api_dashboard_support_insights","api_report_ai_draft") and method=="POST":return "ai_generation"
     if endpoint in ("api_parts_native_search","api_parts_native_image","api_parts_manual_ai_enrich","api_parts_manual_refresh_ai","api_parts_manual_maintenance_refresh"):return "part_search"
     if endpoint in ("api_ai_knowledge_upload","api_ai_knowledge_reindex","api_ai_native_fleet_csv") and method=="POST":return "knowledge_import"
     if endpoint.startswith("api_native_attachment_") and method=="POST":return "attachment_upload"

@@ -32,6 +32,13 @@ def bundle(root):
             conn.execute("INSERT INTO lists(id,name,fields,created_by) VALUES('qa-list','Synthetic','[]','101')")
             conn.execute("INSERT INTO entries(id,list_id,values_json,updated_by) VALUES('qa-entry','qa-list','{}','101')")
         fleet.init()
+        # The application's own tables, so that column types are checked as well.
+        from backend.storage import parts_import_jobs,parts_manual_photos,parts_manual_store,parts_visual_store
+        parts_manual_store.init()
+        parts_import_jobs.init()
+        with db.write_tx(source) as conn:
+            parts_manual_photos.schema(conn)
+            for statement in parts_visual_store.SCHEMA:conn.execute(statement)
         with db.write_tx(source) as conn:
             conn.execute("INSERT INTO fleet_sheets(id,name,columns_json,created_by) VALUES('qa-sheet','QA','[]','101')")
             conn.execute("INSERT INTO fleet_sheet_rows(id,sheet_id,position,values_json) VALUES('qa-row','qa-sheet',9,'{}')")
@@ -42,8 +49,6 @@ def bundle(root):
                              [("qa-z","Zebra"), ("qa-a","alpha"), ("qa-b","alpha")])
             content=b"%PDF-fixture"
             conn.execute("INSERT INTO fleet_sheet_files(id,sheet_id,row_id,actor,name,size,data,kind,actor_name) VALUES('qa-file','qa-sheet','qa-row','101','invoice.pdf',?,?,'invoice','QA')",(len(content),content))
-            conn.execute("CREATE TABLE parts_verified_identity(part_number_norm TEXT PRIMARY KEY,name TEXT,"
-                         "category TEXT,confirmed_by TEXT,confirmed_at TEXT)")
             conn.execute("INSERT INTO parts_verified_identity VALUES('xyz123','Fixture','other','101','2026-12-10')")
             conn.execute("CREATE TABLE parts_deleted_gallery_archive(identity TEXT,photos_json TEXT,"
                          "checked_at REAL,expires_at REAL,archived_at)")

@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+from backend.storage.db import chosen_database
+
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 
 VALID_SHIFT_KINDS = frozenset(
@@ -112,7 +114,12 @@ def _slug_member_id(name: str) -> str:
 
 
 @contextmanager
-def _db():
+def _db(write: bool = True):
+    database = chosen_database()
+    if database:
+        with database.write_tx() if write else database.read_conn() as conn:
+            yield conn
+        return
     path = _db_path()
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=15)
@@ -246,14 +253,15 @@ def _upsert_member_color(conn: sqlite3.Connection, user_id: str, user_name: str,
         return str(row["color"])
     col = _pick_color(user_id or user_name)
     conn.execute(
-        "INSERT OR REPLACE INTO ts_member_colors(user_id, user_name, color) VALUES(?, ?, ?)",
+        "INSERT INTO ts_member_colors(user_id, user_name, color) VALUES(?, ?, ?) "
+        "ON CONFLICT(user_id) DO UPDATE SET user_name=excluded.user_name, color=excluded.color",
         (user_id, user_name, col),
     )
     return col
 
 
 def get_member_colors() -> dict[str, str]:
-    with _db() as conn:
+    with _db(write=False) as conn:
         rows = conn.execute("SELECT user_id, color FROM ts_member_colors").fetchall()
         return {str(r["user_id"]): str(r["color"]) for r in rows if r["color"] in VALID_COLORS}
 
@@ -264,35 +272,24 @@ def resolve_member_color(user_id: str, user_name: str, preferred: str = "") -> s
 
 
 def resolve_member_colors_batch(members: list[tuple[str, str]]) -> dict[str, str]:
-    with _db() as conn:
-        existing = {
-            str(r["user_id"]): str(r["color"])
-            for r in conn.execute("SELECT user_id, color FROM ts_member_colors").fetchall()
-            if r["color"] in VALID_COLORS
-        }
-        out: dict[str, str] = {}
-        for uid, name in members:
-            suid = str(uid)
-            col = existing.get(suid)
-            if not col:
-                col = _pick_color(suid or name)
-                conn.execute(
-                    "INSERT OR REPLACE INTO ts_member_colors(user_id, user_name, color) VALUES(?, ?, ?)",
-                    (suid, str(name), col),
-                )
-                existing[suid] = col
-            out[suid] = col
-        return out
+    """Saved colors, and for the others the color they will get when it is first saved."""
+    saved = get_member_colors()
+    return {str(uid): saved.get(str(uid)) or _pick_color(str(uid) or name) for uid, name in members}
 
 
 def list_blocks(range_start: str, range_end: str) -> list[dict]:
-    with _db() as conn:
+    with _db(write=False) as conn:
         rows = conn.execute(
             "SELECT * FROM ts_blocks WHERE end_date>=? AND start_date<=? "
             "ORDER BY start_date ASC, user_name ASC, id ASC",
             (range_start, range_end),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+def _audit_order() -> str:
+    """The column that keeps entries of the same second in order."""
+    return "audit_order" if chosen_database() else "rowid"
 
 
 def _log_audit(
@@ -316,9 +313,10 @@ def _log_audit(
             _utc_iso_now(),
         ),
     )
+    order = _audit_order()
     conn.execute(
-        "DELETE FROM ts_audit_log WHERE rowid NOT IN ("
-        "SELECT rowid FROM ts_audit_log ORDER BY created_at DESC, rowid DESC LIMIT ?)",
+        f"DELETE FROM ts_audit_log WHERE {order} NOT IN ("
+        f"SELECT {order} FROM ts_audit_log ORDER BY created_at DESC, {order} DESC LIMIT ?)",
         (MAX_AUDIT_ROWS,),
     )
 
@@ -562,7 +560,7 @@ def _parse_money(value: object, label: str, *, allow_none: bool = False) -> floa
 
 
 def list_member_rates() -> dict[str, dict]:
-    with _db() as conn:
+    with _db(write=False) as conn:
         rows = conn.execute("SELECT * FROM ts_member_rates").fetchall()
         out: dict[str, dict] = {}
         for r in rows:
@@ -641,7 +639,7 @@ def year_day_counts(
     ex_names = exclude_names_lower or set()
     known_ids = known_user_ids or set()
     counts: dict[str, int] = {}
-    with _db() as conn:
+    with _db(write=False) as conn:
         rows = conn.execute(
             "SELECT user_id, user_name, start_date, end_date FROM ts_blocks WHERE end_date>=? AND start_date<=?",
             (yr_start.isoformat(), yr_end.isoformat()),
@@ -666,10 +664,10 @@ def year_day_counts(
 
 def list_audit_log(limit: int = 60) -> list[dict]:
     safe_limit = max(1, min(int(limit or 60), 200))
-    with _db() as conn:
+    with _db(write=False) as conn:
         rows = conn.execute(
             "SELECT id, action, entity_type, entity_id, summary, actor_name, created_at "
-            "FROM ts_audit_log ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            f"FROM ts_audit_log ORDER BY created_at DESC, {_audit_order()} DESC LIMIT ?",
             (safe_limit,),
         ).fetchall()
         return [dict(r) for r in rows]
@@ -716,7 +714,7 @@ def _format_payroll_settings(row: sqlite3.Row | None) -> dict:
 
 
 def get_payroll_settings() -> dict:
-    with _db() as conn:
+    with _db(write=False) as conn:
         row = conn.execute("SELECT * FROM ts_payroll_settings WHERE id='default'").fetchone()
         return _format_payroll_settings(row)
 
@@ -774,7 +772,7 @@ def update_payroll_settings(payload: dict, actor_name: str = "") -> dict:
 
 
 def list_payroll_adjustments(range_start: str, range_end: str) -> list[dict]:
-    with _db() as conn:
+    with _db(write=False) as conn:
         rows = conn.execute(
             "SELECT * FROM ts_payroll_adjustments WHERE effective_date>=? AND effective_date<=? "
             "ORDER BY effective_date ASC, created_at ASC",
@@ -907,7 +905,7 @@ def _validate_period_key(period_key: object) -> str:
 
 def list_payouts(period_key: str) -> dict[str, dict]:
     clean_period = _validate_period_key(period_key)
-    with _db() as conn:
+    with _db(write=False) as conn:
         rows = conn.execute(
             "SELECT * FROM ts_payroll_payouts WHERE period_key=?",
             (clean_period,),

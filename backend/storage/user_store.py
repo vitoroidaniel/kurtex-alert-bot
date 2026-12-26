@@ -45,7 +45,7 @@ def _storage_dir() -> Path:
 
 def _load() -> dict[str, dict]:
     sdir = _storage_dir()
-    cache_key = str(sdir.resolve())
+    cache_key = db.cache_scope(sdir)
     now_mono = time.monotonic()
     with _CACHE_LOCK:
         cached = _USERS_CACHE.get(cache_key)
@@ -82,7 +82,7 @@ def _load() -> dict[str, dict]:
 
 def _invalidate_cache(sdir: Path) -> None:
     with _CACHE_LOCK:
-        _USERS_CACHE.pop(str(sdir.resolve()), None)
+        _USERS_CACHE.pop(db.cache_scope(sdir), None)
 
 
 def get_user(user_id: int) -> dict | None:
