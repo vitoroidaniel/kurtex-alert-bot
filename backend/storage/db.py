@@ -147,7 +147,8 @@ def get_data_dir(override: Path | str | None = None) -> Path:
         p = Path(override)
     else:
         p = Path(os.getenv("DATA_DIR", "/app/data"))
-    p.mkdir(parents=True, exist_ok=True)
+    if not chosen_database():  # PostgreSQL needs no folder
+        p.mkdir(parents=True, exist_ok=True)
     return p
 
 

@@ -20,7 +20,6 @@ from backend.storage import db
 
 logger = logging.getLogger(__name__)
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
-DATA_DIR.mkdir(parents=True, exist_ok=True)
 USERS_FILE = DATA_DIR / "users.json"
 
 VALID_ROLES = {"developer", "super_admin", "agent"}
@@ -31,6 +30,8 @@ _USERS_CACHE: dict[str, tuple[float, int, dict[str, dict]]] = {}
 
 
 def _storage_dir() -> Path:
+    if db.chosen_database():
+        return DATA_DIR  # only a name there, PostgreSQL needs no folder
     default_users = Path(os.getenv("DATA_DIR", "/app/data")) / "users.json"
     if USERS_FILE != default_users and USERS_FILE.parent != DATA_DIR:
         USERS_FILE.parent.mkdir(parents=True, exist_ok=True)

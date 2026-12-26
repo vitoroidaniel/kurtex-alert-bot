@@ -92,6 +92,40 @@ def imported():
                     conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(name)))
 
 
+class Restricted:
+    """The same database with only the rights that a service gets in production."""
+
+    def __init__(self, pg, role):
+        self.pg, self.role = pg, role
+
+    @contextmanager
+    def transaction(self, read_only=False):
+        from psycopg import sql
+        with self.pg.transaction(read_only=read_only) as conn:
+            conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(self.role)))
+            yield conn
+
+
+@contextmanager
+def restricted(pg, ident):
+    from psycopg import sql
+    from backend.infrastructure.release_roles import grant, group_names
+    names = group_names(ident)
+    schemas = {domain: "kurtex_" + domain + "_" + ident for domain in ("domain", "core", "security", "aux", "sheets", "ai")}
+    try:
+        with pg.transaction() as conn:
+            for name in names.values():
+                conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(name)))
+            grant(conn, names, schemas)
+        yield lambda kind: Restricted(pg, names[kind])
+    finally:
+        with pg.transaction() as conn:
+            for name in names.values():
+                if conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (name,)).fetchone():
+                    conn.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(name)))
+                    conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
+
+
 @contextmanager
 def native_app(**providers):
     """(app, services, sign_in) with four people. No SQLite file may be opened while it runs."""
@@ -100,8 +134,8 @@ def native_app(**providers):
     from backend.infrastructure.native_services import NativeServices
     from backend.storage import db
     files = Files()
-    with imported() as (pg, ident):
-        services = NativeServices._compose(pg, ident, files, ROLE_PERMISSION_DEFAULTS, ROLE_PERMISSION_PAGES, None)
+    with imported() as (pg, ident), restricted(pg, ident) as group:
+        services = NativeServices._compose(group("api"), ident, files, ROLE_PERMISSION_DEFAULTS, ROLE_PERMISSION_PAGES, None)
         for uid, name, username, role in ((AGENT, "Alex Agent", "alex", "agent"), (MANAGER, "Mary Manager", "mary", "super_admin"),
                                           (DEVELOPER, "Dan Developer", "dan", "developer"), (OTHER, "Olga Other", "olga", "agent")):
             services.roster.add_user(uid, name, username, role)
@@ -117,8 +151,16 @@ def native_app(**providers):
                   for method in rule.methods if method in ("POST", "PUT", "PATCH", "DELETE")]
         app = build(writes)
         app.testing = True
+        app.extensions["worker_database"] = group("worker")
 
         def no_sqlite(*_, **__):
             raise AssertionError("The PostgreSQL application opened the SQLite database")
-        with patch.object(db, "_ensure_ready", no_sqlite), patch.object(db, "_ensure_schema", no_sqlite):
+        make_folder = Path.mkdir
+        old_folder = Path(os.getenv("DATA_DIR", "/app/data"))
+
+        def mkdir(path, *args, **options):
+            if db.chosen_database() and (path == old_folder or old_folder in path.parents):
+                raise AssertionError("The PostgreSQL application created the folder of the old database")
+            return make_folder(path, *args, **options)
+        with patch.object(db, "_ensure_ready", no_sqlite), patch.object(db, "_ensure_schema", no_sqlite), patch.object(Path, "mkdir", mkdir):
             yield app, services, lambda uid: Browser(app, services, uid)

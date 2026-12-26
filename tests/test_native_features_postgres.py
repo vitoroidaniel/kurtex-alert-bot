@@ -177,7 +177,9 @@ class NativeFeatures(unittest.TestCase):
         """The worker process chooses the import once; nothing here runs inside a request."""
         from threading import Event, Thread
         from backend.ai.parts.identity import use_identity_source
+        import psycopg
         from backend.infrastructure import store_workers
+        from backend.infrastructure.postgres_parts_manual import PostgresPartsManual
         from backend.storage import db, parts_catalog_maintenance, release_plans
         self.manager("POST", "/api/parts-manual", 201, json={"part_number": "QA-882", "name": "Slack adjuster"})
         search = self.agent("POST", "/api/parts-manual/enrichment-jobs", 202, json={"part_number": "QA-881", "name": "Chamber"})["job_id"]
@@ -186,7 +188,11 @@ class NativeFeatures(unittest.TestCase):
         def work():
             stop = Event()
             try:
-                store_workers.choose_database(self.services.parts.catalog)
+                # With the rights of the worker service, which may not change cases or people.
+                pg, ident = self.app.extensions["worker_database"], self.services.import_id
+                store_workers.choose_database(PostgresPartsManual(pg, "kurtex_aux_" + ident))
+                with self.assertRaises(psycopg.errors.InsufficientPrivilege), pg.transaction() as conn:
+                    conn.execute("DELETE FROM kurtex_domain_" + ident + ".cases")
                 past = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
                 with db.write_tx(None) as conn:
                     conn.execute("INSERT INTO dashboard_release_plans(version,title,body,created_by,created_at,publish_at,fixed_json) VALUES(?,?,?,?,?,?,?)",
@@ -221,6 +227,7 @@ class NativeFeatures(unittest.TestCase):
         self.assertEqual(self.agent("GET", "/api/parts-manual/enrichment-jobs/" + search)["status"], "complete")
         with db.using_database(self.services.parts.catalog.stores), db.read_conn(None) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM dashboard_release_notes WHERE title=?", ("Planned by the worker",)).fetchone()[0], 1)
+            self.assertTrue(conn.execute("SELECT COUNT(*) FROM notifications WHERE data_json LIKE ?", ("%Planned by the worker%",)).fetchone()[0])
             self.assertEqual(conn.execute("SELECT status FROM parts_maintenance_state").fetchone()[0], "ok")
 
 
