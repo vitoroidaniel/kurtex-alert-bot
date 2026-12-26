@@ -222,6 +222,9 @@ def verify_parts_http(pg):
     from flask import Flask,g,jsonify,request,session
     from api import native_stores
     from api.routes import parts_catalog,parts_import
+    from backend.ai.parts.identity import use_identity_source
+    from backend.infrastructure import store_workers
+    from backend.storage import db as stores_db
     from backend.infrastructure.auxiliary_domain_migration import PARTS
     from backend.infrastructure.parts_repositories import PartsRepositories
     from types import SimpleNamespace
@@ -274,6 +277,8 @@ def verify_parts_http(pg):
             assert response.status_code==status,(method,url,response.status_code,response.get_json())
             return response.get_json()
         native_stores.bind(app,SimpleNamespace(parts=parts))
+        # The import queue below runs outside requests, as in the worker service.
+        store_workers.choose_database(parts.catalog)
         base="/api/parts-manual"
         req("POST",base+"/ai-enrich",uid="101",status=400,json=["invalid"])
         from backend.ai import parts_ai_lookup as lookup
@@ -381,6 +386,7 @@ def verify_parts_http(pg):
         restore(clear["id"])
         assert parts.catalog.list_parts()==current and parts.photos.read(photo_id)==raw and not batches()
     finally:
+        stores_db.use_database(None);use_identity_source(None)
         with pg.transaction() as conn:
             conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
 
