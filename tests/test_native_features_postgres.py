@@ -64,6 +64,28 @@ class NativeFeatures(unittest.TestCase):
         self.assertEqual([(row["case_id"], row["repair_amount"]) for row in one["examples"]], [("synthetic-case-3", "125.75")])
         self.developer("POST", "/api/developer/database", 404, json={"command": "expense diagnostics", "case_id": "nowhere"})
 
+    def test_only_changed_cases_are_read_again(self):
+        from psycopg import sql
+        from backend.core import case_snapshot
+        from backend.infrastructure import postgres_case_reader as module
+        reader = self.services.cases
+        cases = {case["id"]: case for case in reader.report_candidates()}
+        self.assertGreaterEqual(len(cases), 4)
+
+        def change(old, new):
+            with reader.pg.transaction() as conn:
+                conn.execute(sql.SQL("UPDATE {} SET data_json=replace(data_json,%s,%s) WHERE id='synthetic-case-1'").format(reader.cases), (old, new))
+        with patch.object(module, "normalize", side_effect=case_snapshot.normalize) as parsed:
+            cases["synthetic-case-1"]["status"] = "changed by the caller"
+            again = reader.report_candidates()
+            self.assertEqual(parsed.call_count, 0)
+            self.assertNotIn("changed by the caller", [case["status"] for case in again])
+            change("QA-100", "QA-777")
+            self.assertEqual([case["unit_number"] for case in reader.report_candidates() if case["id"] == "synthetic-case-1"], ["QA-777"])
+            self.assertEqual(parsed.call_count, 1)
+            change("QA-777", "QA-100")
+            self.assertEqual(reader.report_candidates(), again)
+
     def test_the_browser_icon_needs_no_login(self):
         answer = self.app.test_client().get("/favicon.ico")
         self.assertEqual((answer.status_code, answer.mimetype), (200, "image/png"))

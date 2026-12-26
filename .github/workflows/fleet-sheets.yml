@@ -5,6 +5,7 @@ on:
     paths:
       - 'backend/storage/fleet_sheets_store.py'
       - 'backend/storage/db.py'
+      - 'backend/storage/db_schema.py'
       - 'api/routes/fleet_sheets.py'
       - 'api/server.py'
       - 'tests/test_fleet_sheets.py'

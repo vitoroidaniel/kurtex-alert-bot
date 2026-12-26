@@ -6,6 +6,7 @@ SQLite; writes and authorization remain in the current application until parity.
 import json
 import re
 from datetime import date
+from threading import Lock
 from backend.core.app_time import chicago_date_str
 from backend.core.case_snapshot import normalize
 from psycopg import sql
@@ -20,6 +21,8 @@ class PostgresCaseReader:
         self.attachments=sql.Identifier(schema,"case_attachments")
         self.events=sql.Identifier(schema,"case_events")
         self.meta=sql.Identifier("kurtex_core_"+schema.removeprefix("kurtex_domain_"),"meta")
+        self._known={}
+        self._first_load=Lock()
 
     def get(self,case_id):
         if not isinstance(case_id,str) or not 1<=len(case_id)<=160:raise ValueError("Invalid case id")
@@ -130,6 +133,8 @@ class PostgresCaseReader:
         The broad window accommodates UTC offsets. Keep atypical historical
         timestamp forms available for the shared date parser.
         """
+        if not lower and not upper:
+            return self._all()
         date_filters = []
         params = []
         if lower:
@@ -151,6 +156,33 @@ class PostgresCaseReader:
         query = sql.SQL("SELECT data_json FROM {}{} ORDER BY opened_at DESC NULLS LAST, id").format(self.cases, where)
         with self.pg.transaction(read_only=True) as conn:
             return [normalize(json.loads(row["data_json"])) for row in conn.execute(query, params)]
+
+    def _all(self):
+        """All cases. Only those that changed since the last request are read and parsed again.
+
+        PostgreSQL gives every new version of a row another (xmin, ctid), so no writer has to
+        announce its change. The caller gets its own dictionaries, but shares the values in them.
+        """
+        with self.pg.transaction(read_only=True) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            stamps = [(row["id"], (row["xmin"], row["ctid"])) for row in conn.execute(sql.SQL(
+                "SELECT id,xmin::text AS xmin,ctid::text AS ctid FROM {} ORDER BY opened_at DESC NULLS LAST, id").format(self.cases))]
+
+            def load(known, *, all_of_them=False):
+                # Everything below uses the same earlier state; another request may replace self._known meanwhile.
+                changed = [case_id for case_id, stamp in stamps if known.get(case_id, (None,))[0] != stamp]
+                if len(changed) > 500 and not all_of_them:
+                    return None
+                rows = conn.execute(sql.SQL("SELECT id,data_json FROM {} WHERE id=ANY(%s)").format(self.cases), (changed,)) if changed else ()
+                fresh = {row["id"]: normalize(json.loads(row["data_json"])) for row in rows}
+                self._known = current = {case_id: (stamp, fresh[case_id] if case_id in fresh else known[case_id][1]) for case_id, stamp in stamps}
+                return current
+
+            current = load(self._known)
+            if current is None:  # after a start: one request reads everything, the others wait for it
+                with self._first_load:
+                    current = load(self._known, all_of_them=True)
+        return [dict(case) for _, case in current.values()]
 
     def related(self,case_id,limit=100):
         if not isinstance(case_id,str) or not 1<=len(case_id)<=160 or type(limit)!=int or not 1<=limit<=100:
