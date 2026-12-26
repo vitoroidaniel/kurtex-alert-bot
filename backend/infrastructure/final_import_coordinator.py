@@ -25,6 +25,7 @@ from backend.infrastructure import auxiliary_domain_migration as aux,ai_domain_m
 from backend.infrastructure.native_repository_read_verification import verify
 from backend.infrastructure.postgres_telegram_sessions import PostgresTelegramSessions
 from backend.infrastructure.media_layout import ai_directory
+from backend.infrastructure.native_legacy_document_import import import_documents
 
 HEX32=re.compile(r"[a-f0-9]{32}")
 HEX64=re.compile(r"[a-f0-9]{64}")
@@ -37,6 +38,14 @@ def read_checked(root,name,expected):
     if path.is_symlink() or any(p.is_symlink() for p in path.parents if p!=root.parent) or not path.is_file() or checksum(path)!=expected:
         raise ValueError("Frozen bundle member absent or changed: "+name)
     return path
+
+def sealed(root):
+    """Nothing can change by accident: a read-only mount, or a copy whose builder removed every write permission.
+
+    Railway cannot mount a folder read-only. The checksums before and after the import still decide."""
+    root=Path(root)
+    if os.statvfs(root).f_flag & os.ST_RDONLY:return True
+    return not any(path.lstat().st_mode & 0o222 for path in (root,*root.rglob("*")) if not path.is_symlink())
 
 def inspect_bundle(root,bundle_sha):
     root=Path(root)
@@ -73,7 +82,7 @@ def fresh_database(admin_url,ident,*,ci=False):
     created=False;complete=False
     with psycopg.connect(admin_url,autocommit=True,connect_timeout=10) as admin:
         try:
-            admin.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(name)))
+            admin.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0 ENCODING 'UTF8'").format(sql.Identifier(name)))
             created=True
             admin.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(sql.Identifier(name)))
             options["dbname"]=name
@@ -92,7 +101,7 @@ def run(admin_url,root,bundle_sha,*,ci=False):
     ident=bundle["import_id"];manifest=paths["database-manifest.json"]
     # Copies must be immutable during the operation. No active volume is allowed.
     if ci and os.getenv("GITHUB_ACTIONS")!="true":raise RuntimeError("CI only")
-    if not ci and not (os.statvfs(root).f_flag & os.ST_RDONLY):raise RuntimeError("Mount the frozen bundle read-only")
+    if not ci and not sealed(root):raise RuntimeError("Mount the frozen bundle read-only, or use the sealed copy of final_bundle_builder")
     schema=lambda domain:"kurtex_"+domain+"_"+ident
     with fresh_database(admin_url,ident,ci=ci) as (database,conn):
         archive=transfer(root,before,conn)
@@ -109,6 +118,8 @@ def run(admin_url,root,bundle_sha,*,ci=False):
             result=operation()
             if result.get("exact_rows_verified") is not True:raise RuntimeError("Domain reconciliation failed: "+name)
             reports[name]={k:v.get("count") if isinstance(v,dict) else v for k,v in result["tables"].items()}
+        # Documents the old application had not yet moved into its database; the inventory proves which files existed.
+        documents=import_documents(pg,schema("core"),root,paths["volume-inventory.json"])
         reads=verify(pg,root,ident,final_import=True,ci=ci)
         from backend.infrastructure.durable_jobs import JobQueue
         JobQueue(pg,'kurtex_runtime_jobs_v1',runtime=True).initialize()
@@ -118,7 +129,7 @@ def run(admin_url,root,bundle_sha,*,ci=False):
                 "exact_rows_verified":True,"financial_cents_match":archive["financial_cents_match"],"source_unchanged":True,
                 "write_frozen":not ci,"freeze_evidence":"synthetic CI only" if ci else "operator-attested; verify shutdown independently",
                 "database_count":archive["database_count"],"record_count":archive["record_count"],"cases":archive["cases"],
-                "native_domains":reports,"native_read_verification":reads,"telegram_sessions":dict(sessions),
+                "native_domains":reports,"legacy_documents":documents,"native_read_verification":reads,"telegram_sessions":dict(sessions),
                 "mobile_push_snapshot_sha256":bundle["members"]["mobile/kurtex_push.sqlite3"],
                 "mobile_push_imported":False,"external_attachments_verified":False,"api_contracts_verified":False,
                 "client_integration_verified":False,"backup_restore_verified":False,"post_cutover_recovery_verified":False,

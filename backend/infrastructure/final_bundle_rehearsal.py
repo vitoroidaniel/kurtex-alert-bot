@@ -13,6 +13,7 @@ from backend.infrastructure.case_domain_rehearsal import fixture
 from backend.infrastructure.final_import_coordinator import run,REQUIRED_FILES
 from backend.infrastructure import auxiliary_domain_migration as aux,security_domain_migration as security,ai_domain_migration as ai
 from backend.infrastructure.media_copy_manifest import inventory as media_inventory
+from backend.infrastructure.native_legacy_document_import import DOCUMENTS
 from backend.storage.migration_inventory import checksum,identifier
 from backup_start import snapshot
 
@@ -97,7 +98,12 @@ def bundle(root):
     (target/"mobile").mkdir()
     with closing(sqlite3.connect(target/"mobile/kurtex_push.sqlite3")) as conn:
         with conn:conn.execute("CREATE TABLE fixture(id integer primary key)")
-    (target/"volume-inventory.json").write_text(json.dumps({"scope":"synthetic","files":[]}))
+    # One document still in a file, the others never written.
+    notes=target/"knowledge_notes.json"
+    notes.write_text(json.dumps([{"id":"note-1","title":"Synthetic","body":"Fixture"}]))
+    files={filename:{"absent":True} for filename,_ in DOCUMENTS.values()}
+    files[notes.name]={"size":notes.stat().st_size,"sha256":checksum(notes)}
+    (target/"volume-inventory.json").write_text(json.dumps({"format":1,"write_frozen":True,"files":files}))
     ident=uuid.uuid4().hex
     receipt={"import_id":ident,"database_manifest_sha256":checksum(manifest),"volume_inventory_sha256":checksum(target/"volume-inventory.json"),"writer_shutdown_confirmed":True,"stable_inventory_confirmed":True,"old_deployments_drained":True,"operator_review_reference":"synthetic-fixture"}
     (target/"freeze-receipt.json").write_text(json.dumps(receipt))
@@ -114,6 +120,7 @@ def main():
             result=run(os.environ["VALIDATION_DATABASE_URL"],root,digest,ci=True)
         assert result["cases"]==4 and result["database_count"]==15 and result["exact_rows_verified"] and result["financial_cents_match"]
         assert result["telegram_sessions"]["user_count"]==1 and result["telegram_sessions"]["conversation_count"]==1
+        assert result["legacy_documents"]=={key:"verified_file_imported" if key=="knowledge-notes" else "verified_absent_initialized" for key in DOCUMENTS}
         assert result["application_ready"] is False and result["write_frozen"] is False and result["mobile_push_imported"] is False
         assert before=={p.relative_to(root):checksum(p) for p in root.rglob("*") if p.is_file()}
         print("[FINAL BUNDLE REHEARSAL] "+json.dumps({"cases":result["cases"],"databases":result["database_count"],"archive_records":result["record_count"],"domains":sorted(result["native_domains"]),"telegram_drafts":1,"source_unchanged":True,"application_ready":False,"scope":"synthetic backend bundle; mobile import separately tested"},sort_keys=True),flush=True)

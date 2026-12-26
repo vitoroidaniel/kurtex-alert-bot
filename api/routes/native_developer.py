@@ -73,7 +73,7 @@ def register(app,services,*,bot_health=None):
                 if claim.get("uid")!=actor["id"]:raise PermissionError("Preview belongs to another developer.")
                 result=recovery.restore(actor,claim["cid"],claim["archive_id"],claim["checksum"],claim["child_checksum"])
             elif cmd in ("backup now","backup verify"):return jsonify(error=BACKUP["reason"]),503
-            elif cmd=="expense diagnostics":return jsonify(error="Expense diagnostics are not available on PostgreSQL yet."),503
+            elif cmd=="expense diagnostics":result=recovery.expense_diagnostics(cid)
             else:return jsonify(error="Unsupported operation."),400
             return jsonify(result)
         except LookupError as exc:return jsonify(error=str(exc)),404

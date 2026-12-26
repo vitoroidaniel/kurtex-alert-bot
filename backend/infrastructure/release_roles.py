@@ -75,6 +75,8 @@ def provision(pg,ident,manifest,*,ci=False):
     schemas={k:"kurtex_"+k+"_"+ident for k in DOMAINS}
     schemas["queue"]="kurtex_runtime_jobs_v1"
     with pg.transaction() as c:
+        # The import leaves the new database read-only by default; this step is one of the few that may write.
+        c.execute("SET TRANSACTION READ WRITE")
         if c.execute("SELECT current_database() AS name").fetchone()["name"]!=expected:raise RuntimeError("New final database required")
         receipt=c.execute("SELECT report FROM public.kurtex_candidate_evidence WHERE id=1 FOR UPDATE").fetchone()
         evidence=receipt["report"] if receipt else {}

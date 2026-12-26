@@ -103,6 +103,12 @@ class Recovery:
             return [dict(r) for r in conn.execute("""SELECT split_part(n.nspname,'_',2) AS name,sum(pg_total_relation_size(c.oid))::bigint AS bytes
                 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
                 WHERE c.relkind='r' AND n.nspname LIKE %s GROUP BY n.nspname ORDER BY bytes DESC""",("kurtex\\_%\\_"+ident,))]
+    def expense_diagnostics(self,cid=""):
+        from backend.storage.backup_ops import diagnose_expenses
+        with self.pg.transaction(read_only=True) as conn:
+            query=sql.SQL("SELECT id,amount,data_json FROM {}").format(self.t("cases"))
+            rows=conn.execute(query+sql.SQL(" WHERE id=%s"),(cid,)) if cid else conn.execute(query+sql.SQL(" ORDER BY id"))
+            return diagnose_expenses(((r["id"],r["amount"],r["data_json"]) for r in rows),cid)
     def diagnostics(self,integrity=False):
         with self.pg.transaction(read_only=True) as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")

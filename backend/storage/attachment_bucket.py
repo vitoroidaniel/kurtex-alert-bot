@@ -242,12 +242,28 @@ def configure_cors(origins):
         "AllowedOrigins":origins,"AllowedMethods":["PUT","GET","HEAD"],
         "AllowedHeaders":["Content-Type","Range"],"ExposeHeaders":["ETag","Content-Length","Content-Range"],"MaxAgeSeconds":600}]})
 
+def check_connection():
+    """Verify the bucket with a small file of its own, without touching operational attachment objects."""
+    _verified_put("workspace/system/health",b"kurtex-storage-v1","text/plain")
+
+def expire_staging(s3=None):
+    """Staging objects are never case-visible; abandoned uploads go after a day."""
+    from datetime import datetime,timezone,timedelta
+    s3=s3 or client()
+    cutoff=datetime.now(timezone.utc)-timedelta(days=1)
+    removed=0
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket(),Prefix="workspace/staging/"):
+        for item in page.get("Contents",[]):
+            if item["LastModified"]<cutoff:
+                s3.delete_object(Bucket=bucket(),Key=item["Key"])
+                removed+=1
+    return removed
+
 def run_maintenance(root):
     """Run from the bot's existing singleton parent, not from request workers."""
     if not enabled():return
     import time
     import sqlite3
-    from datetime import datetime, timezone, timedelta
     root=Path(root)
     root.mkdir(parents=True,exist_ok=True)
     if direct_enabled():
@@ -259,9 +275,7 @@ def run_maintenance(root):
     while True:
         try:
             s3=client()
-            # Verify connectivity without touching operational attachment objects.
-            probe="workspace/system/health"
-            _verified_put(probe,b"kurtex-storage-v1","text/plain")
+            check_connection()
             log.info("Attachment bucket connection verified")
             if os.getenv("KURTEX_S3_BACKFILL","0")=="1":
                 with sqlite3.connect(root.parent/"attachment_bucket_migration.sqlite3",timeout=10) as db:
@@ -292,12 +306,7 @@ def run_maintenance(root):
                                 log.warning("Attachment migration item failed",exc_info=True)
                                 time.sleep(1)
                     log.info("Attachment migration: copied=%s already_verified=%s failed=%s",copied,skipped,failed)
-            # Staging objects are never case-visible; expire abandoned uploads after a day.
-            cutoff=datetime.now(timezone.utc)-timedelta(days=1)
-            for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket(),Prefix="workspace/staging/"):
-                for item in page.get("Contents",[]):
-                    if item["LastModified"]<cutoff:
-                        s3.delete_object(Bucket=bucket(),Key=item["Key"])
+            expire_staging(s3)
         except Exception:
             log.warning("Attachment bucket maintenance failed; local storage remains available",exc_info=True)
         time.sleep(900)

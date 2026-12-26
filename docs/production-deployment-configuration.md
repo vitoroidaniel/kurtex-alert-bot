@@ -19,8 +19,8 @@ Keep the original bot volume at /app/data and mobile volume at /data. Retain all
 | kurtex-api | integration release SHA; gunicorn 'backend.infrastructure.native_api_runtime:create_app()' --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 150 | /health/ready | exact final release evidence; no legacy writer credentials |
 | kurtex-telegram (new) | same backend SHA; python -m bot_app.postgres_runtime | /health/ready | single poller; imported conversation checksum; same release gate |
 | kurtex-worker | same backend SHA; python -m backend.infrastructure.independent_runtime | /health/ready | enable native business workers only after approved write activation |
-| kurtex-desktop | modernization-phase5-7-assets @ 4cb18a0bf281b32af3e09e0a8b164bf7d95897e6; Dockerfile.release | /health | APP_MODE desktop; keep 503 until cutover approval |
-| kurtex-live-board | same desktop SHA and Dockerfile.release | /health | KURTEX_APP_MODE=live-board; keep 503 until cutover approval |
+| kurtex-desktop | main | /health | KURTEX_APP_MODE unset; keep 503 until cutover approval |
+| kurtex-live-board | same desktop commit | /health | KURTEX_APP_MODE=live-board; keep 503 until cutover approval |
 | kurtex-mobile | main, once it holds the PostgreSQL push storage (`push_postgres.py`) | /health | KURTEX_PUSH_ENGINE=postgres only after the push import; /data is retained |
 | kurtex-admin | main, once it holds `control/database.py` | /health | its own database `kurtex_admin` (ADMIN_DATABASE_URL), set up before the business cutover, see its README |
 
@@ -39,11 +39,15 @@ All native database URLs must point to the final kurtex_live_<import-id> databas
 
 ### Telegram and worker variables
 
-Telegram: KURTEX_RUNTIME=telegram-postgres; BOT_TOKEN (same bot, only after legacy polling stops); native restricted database URL; final import ID, manifest SHA and KURTEX_TELEGRAM_SESSION_SHA256 from verified import; bot group/identity/developer configuration as required by current bot. Worker: KURTEX_RUNTIME=worker; restricted DB and Redis URLs; dedicated namespace; KURTEX_STORAGE_ENGINE=postgres; final import/manifest; KURTEX_FLEET_KNOWLEDGE_WORKER_ENABLED=1 and KURTEX_PARTS_WORKER_ENABLED=1 only after real provider/job behavior acceptance. With either of them the worker also publishes planned release posts; the parts worker also runs part searches, and catalog checks when PARTS_ENGINE_MAINTENANCE=1, as on the old service. Both use actual backend SHA. Do not start business writers during freeze.
+Telegram: KURTEX_RUNTIME=telegram-postgres; BOT_TOKEN (same bot, only after legacy polling stops); native restricted database URL; final import ID, manifest SHA and KURTEX_TELEGRAM_SESSION_SHA256 from verified import; bot group/identity/developer configuration as required by current bot. Worker: KURTEX_RUNTIME=worker; restricted DB and Redis URLs; dedicated namespace; KURTEX_STORAGE_ENGINE=postgres; final import/manifest; KURTEX_FLEET_KNOWLEDGE_WORKER_ENABLED=1 and KURTEX_PARTS_WORKER_ENABLED=1 only after real provider/job behavior acceptance. With KURTEX_STORAGE_ENGINE=postgres the worker always publishes planned release posts and, when the KURTEX_S3_* settings are present, looks after the attachment bucket (KURTEX_S3_CORS_ORIGINS, removal of abandoned uploads); the parts worker also runs part searches, and catalog checks when PARTS_ENGINE_MAINTENANCE=1, as on the old service. Both use actual backend SHA. Do not start business writers during freeze.
+
+### Start commands
+
+Railway stops reading `railway.json` on 2027-01-01, and services created since cannot use it at all. Every service therefore needs its start command, health check and restart policy in its own Railway settings, not only in the repository. The command in this repository's `railway.json` (`python backup_start.py`) belongs to the old backend alone; the new services must not inherit it.
 
 ### Frontend variables and networking
 
-Preserve FRONTEND_SECRET and current public frontend domains. BOT_API_URL targets native API over private Railway HTTP. BOT_PUBLIC_URL must be a browser-reachable HTTPS origin for SSO, not a private hostname. Verify the public auth callback, existing cookie scope, WebSocket routing, exact redirect origins and CSRF before reopening. The current native preview is private; provision or transfer a public authentication/API origin only during approved cutover. Do not move the legacy domain or modify active routing during preparation. Verify image builder explicitly uses Dockerfile.release. Apply maintenance flag to all gateways first; the flag requires redeploy and drain of old instances.
+Preserve FRONTEND_SECRET and current public frontend domains. BOT_API_URL targets native API over private Railway HTTP. BOT_PUBLIC_URL must be a browser-reachable HTTPS origin for SSO, not a private hostname. Verify the public auth callback, existing cookie scope, WebSocket routing, exact redirect origins and CSRF before reopening. The current native preview is private; provision or transfer a public authentication/API origin only during approved cutover. Do not move the legacy domain or modify active routing during preparation. Apply maintenance flag to all gateways first; the flag requires redeploy and drain of old instances.
 
 ## Historical media and final prerequisites
 

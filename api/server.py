@@ -1661,7 +1661,7 @@ def api_telegram_avatar(tg_user_id):
 
 @app.route("/favicon.ico")
 def api_favicon():
-    logo = BASE_DIR / "static" / "images" / "kurtex-logo.png"
+    logo = Path(__file__).resolve().parents[1] / "static" / "images" / "kurtex-logo.png"
     if logo.exists():
         return send_file(logo, mimetype="image/png", max_age=86400)
     return ("", 204)

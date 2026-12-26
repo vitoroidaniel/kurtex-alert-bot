@@ -11,7 +11,7 @@ from flask import g, jsonify, request, session
 from api.native_request_limits import check_request_limit
 
 SAFE_METHODS = frozenset(("GET", "HEAD", "OPTIONS"))
-PUBLIC_HEALTH = frozenset(("health", "preview_infrastructure", "preview_not_ready", "native_index", "native_production_ready", "static"))
+PUBLIC_HEALTH = frozenset(("health", "preview_infrastructure", "preview_not_ready", "native_index", "native_production_ready", "static", "api_favicon"))
 
 
 AUTH_REHEARSAL = frozenset((

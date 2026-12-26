@@ -5,7 +5,7 @@ No legacy server import, Telegram polling, implicit local database initializatio
 or fake authentication. Production serving and writes remain prohibited until
 all existing endpoint contracts are connected.
 """
-from flask import Flask, g, jsonify
+from flask import Flask, g, jsonify, request, send_file
 from pathlib import Path
 from api.native_session import register_session_guard
 from api.routes import native_attachments, native_team, parts_import, native_support
@@ -191,13 +191,19 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
     native_attachments.register(app,cases=services.cases,attachments=services.attachments,
         storage=attachment_storage,actor_read=attachment_actor,actor_write=lambda:attachment_actor(write=True))
 
+    @app.get("/favicon.ico")
+    def api_favicon():
+        # Browsers ask for it on the login page, before anybody has signed in.
+        return send_file(root/"static"/"images"/"kurtex-logo.png",mimetype="image/png",max_age=86400)
+
     @app.get("/health/live")
     def health():
         return jsonify(role="native-api-production" if production else "native-read-rehearsal",application_ready=False)
 
     @app.after_request
     def private_response(response):
-        response.headers["Cache-Control"]="private, no-store"
+        # Pictures and scripts of the login page hold nothing private.
+        if request.endpoint not in ("static","api_favicon"):response.headers["Cache-Control"]="private, no-store"
         response.headers["X-Content-Type-Options"]="nosniff"
         response.headers["X-Frame-Options"]="DENY"
         response.headers["Referrer-Policy"]="no-referrer"

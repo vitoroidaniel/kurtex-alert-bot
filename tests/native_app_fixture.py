@@ -66,6 +66,7 @@ def imported():
     from backend.infrastructure.core_runtime_schema import prepare as prepare_core
     from backend.infrastructure.final_bundle_rehearsal import bundle
     from backend.infrastructure.fleet_sheet_runtime_schema import prepare as prepare_sheets
+    from backend.infrastructure.native_legacy_document_import import import_documents
     from backend.infrastructure.postgres import Postgres
     url = os.environ["KURTEX_LOCAL_TEST_PG"]
     if urlsplit(url).hostname not in ("127.0.0.1", "::1"):
@@ -82,6 +83,7 @@ def imported():
             security.migrate(pg, root, manifest, names["security"])
             aux.migrate(pg, root, manifest, names["aux"])
             ai.migrate(pg, root, manifest, root / "ai_media", names["ai"])
+            import_documents(pg, names["core"], root, root / "volume-inventory.json")
             prepare_cases(pg, names["domain"], root)
             prepare_core(pg, names["core"], root)
             prepare_sheets(pg, names["sheets"])
@@ -139,10 +141,6 @@ def native_app(**providers):
         for uid, name, username, role in ((AGENT, "Alex Agent", "alex", "agent"), (MANAGER, "Mary Manager", "mary", "super_admin"),
                                           (DEVELOPER, "Dan Developer", "dan", "developer"), (OTHER, "Olga Other", "olga", "agent")):
             services.roster.add_user(uid, name, username, role)
-        # The real copy has these documents from the running application.
-        for key, empty in (("intelligence-state", {}), ("knowledge-notes", []), ("ai-maintenance-knowledge", []), ("issue-summaries", {})):
-            if services.documents.get("document:" + key) is None:
-                services.documents.create("document:" + key, empty)
 
         def build(writes):
             return module._create_app(services, session_secret=secrets.token_urlsafe(32), test_writes=writes,

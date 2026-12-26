@@ -107,6 +107,12 @@ jobs:
       - name: Final import coordinator bundle and target isolation tests
         run: python -m unittest discover -s tests -p 'test_final_import_coordinator.py' -v
 
+      - name: From the stopped application to an open database (bundle, import, roles, evidence)
+        run: |
+          export KURTEX_LOCAL_TEST_PG="$VALIDATION_DATABASE_URL" DATA_DIR="$(mktemp -d)"
+          python -m unittest discover -s tests -p 'test_final_cutover_tools.py' -v
+          python -m unittest discover -s tests -p 'test_attachment_bucket.py' -v
+
       - name: Restricted runtime role provisioning and real permission denial tests
         run: python -m unittest discover -s tests -p 'test_release_roles.py' -v
 

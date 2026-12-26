@@ -81,5 +81,25 @@ class AttachmentBucketTests(unittest.TestCase):
             self.assertEqual(report["eligible"],1)
             self.assertEqual(report["verified"],0)
             self.assertEqual(self.s3.objects,{})
+    def test_upkeep_of_the_worker_service(self):
+        from datetime import datetime,timedelta,timezone
+        from backend.infrastructure import store_workers
+        now=datetime.now(timezone.utc)
+        ages={"workspace/staging/"+"a"*32:now-timedelta(days=2),"workspace/staging/"+"b"*32:now,"workspace/cases/case/file.pdf":now-timedelta(days=9)}
+        for name in ages:self.s3.objects[name]=(b"x",{},"text/plain")
+        class Pages:
+            def paginate(_,Bucket,Prefix):yield {"Contents":[{"Key":k,"LastModified":t} for k,t in ages.items() if k.startswith(Prefix)]}
+        rules=[]
+        self.s3.get_paginator=lambda _:Pages()
+        self.s3.delete_object=lambda Bucket,Key:self.s3.objects.pop(Key,None)
+        self.s3.put_bucket_cors=lambda **values:rules.append(values)
+        step=store_workers.bucket_upkeep()
+        with patch.dict(os.environ,{"KURTEX_S3_CORS_ORIGINS":"wrong"}),self.assertLogs(store_workers.log,"WARNING"):step()
+        self.assertEqual(sorted(self.s3.objects),["workspace/cases/case/file.pdf","workspace/staging/"+"b"*32,"workspace/system/health"])
+        with patch.dict(os.environ,{"KURTEX_S3_CORS_ORIGINS":"https://desktop.example"}):step();step()
+        self.assertEqual(len(rules),1)
+        names=lambda:[job.name for job in store_workers.jobs(parts=False,ai=None)]
+        self.assertEqual(names(),["planned-updates","attachment-bucket"])
+        with patch.dict(os.environ,{"KURTEX_S3_ENABLED":"0"}):self.assertEqual(names(),["planned-updates"])
 if __name__=="__main__":
     unittest.main()

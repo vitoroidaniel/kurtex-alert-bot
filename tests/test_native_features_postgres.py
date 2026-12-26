@@ -57,6 +57,18 @@ class NativeFeatures(unittest.TestCase):
         self.assertTrue(all(part["bytes"] > 0 for part in ask("storage health")["databases"]))
         self.assertEqual((ask("backup list")["points"], ask("backup status")["provider"]), ([], "railway"))
         self.assertIn("Railway", ask("backup now", 503)["error"])
+        costs = ask("expense diagnostics")
+        self.assertTrue(costs["read_only"])
+        self.assertGreaterEqual(costs["counts"]["scanned"], 4)
+        one = self.developer("POST", "/api/developer/database", json={"command": "expense diagnostics", "case_id": "synthetic-case-3"})
+        self.assertEqual([(row["case_id"], row["repair_amount"]) for row in one["examples"]], [("synthetic-case-3", "125.75")])
+        self.developer("POST", "/api/developer/database", 404, json={"command": "expense diagnostics", "case_id": "nowhere"})
+
+    def test_the_browser_icon_needs_no_login(self):
+        answer = self.app.test_client().get("/favicon.ico")
+        self.assertEqual((answer.status_code, answer.mimetype), (200, "image/png"))
+        self.assertNotIn("no-store", answer.headers["Cache-Control"])
+        answer.close()
 
     def test_every_page_opens(self):
         failed = []

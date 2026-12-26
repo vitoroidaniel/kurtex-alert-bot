@@ -79,8 +79,10 @@ def main():
         if role=="worker":
             native_parts=os.environ.get('KURTEX_PARTS_WORKER_ENABLED')=='1'
             native_knowledge=os.environ.get('KURTEX_FLEET_KNOWLEDGE_WORKER_ENABLED')=='1'
-            if native_parts or native_knowledge:
-                if os.environ.get('KURTEX_STORAGE_ENGINE')!='postgres':
+            # Planned posts and the bucket need no switch of their own: they run wherever the worker owns the final database.
+            native=os.environ.get('KURTEX_STORAGE_ENGINE')=='postgres'
+            if native_parts or native_knowledge or native:
+                if not native:
                     raise RuntimeError('Business workers require explicit native application storage')
                 from backend.infrastructure.native_release_gate import verify_release
                 verify_release(pg,os.environ['KURTEX_NATIVE_IMPORT_ID'],os.environ['KURTEX_FINAL_MANIFEST_SHA256'],os.environ['RAILWAY_GIT_COMMIT_SHA'])
@@ -100,7 +102,7 @@ def main():
                 def parts_progress(stamp):
                     with lock:state["parts_last_ok"]=stamp
                 parts_thread=threading.Thread(target=parts.jobs.run,args=(shutdown,ai._cf_ai if ai.configured() else None,parts_progress),name='parts-import',daemon=True)
-            if native_parts or native_knowledge:
+            if native:
                 from backend.infrastructure import store_workers
                 from backend.infrastructure.postgres_parts_manual import PostgresPartsManual
                 store_workers.choose_database(parts.catalog if parts else PostgresPartsManual(pg,'kurtex_aux_'+os.environ['KURTEX_NATIVE_IMPORT_ID']))

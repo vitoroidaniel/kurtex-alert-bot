@@ -14,6 +14,8 @@ DOCUMENTS={
     "knowledge-notes":("knowledge_notes.json",list),
     "intelligence-state":("kurtex_intelligence_state.json",dict),
     "issue-summaries":("issue_summaries.json",dict),
+    "ai-maintenance-knowledge":("ai_maintenance_knowledge.json",list),
+    "ai-settings":("ai_settings.json",dict),
 }
 MAX_BYTES=32*1024*1024
 
