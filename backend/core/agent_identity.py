@@ -37,3 +37,23 @@ NOBODY_KNOWN = ({}, {}, {})
 def saved_name(case):
     """The name as saved on the case, for callers without a team list."""
     return agent_person(case, NOBODY_KNOWN)
+
+
+def matches_agent(case, user, duplicate_names=None):
+    if user.get("id") and case.get("agent_id"):
+        return str(case["agent_id"]) == str(user["id"])
+    c_uname = norm_uname(case.get("agent_username"))
+    u_uname = norm_uname(user.get("username"))
+    if u_uname and c_uname:
+        return c_uname == u_uname
+    name = (user.get("name") or user.get("first_name") or "").strip().casefold()
+    if not name or (case.get("agent_name") or "").strip().casefold() != name:
+        return False
+    # Prevent cross-attribution when two users share the same first name (e.g. two "Daniel"s)
+    if c_uname and not u_uname:
+        return False
+    if case.get("agent_id") and not user.get("id"):
+        return False
+    if duplicate_names and name in duplicate_names:
+        return False
+    return True

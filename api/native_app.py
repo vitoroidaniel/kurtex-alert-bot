@@ -5,12 +5,12 @@ No legacy server import, Telegram polling, implicit local database initializatio
 or fake authentication. Production serving and writes remain prohibited until
 all existing endpoint contracts are connected.
 """
-from flask import Flask, g, jsonify, redirect
+from flask import Flask, g, jsonify
 from pathlib import Path
 from api.native_session import register_session_guard
 from api.routes import native_attachments, native_team, parts_import, native_support
 from api import native_chat,native_stores
-from api.routes import native_generation
+from api.routes import native_ai
 from api.native_login import register_native_login
 from api.routes import native_queries,native_security,native_knowledge
 from api.routes import native_realtime,native_telegram,native_developer,native_remaining
@@ -141,7 +141,7 @@ def _create_app(services, *, session_secret=None, attachment_storage=None, prese
                                 **services.parts.intelligence_dependencies())
     model=lambda:ai_provider.model if configured() else ""
     native_chat.register(app,services.chats,lambda:services.document("ai-maintenance-knowledge",list).read(),configured=configured,model=model)
-    native_generation.register(app,services,ai_provider)
+    native_ai.register(app,services,ai_provider)
     native_knowledge.register(app,services,ai_call,files=knowledge_files)
     # Native import requests only enqueue durable jobs. External enrichment is
     # performed by a separately configured worker, never by the API process.

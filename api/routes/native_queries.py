@@ -1,6 +1,7 @@
 """Read query parity using shared business rules and explicit native dependencies."""
 from flask import g,jsonify,request
 from api.routes import fleet_analytics, agent_analytics, parts_related, operational_intelligence, workspace_insights
+from backend.ai.issue_summaries import summarize
 from backend.core.operational_analytics import matches_agent,duplicate_user_names,norm_uname
 from backend.core.case_presentation import fmt_secs
 from backend.core.test_case_rules import is_test_group_name
@@ -126,8 +127,8 @@ def register(app,services,ai):
         case,ambiguous=services.cases.get_case_or_prefix(cid)
         if ambiguous:return jsonify(error="Ambiguous case ID. Use the full ID."),409
         if not case or (history_test(case) and g.native_actor["role"]!="developer"):return jsonify(error="Case not found"),404
-        # Deterministic extract, not an invented AI diagnosis.
-        return jsonify(summary=str(case.get("issue_text") or case.get("description") or "")[:500],ai=False)
+        summary,by_ai=summarize(case.get("issue_text") or case.get("description") or "",state=services.issue_summaries(),ai_call=ai,logger=app.logger)
+        return jsonify(summary=summary,ai=by_ai)
 
     @app.get("/api/stats")
     def api_native_stats():

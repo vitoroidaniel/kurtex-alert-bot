@@ -44,7 +44,7 @@ class LearningStore:
             elif old:
                 db.execute("UPDATE lessons SET title=?,evidence=?,fingerprint=?,status='pending',content='',tags='[]',reviewer=NULL,updated_at=? WHERE id=?",(title[:160],evidence,digest,now,ident))
             else:
-                db.execute('INSERT INTO lessons (id,source_key,source_type,title,evidence,fingerprint,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)',(ident,source_key,source_type,title[:160],evidence,digest,'pending',now,now))
+                db.execute("INSERT INTO lessons (id,source_key,source_type,title,evidence,fingerprint,status,created_at,updated_at,content,tags) VALUES (?,?,?,?,?,?,?,?,?,'','[]')",(ident,source_key,source_type,title[:160],evidence,digest,'pending',now,now))
             return ident
     def capture_chat(self,owner,chat,latest_only=False):
         messages=chat.get('messages') or []

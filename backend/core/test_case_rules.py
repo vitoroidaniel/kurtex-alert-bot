@@ -135,3 +135,14 @@ def is_auto_test_report(case: dict) -> bool:
     if case.get("is_test") or case.get("testing") or case.get("is_testing"):
         return True
     return should_auto_move_to_test_lane(case)
+
+
+def is_testing(case) -> bool:
+    return isinstance(case, dict) and bool(case.get("is_test") or case.get("is_testing"))
+
+
+def is_history_test_case(case) -> bool:
+    """Test-lane, flagged or dummy-text cases, which are left out of Case History."""
+    if not isinstance(case, dict):
+        return False
+    return str(case.get("board_stage") or "").strip().lower() == TEST_LANE_STAGE or is_auto_test_report(case)

@@ -62,8 +62,9 @@ class PostgresKnowledgeIndex:
             for row,vector in zip(rows,vectors):
                 db.execute("UPDATE chunks SET vector=%s,model=%s WHERE doc=%s AND ordinal=%s AND content=%s",(json.dumps(vector),MODEL,row["doc"],row["ordinal"],row["content"]))
         return len(rows)
-    def search(self,query,items,limit=5):
-        self.sync(items)
+    def search(self,query,items,limit=5,sync=True):
+        """sync=False when every change of the documents already updates the index in its own transaction."""
+        if sync:self.sync(items)
         wanted=tokens(query)
         if not wanted:return []
         try:
@@ -97,7 +98,7 @@ class PostgresKnowledgeIndex:
             if len(result)>=limit:break
         with self.connect() as db:
             for item in result:
-                db.execute("INSERT INTO usage VALUES (%s,1,%s) ON CONFLICT(doc) DO UPDATE SET retrievals=retrievals+1,last_retrieved=excluded.last_retrieved",(str(item["id"]),time.time()))
+                db.execute("INSERT INTO usage VALUES (%s,1,%s) ON CONFLICT(doc) DO UPDATE SET retrievals=usage.retrievals+1,last_retrieved=excluded.last_retrieved",(str(item["id"]),time.time()))
         return result
     def stats(self):
         with self.connect(read_only=True) as db:

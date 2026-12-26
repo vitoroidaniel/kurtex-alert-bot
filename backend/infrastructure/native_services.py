@@ -76,6 +76,9 @@ class NativeServices:
     def ai_settings(self):
         return SettingsDocument(self.documents,"ai-settings",dict)
 
+    def issue_summaries(self):
+        return SettingsDocument(self.documents,"issue-summaries",dict)
+
     @classmethod
     def from_rehearsal(cls,pg,import_id,*,media,permission_defaults,pages,presence=None):
         if not isinstance(import_id,str) or not re.fullmatch(r"[a-f0-9]{32}",import_id):

@@ -23,14 +23,14 @@ class NativeSecurityPolicyTests(unittest.TestCase):
         security=Mock()
         with app.app_context():
             security.attempt.return_value=True
-            self.assertIsNone(check_request_limit(security,101,"api_ai_native_generate","POST"))
-            self.assertIsNone(check_request_limit(security,101,"api_ai_native_followups","POST"))
+            self.assertIsNone(check_request_limit(security,101,"api_ai_chat","POST"))
+            self.assertIsNone(check_request_limit(security,101,"api_ai_followups","POST"))
             self.assertEqual(security.attempt.call_args_list[0],security.attempt.call_args_list[1])
             security.attempt.return_value=False
-            result=check_request_limit(security,101,"api_ai_native_generate","POST")
+            result=check_request_limit(security,101,"api_ai_chat","POST")
             self.assertEqual(result.status_code,429);self.assertEqual(result.headers["Retry-After"],"60")
             security.attempt.side_effect=RuntimeError("fixture")
-            self.assertEqual(check_request_limit(security,101,"api_ai_native_generate","POST")[1],503)
+            self.assertEqual(check_request_limit(security,101,"api_ai_chat","POST")[1],503)
             self.assertIsNone(check_request_limit(security,101,"api_cases","GET"))
     def test_redis_uri_overrides_rejected_without_connection(self):
         for suffix in ("?host=other","?socket_timeout=1000","?max_connections=10000","?db=1","#fragment"):

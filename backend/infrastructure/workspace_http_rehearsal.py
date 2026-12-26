@@ -873,7 +873,7 @@ def verify_composed_api(pg,cases_schema,core_schema,security_schema,aux_schema):
     except RuntimeError:pass
     else:raise AssertionError("Writable provider accepted by preview")
     app=create_validation_app(services,session_secret=secrets.token_urlsafe(32),bot_token="123456:OFFLINE_FIXTURE",
-        render_login=lambda **data:jsonify(data),test_writes=(("PUT","api_interface_preferences"),("POST","api_ai_chats"),("POST","api_native_developer_security"),("PUT","api_native_workspace_preferences"),("POST","api_report_ai_draft"),("POST","api_report_pdf"),("POST","api_native_intelligence_state"),("POST","api_native_team_cases_write"),("POST","api_native_developer_test_telegram"),("POST","api_ai_native_related_cases"),("POST","api_dashboard_support_insights")))
+        render_login=lambda **data:jsonify(data),test_writes=(("PUT","api_interface_preferences"),("POST","api_ai_chats"),("POST","api_native_developer_security"),("PUT","api_native_workspace_preferences"),("POST","api_report_ai_draft"),("POST","api_report_pdf"),("POST","api_native_intelligence_state"),("POST","api_native_team_cases_write"),("POST","api_native_developer_test_telegram"),("POST","api_ai_related_cases"),("POST","api_dashboard_support_insights")))
     # Never publish an application-ready health result from a test fixture.
     client=app.test_client()
     assert require_status(client.get("/health/live"),200)["application_ready"] is False

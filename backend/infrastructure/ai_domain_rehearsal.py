@@ -83,7 +83,8 @@ def verify_knowledge_http(pg,schema):
     from concurrent.futures import ThreadPoolExecutor
     from types import SimpleNamespace
     from flask import Flask,g,jsonify,request,session
-    from api.routes import native_knowledge,native_generation
+    from api.routes import native_knowledge,native_ai
+    from api.native_chat import register as register_chats
     import io
     from backend.infrastructure.postgres_documents import PostgresDocuments
     from backend.infrastructure.native_document_state import NativeDocumentState,SettingsDocument
@@ -104,7 +105,7 @@ def verify_knowledge_http(pg,schema):
             ai_settings=lambda:SettingsDocument(docs,"ai-settings",dict),
             knowledge_index=idx,learning=PostgresLearningStore(pg,schema),
             fleet_knowledge=PostgresFleetKnowledgeStore(pg,schema),
-            chats=PostgresChatStore(pg,schema,SimpleNamespace()),
+            chats=PostgresChatStore(pg,schema,SimpleNamespace()),roster=SimpleNamespace(get_all_user_dicts=lambda:[]),
             cases=SimpleNamespace(report_candidates=lambda:[{"id":"source-case","issue_text":"Brake inspection","status":"done"}]))
         app=Flask(__name__)
         app.config.update(TESTING=True,SECRET_KEY="synthetic-test-only-key")
@@ -121,14 +122,21 @@ def verify_knowledge_http(pg,schema):
             image_calls=[]
             fail=False
             def configured(self):return True
-            def _cf_ai(self,messages,**kwargs):
+            def _cf_ai(self,messages,*_,**kwargs):
                 self.calls.append(messages)
                 self.image_calls.append(kwargs.get("images",[]))
                 if self.fail:raise RuntimeError("Synthetic failure")
-                return "Inspect brake wear using the reviewed lesson."
+                return "Inspect brake wear using the reviewed lesson [L1]."
+            def _cf_ai_stream(self,messages,*args,**kwargs):
+                yield self._cf_ai(messages,*args,**kwargs)
         provider=Provider()
         native_knowledge.register(app,services,provider._cf_ai)
-        native_generation.register(app,services,provider)
+        research=[]
+        def search(query,limit):
+            research.append(query)
+            return {"status":"available","results":[{"citation":1,"title":"Fixture source","snippet":"Inspect brake wear","url":"https://example.test/brakes","source_type":"unverified","evidence_level":"snippet"}]}
+        register_chats(app,services.chats,lambda:services.document("ai-maintenance-knowledge",list).read())
+        native_ai.register(app,services,provider,web_search=search)
         def req(method,url,status=200,uid="102",**kwargs):
             response=app.test_client().open(url,method=method,headers={"X-Fixture-UID":uid},**kwargs)
             assert response.status_code==status,(method,url,response.status_code,response.get_json())
@@ -180,17 +188,16 @@ def verify_knowledge_http(pg,schema):
         req("POST",base,uid="102",status=404,json={**payload,"chat_id":result["chat_id"]})
         saved=services.chats.read("101")
         provider.fail=True
-        req("POST",base,uid="101",status=503,json={"message":"Truck brake maintenance","chat_id":result["chat_id"]})
+        with patch("api.routes.native_ai.notify") as told:
+            req("POST",base,uid="101",status=503,json={"message":"Why do truck brakes fade on a hill?","chat_id":result["chat_id"]})
+        assert told.call_count==1
         assert services.chats.read("101")==saved
         provider.fail=False
-        req("POST",base,uid="101",status=409,json={**payload,"web_search":True})
-        req("POST",base,uid="101",status=404,json={"message":"Inspect truck brakes","chat_id":result["chat_id"],"attachment_ids":["not-owned"]})
-        with patch("api.routes.native_generation.search_research",return_value={"status":"available","results":[{"citation":1,"title":"Fixture source","snippet":"Inspect brake wear","url":"https://example.test/brakes","source_type":"unverified","evidence_level":"snippet"}]}) as search:
-            web=req("POST",base,uid="101",json={"message":"Truck brake maintenance","chat_id":result["chat_id"],"request_id":"qa-research","web_search":True,"action_context":"Unverified action notes"})
-            assert web["research_status"]=="available" and len(web["sources"])==1
-            search.assert_called_once_with("Truck brake maintenance",limit=5,fetch_official=False)
-            assert req("POST",base,uid="101",json={"message":"Truck brake maintenance","chat_id":result["chat_id"],"request_id":"qa-research","web_search":True,"action_context":"Unverified action notes"})["replayed"]
-            assert search.call_count==1
+        req("POST",base,uid="101",status=400,json={"message":"Inspect truck brakes","chat_id":result["chat_id"],"attachment_ids":["not-owned"]})
+        asked={"message":"What is the official brake lining specification for a trailer?","chat_id":result["chat_id"],"request_id":"qa-research","web_search":True}
+        web=req("POST",base,uid="101",json=asked)
+        assert web["research_status"]=="available" and len(web["sources"])==1 and len(research)==1
+        assert req("POST",base,uid="101",json=asked)["replayed"] and len(research)==1
         # Actual persisted owner-scoped media, not a request-provided blob.
         import hashlib
         raw=b"\xff\xd8\xfffixture"
@@ -202,10 +209,9 @@ def verify_knowledge_http(pg,schema):
         services.chats.save("101",chats,expected_revision=revision)
         visual=req("POST",base,uid="101",json={"message":"Inspect truck brakes","chat_id":result["chat_id"],"attachment_ids":["owned-image","notes"],"request_id":"visual-fixture"})
         assert visual["answer"] and len(provider.image_calls[-1])==1 and provider.image_calls[-1][0].startswith("data:image/jpeg;base64,")
-        assert "Fixture manual text" in provider.calls[-1][-1]["content"]
-        req("POST",base,uid="101",status=409,json={"message":"Inspect truck brakes","chat_id":result["chat_id"],"attachment_ids":["notes"],"request_id":"visual-fixture"})
+        assert any("Fixture manual text" in str(m["content"]) for m in provider.calls[-1])
         req("POST",base,uid="102",status=404,json={"message":"Inspect truck brakes","chat_id":result["chat_id"],"attachment_ids":["owned-image"]})
-        response=app.test_client().post(base,json={**payload,"stream":True},headers={"X-Fixture-UID":"101"})
+        response=app.test_client().post(base,json={"message":"How do I inspect the brake drum of a trailer?","stream":True},headers={"X-Fixture-UID":"101"})
         assert b"event: done" in response.data and b"event: delta" in response.data
     finally:
         with pg.transaction() as conn:conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(core)))
