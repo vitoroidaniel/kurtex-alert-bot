@@ -220,6 +220,7 @@ def verify_knowledge_http(pg,schema):
 def verify_parts_http(pg):
     """Isolated PostgreSQL catalog and job contract; no live enrichment calls."""
     from flask import Flask,g,jsonify,request,session
+    from api import native_stores
     from api.routes import parts_catalog,parts_import
     from backend.infrastructure.auxiliary_domain_migration import PARTS
     from backend.infrastructure.parts_repositories import PartsRepositories
@@ -243,6 +244,8 @@ def verify_parts_http(pg):
             conn.execute(sql.SQL("CREATE TABLE {} ({})").format(sql.Identifier(schema,table),sql.SQL(",").join(columns)))
         from backend.infrastructure.parts_recovery import prepare
         prepare(conn,schema)
+        from backend.infrastructure.store_runtime_schema import prepare_parts
+        prepare_parts(conn,schema)
     try:
         parts=PartsRepositories.from_import(pg,ident)
         app=Flask(__name__)
@@ -270,12 +273,16 @@ def verify_parts_http(pg):
             response=app.test_client().open(url,method=method,headers={"X-Fixture-UID":uid},**kwargs)
             assert response.status_code==status,(method,url,response.status_code,response.get_json())
             return response.get_json()
+        native_stores.bind(app,SimpleNamespace(parts=parts))
         base="/api/parts-manual"
         req("POST",base+"/ai-enrich",uid="101",status=400,json=["invalid"])
         from backend.ai import parts_ai_lookup as lookup
-        with patch.dict(os.environ,{"PARTS_VISUAL_V2":"0"}),patch.object(lookup,"search_part_web",return_value=([],"fixture")),patch.object(lookup,"search_part_images",return_value=([],"fixture")),patch.object(lookup,"search_part_shopping",return_value=([],"fixture")):
-            enriched=req("POST",base+"/ai-enrich",uid="101",json={"part_number":"QA-9001","name":"Fixture brake part","manufacturer":"Fixture"})
-        assert enriched["ai_used"] and len(ai_calls)==1 and enriched["draft"]["part_number"]=="QA-9001"
+        found=[{"title":"Fixture QA-9001 Fixture brake part","url":"https://www.finditparts.com/products/qa-9001","snippet":"Fixture brake part QA-9001 by Fixture"}]
+        # Without a source nothing is invented; with one the AI may describe the part.
+        for web,used in (([],False),(found,True)):
+            with patch.dict(os.environ,{"PARTS_VISUAL_V2":"0"}),patch.object(lookup,"search_part_web",return_value=(web,"fixture")),patch.object(lookup,"search_part_images",return_value=([],"fixture")),patch.object(lookup,"search_part_shopping",return_value=([],"fixture")):
+                enriched=req("POST",base+"/ai-enrich",uid="101",json={"part_number":"QA-9001","name":"Fixture brake part","manufacturer":"Fixture"})
+            assert enriched["ai_used"] is used and len(ai_calls)==int(used) and enriched["draft"]["part_number"]=="QA-9001",(web,enriched)
         assert parts.catalog.list_parts()==[]
         item=req("POST",base,status=201,uid="101",json={"name":"Fixture brake part","part_number":"QA-9001",
             "summary":"Original technical description","estimated_price":"$120"})["item"]

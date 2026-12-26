@@ -11,7 +11,7 @@ from backend.storage.document_state import DocumentState
 
 class IssueSummaryTests(unittest.TestCase):
     def test_import_and_reuse(self):
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             path=Path(tmp)/"issue_summaries.json"
             text="A long synthetic brake chamber issue reported"
             key=hashlib.sha1(text.lower().encode()).hexdigest()
@@ -31,7 +31,7 @@ class IssueSummaryTests(unittest.TestCase):
             self.assertEqual(len(state.read()),2)
 
     def test_invalid_legacy_preserved(self):
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             path=Path(tmp)/"issue_summaries.json";path.write_text("invalid")
             state=DocumentState(tmp,"issue-summaries",path,dict)
             ai=Mock(side_effect=RuntimeError("offline"))

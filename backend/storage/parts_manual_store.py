@@ -438,6 +438,12 @@ def refresh_dynamic_fields(part_id, expected, changes):
         row=db.execute("SELECT * FROM parts_manual_items WHERE id=?",(part_id,)).fetchone()
         if not row or any(row[k]!=expected.get(k) for k in ("part_number","name","manufacturer")):
             return None
+        # Prices or photos that somebody else saved during this search are not overwritten.
+        current=_row_to_dict(row)
+        if changes.get("price_quotes") and any(current[k]!=expected.get(k) for k in ("estimated_price","price_quotes")):
+            return None
+        if changes.get("photos") and current["photos"]!=expected.get("photos"):
+            return None
         updates={}
         if changes.get("photos"):
             from backend.ai.parts_ai_lookup import filter_product_photos
