@@ -1,0 +1,56 @@
+name: Engineering foundation
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master, engineering-foundation]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  engineering:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile runtime Python modules (required)
+        run: python -m compileall -q api backend bot.py backup_start.py
+      - name: Audit self-tests
+        run: python -m unittest discover -s tools/engineering -p 'test_*.py' -v
+      - name: Source inventory (advisory)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mkdir -p reports
+          args=()
+          if [ -n "$BASE_SHA" ]; then args+=(--base "$BASE_SHA"); fi
+          python tools/engineering/audit.py "${args[@]}" --output reports/engineering-audit.json
+      - name: Python lint and complexity (advisory)
+        continue-on-error: true
+        run: |
+          python -m pip install ruff==0.9.10
+          ruff check --select E9,F63,F7,F82,C90 --output-format concise . 2>&1 | tee reports/ruff.txt
+      - name: JavaScript lint and complexity (advisory)
+        continue-on-error: true
+        run: |
+          npx --yes eslint@9.22.0 --config tools/engineering/eslint.config.mjs --no-error-on-unmatched-pattern 'static/js/**/*.js' 2>&1 | tee reports/eslint.txt
+      - name: CSS lint (advisory)
+        continue-on-error: true
+        run: |
+          npx --yes stylelint@16.16.0 --config tools/engineering/stylelint.json --allow-empty-input 'static/css/**/*.css' --ignore-pattern '**/dist/**' --ignore-pattern '**/vendor/**' 2>&1 | tee reports/stylelint.txt
+      - name: Upload audit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engineering-audit
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 30

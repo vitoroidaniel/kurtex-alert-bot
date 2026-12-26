@@ -3,8 +3,14 @@ import base64
 import copy
 import hashlib
 import json
+import os
+import tempfile
 import sqlite3
 from pathlib import Path
+
+class ChatConflict(RuntimeError):
+    """A newer chat snapshot exists; never silently overwrite it."""
+
 
 class ChatStore:
     def __init__(self, root):
@@ -15,6 +21,7 @@ class ChatStore:
         with self.connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, chats TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS metadata (id TEXT PRIMARY KEY)')
+            db.execute('BEGIN IMMEDIATE')
             if not db.execute("SELECT 1 FROM metadata WHERE id='legacy_import'").fetchone():
                 legacy=self.root/'ai_chats.json'
                 data=json.loads(legacy.read_text()) if legacy.exists() else {}
@@ -27,11 +34,25 @@ class ChatStore:
     def put_blob(self,raw):
         digest=hashlib.sha256(raw).hexdigest()
         path=self.media/digest
-        if not path.exists():path.write_bytes(raw)
+        if not path.exists():
+            fd, temp = tempfile.mkstemp(prefix='.blob-', dir=self.media)
+            try:
+                with os.fdopen(fd, 'wb') as handle:
+                    handle.write(raw)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temp, path)
+            finally:
+                if os.path.exists(temp): os.unlink(temp)
         return digest
     def blob_path(self,digest):
         if len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest):raise ValueError('Invalid media reference')
         return self.media/digest
+    def read_blob(self,digest):
+        raw=self.blob_path(digest).read_bytes()
+        if hashlib.sha256(raw).hexdigest()!=digest:
+            raise ValueError("Stored media checksum mismatch")
+        return raw
     def externalize(self,chats):
         chats=copy.deepcopy(chats)
         for chat in chats:
@@ -44,14 +65,27 @@ class ChatStore:
         with self.connect() as db:
             for key,content in db.execute('SELECT id,chats FROM users'):
                 yield key,json.loads(content)
-    def read(self,key):
+    @staticmethod
+    def _revision(row):
+        return hashlib.sha256(row[0].encode("utf-8")).hexdigest() if row else "missing"
+
+    def read_versioned(self,key):
         with self.connect() as db:
             row=db.execute('SELECT chats FROM users WHERE id=?',(key,)).fetchone()
-        return json.loads(row[0]) if row else []
-    def save(self,key,chats):
+        return (json.loads(row[0]) if row else [], self._revision(row))
+
+    def read(self,key):
+        return self.read_versioned(key)[0]
+
+    def save(self,key,chats,*,expected_revision=None):
         content=json.dumps(self.externalize(chats[-100:]),ensure_ascii=False,separators=(',',':'))
         with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT chats FROM users WHERE id=?',(key,)).fetchone()
+            if expected_revision is not None and self._revision(row)!=expected_revision:
+                raise ChatConflict("Chat changed in another session. Reload and retry.")
             db.execute('INSERT OR REPLACE INTO users VALUES (?,?)',(key,content))
+        return hashlib.sha256(content.encode("utf-8")).hexdigest()
     def hydrate(self,item):
         item=dict(item)
         if item.get('kind')=='video':

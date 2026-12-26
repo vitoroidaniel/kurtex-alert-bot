@@ -1,0 +1,13 @@
+# Final import bundle — operator preparation
+
+The coordinator requires an independently reviewed, write-frozen bundle mounted read-only. It does not create a freeze merely because a flag is set. Preserve every legacy data and media file, original bot/mobile volumes, and independently recoverable backups.
+
+Root contains the twelve standalone backend SQLite databases plus database-manifest.json in existing recovery format, ai-media originals, telegram_report_sessions.pickle, mobile/kurtex_push.sqlite3, media-manifest.json, volume-inventory.json, freeze-receipt.json, and cutover-bundle.json.
+
+cutover-bundle.json format 1 contains import_id (32 hex), release_sha (40 hex), and members mapping each of database-manifest.json, telegram_report_sessions.pickle, mobile/kurtex_push.sqlite3, media-manifest.json, volume-inventory.json, freeze-receipt.json to its exact SHA-256. The separate freeze receipt binds import_id, database_manifest_sha256, volume_inventory_sha256, writer_shutdown_confirmed, stable_inventory_confirmed, old_deployments_drained, and operator_review_reference. Those are operator attestations requiring actual shutdown/inventory evidence, not automated proof. The outer bundle checksum is the final manifest identity.
+
+Use the explicit final-import role with maintenance on, private migration administrator URL and no application database or polling credentials. Run the coordinator with the bundle path and exact bundle SHA. It creates only a new kurtex_live_<import_id> database, copies archive and six native domains, reconciles rows and financial cents, validates repository reads, imports Telegram drafts, and retains the new database read-only by default. A failed newly created target is removed; an existing database is never reused or deleted. It does not activate services or grant runtime roles.
+
+Mobile push import requires a separate reviewed step: the verified snapshot checksum from the bundle and the same outer manifest digest. An administrator must explicitly enable writes for the import step, import using the mobile push migration tool, revoke admin privileges from runtime roles and restore the traffic block. All media, runtime provider behavior, actual combined client rehearsal, recovery, and exact final release contracts remain independent acceptance gates. The coordinator deliberately emits application_ready=false and external_attachments_verified=false. No automatic change of these flags. Final cutover remains operator-controlled.
+
+CI tests validate bundle binding, tampering and target creation/cleanup; a full frozen production-bundle rehearsal is still required.

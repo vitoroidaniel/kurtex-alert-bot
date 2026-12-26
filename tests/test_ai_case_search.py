@@ -6,6 +6,7 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
+from backend.ai.workers_ai_client import WorkersAI
 from api import server
 from backend.ai import alarm_codes, case_answers, case_search
 from backend.ai.ai_chat_store import ChatStore
@@ -127,7 +128,7 @@ class CaseChat(unittest.TestCase):
         thinking = Reply([b'data: {"choices":[{"delta":{"reasoning":"hm"}}]}'] * 3)
         writing = Reply([b'data: {"choices":[{"delta":{"content":"Check the hose."}}]}', b"data: [DONE]"])
         clock = iter([0, 5, 20, 21, 22, 23])
-        with patch.object(server, "_cf_models", return_value=["slow", "good"]), patch.object(server, "_cf_ai_prepare"), \
+        with patch.object(WorkersAI, "models", return_value=["slow", "good"]), patch.object(WorkersAI, "_cf_ai_prepare"), \
                 patch.object(server.urllib.request, "urlopen", side_effect=[thinking, writing]), patch.object(server.time, "monotonic", side_effect=lambda: next(clock)):
             self.assertEqual("".join(server._cf_ai_stream([])), "Check the hose.")
 

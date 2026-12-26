@@ -26,9 +26,10 @@ def select_unique(rows,limit=3):
     return [p for _,__,___,p in selected]
 
 
-def alternate_gallery(pn,name,manufacturer,code):
+def alternate_gallery(pn,name,manufacturer,code,store=None):
     """Search only a source-documented reference, and never mix it into the primary gallery."""
-    from backend.storage import parts_intelligence_store as store
+    if store is None:
+        from backend.storage import parts_intelligence_store as store
     from backend.ai import parts_ai_lookup as lookup,parts_engine_v3 as engine,parts_visual_search as visual
     refs=store.evidence(pn,name,manufacturer)["cross_references"]
     evidence=next((r for r in refs if lookup.normalize_part_number(r["part_number"])==lookup.normalize_part_number(code)),None)

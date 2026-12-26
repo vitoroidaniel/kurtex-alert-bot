@@ -1,5 +1,5 @@
 """Optional Redis cache; never use cached values as authoritative financial data."""
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit,parse_qsl
 import re
 
 class Cache:
@@ -8,6 +8,10 @@ class Cache:
         parsed=urlsplit(url)
         if parsed.scheme not in ("redis","rediss") or not parsed.hostname:
             raise ValueError("A Redis connection URL is required")
+        # Redis.from_url accepts query overrides including connection settings.
+        # Keep runtime destination and bounded pool/timeouts under our control.
+        if parsed.query or parsed.fragment or parsed.path not in ("","/","/0"):
+            raise ValueError("Explicit Redis database zero URL without overrides required")
         if private_only and not parsed.hostname.endswith(".railway.internal"):
             raise ValueError("Validation requires Railway private networking")
         if not re.fullmatch(r"[a-zA-Z0-9:_-]{1,96}",namespace):

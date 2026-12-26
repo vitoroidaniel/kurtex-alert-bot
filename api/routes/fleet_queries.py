@@ -8,7 +8,10 @@ from backend.storage import db as kurtex_db
 from backend.storage.unit_tags import equipment_map, has_unit, unit_tags
 
 
-def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chicago_now, load_cases, case_local_date, _resolve_case_category, serialize_case, fmt_dt, ai_text=None):
+def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chicago_now, load_cases, case_local_date, _resolve_case_category, serialize_case, fmt_dt, ai_text=None, *, cases_version=None):
+    if cases_version is None:
+        cases_version=lambda:kurtex_db.get_version("cases_version",DATA_DIR)
+
     @app.route("/api/fleet_expenses")
     def api_fleet_expenses():
         if not session.get("user"):return jsonify(error="unauthorized"),401
@@ -165,7 +168,7 @@ def register(app, logger, DataUnavailable, DATA_DIR, _current_allowed_pages, chi
     def api_fleet():
         if not session.get("user"): return jsonify({"error":"unauthorized"}), 401
         try:
-            cache_key = ("v3", str(DATA_DIR), kurtex_db.get_version("cases_version", DATA_DIR))
+            cache_key = ("v3", str(DATA_DIR), cases_version(),str(session["user"].get("id")),str(session["user"].get("role")))
             if _FLEET_CACHE["key"] == cache_key and _FLEET_CACHE["payload"] is not None:
                 return jsonify(_FLEET_CACHE["payload"])
             from backend.ai.fleet_expenses import case_total_cents, expense_test_case

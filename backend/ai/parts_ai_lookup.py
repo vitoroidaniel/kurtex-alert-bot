@@ -1,7 +1,7 @@
 """Compatibility facade for Parts Manual callers. Implementations live in backend.ai.parts."""
 from __future__ import annotations
 import urllib.request
-from backend.storage.parts_manual_store import CATEGORIES, clean_payload, normalize_part_number
+from backend.core.parts_manual_rules import CATEGORIES, clean_payload, normalize_part_number
 from .parts.identity import (
     TRUSTED_DOMAINS,
     MARKETPLACE_PRICE_BLOCKLIST,

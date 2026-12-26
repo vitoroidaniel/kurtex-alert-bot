@@ -61,3 +61,10 @@ def month_start_str() -> str:
 def moldova_now() -> datetime:
     """Return current local time in Moldova with DST handled by zoneinfo."""
     return datetime.now(MOLDOVA_TZ)
+
+
+def valid_date(value):
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date().isoformat() == value
+    except (TypeError, ValueError):
+        return False

@@ -4,15 +4,19 @@ import io
 import zipfile
 from datetime import date, datetime
 from flask import Blueprint, jsonify, request, send_file
-from backend.storage import fleet_sheets_store as store
 
-def register(app, actor):
+def register(app, actor, repository=None, user_list=None, lookup=None):
+    from backend.storage import user_store
+    lookup = lookup or (lambda uid: user_store.get_user(uid))
+    user_list = user_list or (lambda: user_store.get_all_user_dicts())
+    if repository is None:
+        from backend.storage import fleet_sheets_store as repository
+    store = repository
     bp=Blueprint("fleet_sheets",__name__)
 
     def _is_developer(user):
-        from backend.storage.user_store import get_user
         uid = str(user["id"])
-        profile = get_user(int(uid)) if uid.isdecimal() else None
+        profile = lookup(int(uid)) if uid.isdecimal() else None
         return bool(profile and profile.get("role") == "developer")
 
     @bp.before_request
@@ -36,11 +40,10 @@ def register(app, actor):
         if request.method == "GET":
             if not developer:
                 return jsonify(can_manage=False, allowed=True)
-            from backend.storage.user_store import get_all_user_dicts
             profiles = [{"id":str(p["id"]), "name":p.get("name") or p.get("username") or str(p["id"]),
                          "username":str(p.get("username") or "").lstrip("@"),
                          "role":p.get("role") or "agent", "allowed":store.workspace_access_granted(p["id"])}
-                        for p in get_all_user_dicts()]
+                        for p in user_list()]
             return jsonify(can_manage=True, allowed=True, users=profiles)
         if not developer:
             return jsonify(error="Developer permission required"), 403
@@ -48,12 +51,12 @@ def register(app, actor):
         if not isinstance(body, dict) or type(body.get("allowed")) is not bool:
             return jsonify(error="Invalid permission update"), 400
         uid = str(body.get("user_id") or "").strip()
-        from backend.storage.user_store import get_user
-        if not uid.isdecimal() or not get_user(int(uid)):
+        target = lookup(int(uid)) if uid.isascii() and uid.isdecimal() and len(uid) <= 19 and int(uid) <= 2**63-1 else None
+        if not target:
             return jsonify(error="Unknown user"), 404
-        if get_user(int(uid)).get("role") == "developer":
+        if target.get("role") == "developer":
             return jsonify(error="Developer access cannot be revoked"), 400
-        store.set_workspace_access(uid, body["allowed"], user["id"])
+        store.set_workspace_access(str(int(uid)), body["allowed"], user["id"])
         return jsonify(ok=True, user_id=uid, allowed=body["allowed"])
 
     def _require_access(sid,user,need="read"):
@@ -69,8 +72,7 @@ def register(app, actor):
         profiles={}
         if ids - {""}:
             try:
-                from backend.storage.user_store import get_all_user_dicts
-                profiles={str(u["id"]):u for u in get_all_user_dicts() if str(u["id"]) in ids}
+                profiles={str(u["id"]):u for u in user_list() if str(u["id"]) in ids}
             except Exception:
                 app.logger.warning("Fleet Sheets creator directory unavailable")
         result=[]
@@ -132,8 +134,7 @@ def register(app, actor):
                 if f is None: raise store.Missing()
                 result={"folder":_with_creator_names([f],user)[0]}
                 if f["access_level"]=="manage":
-                    from backend.storage.user_store import get_all_user_dicts
-                    result["users"]=[{"id":str(u["id"]),"name":u.get("name") or "User "+str(u["id"]),"username":u.get("username") or "","role":u.get("role") or "agent"} for u in get_all_user_dicts()]
+                    result["users"]=[{"id":str(u["id"]),"name":u.get("name") or "User "+str(u["id"]),"username":u.get("username") or "","role":u.get("role") or "agent"} for u in user_list()]
                 return jsonify(result)
             if request.method=="DELETE":
                 store.delete_folder(fid,user["id"],user["manager"])
@@ -153,9 +154,8 @@ def register(app, actor):
         if error: return error
         kind="folder" if request.path.startswith("/api/fleet-sheets/folders/") else "sheet"
         try:
-            from backend.storage.user_store import get_all_user_dicts
             profiles=[{"id":str(p["id"]),"name":p.get("name") or "", "username":p.get("username") or "", "role":p.get("role") or ""}
-                      for p in get_all_user_dicts() if p.get("role") in ("agent","developer","super_admin","manager","admin")]
+                      for p in user_list() if p.get("role") in ("agent","developer","super_admin","manager","admin")]
             if request.method=="GET":
                 return jsonify(store.ownership_options(kind,rid,user["id"],user["manager"],profiles))
             body=request.get_json(silent=True)
@@ -298,10 +298,9 @@ def register(app, actor):
                 if user["manager"]:
                     out["access"]=store.get_access(sid)["access"]
                     try:
-                        from backend.storage.user_store import get_all_user_dicts
                         out["users"]=[
                             {"id":str(u["id"]),"name":u.get("name") or f"User {u['id']}","username":u.get("username") or "","role":u.get("role") or "agent"}
-                            for u in sorted(get_all_user_dicts(),key=lambda x:((x.get("name") or "").lower(),str(x.get("id"))))
+                            for u in sorted(user_list(),key=lambda x:((x.get("name") or "").lower(),str(x.get("id"))))
                         ]
                     except Exception:
                         out["users"]=[]

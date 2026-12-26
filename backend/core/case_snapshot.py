@@ -3,8 +3,6 @@ import logging
 import time
 from threading import Lock
 
-from backend.storage import case_store
-
 logger = logging.getLogger(__name__)
 
 
@@ -19,6 +17,7 @@ class CaseSnapshot:
         self.retry_at = 0
 
     def read(self, path):
+        from backend.storage import case_store
         with self.lock:
             if path != self.path:
                 self.path = path

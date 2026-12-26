@@ -1,4 +1,4 @@
-"""handlers/alert_handler.py -- Fast, SQLite-backed alert routing and assignment."""
+"""handlers/alert_handler.py -- Fast, durable alert routing and assignment."""
 
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
 from backend.core.app_time import parse_timestamp, utc_now
-from backend.core.shift_manager import get_all_admins, get_on_shift_admins
-from backend.storage.case_store import (
+from bot_app.storage import get_all_admins, get_on_shift_admins
+from bot_app.storage import (
     async_assign_case,
     async_create_alert_case,
     async_mark_missed,
@@ -27,7 +27,7 @@ from backend.storage.case_store import (
     async_upsert_active_alert,
     load_active_alerts,
 )
-from backend.storage.user_store import get_all_user_dicts, is_authorized
+from bot_app.storage import get_all_user_dicts, is_authorized
 from bot_app.handlers.alert_delivery import (
     NUDGE_COOLDOWN_SECONDS, PARTIAL_ESCALATION_MAX_ATTEMPTS,
     delivery_due, finish_attempt, issue_key, new_delivery,
@@ -363,6 +363,15 @@ class AlertHandler:
 
         results = await asyncio.gather(*(send_one(recipient) for recipient in pending))
         successes = [result for result in results if result is not None]
+        if kind == "initial" and not successes and not batch.get("delivered") and not batch.get("widened"):
+            # Nobody on duty could be reached: tell the rest of the team now instead of waiting for the escalation.
+            everyone = await asyncio.to_thread(get_all_admins)
+            others = sorted({int(a["id"]) for a in everyone} - set(pending))
+            batch["widened"] = True
+            if others:
+                batch["pending"] = pending + others
+                results = await asyncio.gather(*(send_one(recipient) for recipient in others))
+                successes = [result for result in results if result is not None]
 
         async with self._get_lock(alert_id):
             for recipient, message_id in successes:

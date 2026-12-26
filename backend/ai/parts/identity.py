@@ -1,8 +1,10 @@
 """Identifier normalization, component taxonomy and source-evidence policy."""
 from __future__ import annotations
+from contextlib import contextmanager
+from contextvars import ContextVar
 import re
 from urllib.parse import urlparse
-from backend.storage.parts_manual_store import CATEGORIES, normalize_part_number
+from backend.core.parts_manual_rules import CATEGORIES, normalize_part_number
 
 TRUSTED_DOMAINS = (
     "finditparts.com", "fleetpride.com", "bendix.com", "cummins.com", "detroitdiesel.com",
@@ -361,9 +363,35 @@ def component_identity_agrees(canonical, name):
     return bool(compatible)
 
 
+_identity_source = None
+_identity_override = ContextVar("confirmed_identity_source", default=None)
+
+
+def use_identity_source(lookup):
+    """Where agent-confirmed names come from in this process. None: the SQLite catalog."""
+    global _identity_source
+    _identity_source = lookup
+
+
+@contextmanager
+def identity_from(lookup):
+    """Read confirmed names through an open transaction instead of a second connection."""
+    token = _identity_override.set(lookup)
+    try:
+        yield
+    finally:
+        _identity_override.reset(token)
+
+
+def _verified_identity(part_number):
+    lookup = _identity_override.get() or _identity_source
+    if lookup is None:
+        from backend.storage.parts_manual_store import get_verified_identity as lookup
+    return lookup(part_number)
+
+
 def confirmed_identity(part_number, name=""):
-    from backend.storage.parts_manual_store import get_verified_identity
-    known = get_verified_identity(part_number) if part_number else None
+    known = _verified_identity(part_number) if part_number else None
     if not known:
         return None
     canonical, category = known

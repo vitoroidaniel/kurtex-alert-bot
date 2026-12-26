@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 import re
-from backend.storage.parts_manual_store import clean_payload,normalize_part_number
+from backend.core.parts_manual_rules import clean_payload,normalize_part_number
 from .identity import exact_identity_evidence,component_families,photo_matches_product,_photo_code_match
 from .page_parser import extract_urls
 from .pricing import _summarize_prices
@@ -21,7 +21,9 @@ def enrich_part_with_ai(
     notes: str = "",
     source_urls=None,
     ai_fn=None,
+    visual_registry=None,
     force_visual=False,
+    identity_lookup=None,
     identity_only=False,
     progress_fn=None,
 ) -> dict:
@@ -34,7 +36,8 @@ def enrich_part_with_ai(
     eq_type = (equipment_type or "").strip().lower()
     rel_ctx = (related_context or "").strip()
     extra = (notes or "").strip()
-    known = confirmed_identity(pn, nm)
+    verified = identity_lookup(pn) if pn and identity_lookup else None
+    known = verified or confirmed_identity(pn, nm)
     if known:
         nm, cat = known
     user_urls = extract_urls(source_urls)
@@ -239,7 +242,7 @@ def enrich_part_with_ai(
         if strict_v3 and not verified_products:
             draft={"part_number":pn,"name":known[0],"manufacturer":mfg,"category":known[1],"summary":"Identity confirmed by an agent. Exact technical details require a manufacturer or supplier listing."}
             ai_used=False
-        draft["name"], draft["category"] = confirmed_identity(pn, str(draft.get("name") or nm))
+        draft["name"], draft["category"] = verified or confirmed_identity(pn, str(draft.get("name") or nm))
     if pn:
         draft["part_number"] = pn
     # Preserve explicit user-supplied fields if AI omitted them
@@ -343,7 +346,7 @@ def enrich_part_with_ai(
     from backend.ai import parts_engine_v3
     if visual_v2 and (known or all_web_evidence or not pn or parts_engine_v3.enabled()):
         try:
-            photos = parts_visual_search.search(target_pn, str(draft.get("name") or nm)[:160], str(draft.get("manufacturer") or mfg)[:80], photos + [{"image_url":q["image_url"],"source_url":q.get("url",""),"title":q.get("title",""),"source":q.get("source","")} for q in shopping_results if q.get("image_url")], (discovery_web_results if parts_engine_v3.enabled() else web_results) + [{"url":q.get("url","")} for q in shopping_results], user_urls, force=force_visual)
+            photos = parts_visual_search.search(target_pn, str(draft.get("name") or nm)[:160], str(draft.get("manufacturer") or mfg)[:80], photos + [{"image_url":q["image_url"],"source_url":q.get("url",""),"title":q.get("title",""),"source":q.get("source","")} for q in shopping_results if q.get("image_url")], (discovery_web_results if parts_engine_v3.enabled() else web_results) + [{"url":q.get("url","")} for q in shopping_results], user_urls, force=force_visual, registry=visual_registry)
         except Exception:
             logger.exception("Visual v2 lookup failed")
             photos = []
@@ -385,8 +388,9 @@ def enrich_part_with_ai(
     })
 
     if visual_v2:
-        from backend.storage.parts_visual_store import present
-        cleaned = present(cleaned)
+        if visual_registry is None:
+            from backend.storage import parts_visual_store as visual_registry
+        cleaned = visual_registry.present(cleaned)
     return {
         "draft": cleaned,
         "ai_used": ai_used,

@@ -9,11 +9,15 @@ import os
 from pathlib import Path
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
-DATA_DIR.mkdir(parents=True, exist_ok=True)
+POSTGRES_TELEGRAM = os.getenv("KURTEX_RUNTIME") == "telegram-postgres"
+if not POSTGRES_TELEGRAM:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
 SETTINGS_FILE = DATA_DIR / "settings.json"
 
 
 def _settings() -> dict:
+    if POSTGRES_TELEGRAM:
+        return {}
     try:
         if SETTINGS_FILE.exists():
             data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))

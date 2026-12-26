@@ -20,6 +20,7 @@ TABLES={
  "case_units": (fields("case_id position unit_number source_text equipment_type","position"),("case_id","position")),
  # A log without a key of its own.
  "unit_number_history": (fields("case_id original replacement changed_at"),()),
+ "case_field_versions": (fields("id case_id actor_id created_at changes_json"),("id",)),
  "users": (fields("id name username role extra_json updated_at","id"),("id",)),
  "shifts": (fields("id name start_time end_time days_json timezone enabled created_at updated_at","enabled"),("id",)),
  "user_shifts": (fields("user_id shift_id","user_id"),("user_id","shift_id")),
@@ -38,29 +39,70 @@ TABLES={
  "feedback_note_reactions": (fields("note_id user_id vote","note_id vote"),("note_id","user_id")),
  "security_events": (fields("id created_at actor_id action outcome case_id","id"),("id",)),
 }
-OPTIONAL={"security_events"}
-
-def in_order(rows,keys):
-    """Tables without a key have no order of their own; compare them sorted."""
-    return rows if keys else sorted(rows,key=repr)
-
+UNIT_TABLES={"case_units","unit_tag_pending","unit_number_history"}
+# Created on first use, so an older or quiet copy may not have them yet.
+OPTIONAL={"security_events","case_field_versions"} | UNIT_TABLES
 # Presence contains live session identifiers and drafts; expire it during future cutover.
 # unit_tag_pending is a to-do list that is emptied at once and fills itself again from the cases.
 EPHEMERAL={"workspace_presence","unit_tag_pending"}
 
+SCHEDULE_SOURCE="kurtex-team-schedule.sqlite3"
+SCHEDULE={
+    "ts_payroll_payouts": (fields("period_key user_id user_name status note paid_at updated_by updated_at"), ("period_key", "user_id")),
+    "ts_blocks":(fields("id user_id user_name title shift_kind start_date end_date start_time end_time color note created_by created_at updated_at"),("id",)),
+    "ts_member_colors":(fields("user_id user_name color"),("user_id",)),
+    "ts_member_rates":((("user_id", TEXT), ("user_name", TEXT), ("pay_mode", TEXT), ("rate", "double precision"), ("night_rate", "double precision"), ("updated_by", TEXT), ("updated_at", TEXT)),("user_id",)),
+    "ts_payroll_settings":((("id", TEXT), ("break_minutes", INT), ("break_min_hours", "double precision"), ("overtime_enabled", INT), ("overtime_weekly_hours", "double precision"), ("overtime_multiplier", "double precision"), ("holiday_multiplier", "double precision"), ("paid_vacation", INT), ("paid_sick", INT), ("paid_leave_hours", "double precision"), ("updated_by", TEXT), ("updated_at", TEXT)),("id",)),
+    "ts_payroll_adjustments":((("id", TEXT), ("user_id", TEXT), ("user_name", TEXT), ("effective_date", TEXT), ("kind", TEXT), ("amount", "double precision"), ("reason", TEXT), ("created_by", TEXT), ("created_at", TEXT)),("id",)),
+    "ts_audit_log":((("id", TEXT), ("action", TEXT), ("entity_type", TEXT), ("entity_id", TEXT), ("summary", TEXT), ("actor_name", TEXT), ("created_at", TEXT)),("id",)),
+}
+TABLES.update(SCHEDULE)
+
+
+def schedule_rows(root,databases):
+    source=next((d for d in databases if d["name"]==SCHEDULE_SOURCE),None)
+    if source is None:
+        return {name:[] for name in SCHEDULE}
+    tables={t["name"]:t for t in source["tables"]}
+    base={"ts_blocks","ts_member_colors"}
+    if set(tables) not in (base, base|{"ts_member_rates"}, set(SCHEDULE)-{"ts_payroll_payouts"}, set(SCHEDULE)):
+        raise ValueError("Unexpected schedule tables")
+    rows={}
+    path=root/SCHEDULE_SOURCE
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
+        for name,(cols,keys) in SCHEDULE.items():
+            if name not in tables:
+                rows[name]=[]
+                continue
+            if {c["name"] for c in tables[name]["columns"]}!={k for k,_ in cols}:
+                raise ValueError("Unexpected schedule columns")
+            columns=",".join(identifier(k) for k,_ in cols)
+            order="rowid" if name=="ts_audit_log" else ",".join(identifier(k)+" COLLATE BINARY" for k in keys)
+            rows[name]=list(db.execute("SELECT "+columns+" FROM "+identifier(name)+" ORDER BY "+order))
+    if checksum(path)!=source["sha256"]:raise ValueError("Schedule snapshot changed")
+    return rows
+
+
 def load(directory,manifest):
     if manifest is None:raise ValueError("Verified manifest required")
     root=Path(directory)
-    core=next(x for x in inventory(root,manifest)["databases"] if x["name"]=="kurtex.sqlite3")
+    databases=inventory(root,manifest)["databases"]
+    core=next(x for x in databases if x["name"]=="kurtex.sqlite3")
     source={t["name"]:t for t in core["tables"]}
     from backend.infrastructure.case_domain_migration import TABLES as CASE_TABLES
-    unmapped=set(source)-set(TABLES)-set(CASE_TABLES)-EPHEMERAL
+    from backend.infrastructure.sheets_migration import FLEET, EPHEMERAL as SHEET_EPHEMERAL
+    from backend.infrastructure.auxiliary_domain_migration import PARTS, OPTIONAL_PARTS
+    unmapped=set(source)-set(TABLES)-set(CASE_TABLES)-set(FLEET)-set(PARTS)-set(OPTIONAL_PARTS)-EPHEMERAL-SHEET_EPHEMERAL
     # Future schema additions must be reviewed, rather than silently excluded.
     if unmapped:raise ValueError("Unmapped core tables: "+",".join(sorted(unmapped)))
-    result={}
+    if set(source)&set(SCHEDULE):raise ValueError("Schedule tables in unexpected database")
+    if set(source) & UNIT_TABLES and not UNIT_TABLES <= set(source):
+        raise ValueError("Incomplete unit tag schema")
+    result=schedule_rows(root,databases)
     with closing(sqlite3.connect((root/"kurtex.sqlite3").resolve().as_uri()+"?mode=ro&immutable=1",uri=True)) as c:
         c.execute("PRAGMA query_only=ON")
         for name,(cols,keys) in TABLES.items():
+            if name in SCHEDULE: continue
             if name not in source:
                 if name in OPTIONAL:result[name]=[];continue
                 raise ValueError("Missing core table: "+name)
@@ -69,9 +111,9 @@ def load(directory,manifest):
                 raise ValueError("Core schema mismatch: "+name)
             pk=tuple(x["name"] for x in sorted((x for x in actual["columns"] if x["pk"]),key=lambda x:x["pk"]))
             if pk!=keys:raise ValueError("Unexpected primary key: "+name)
-            query="SELECT "+",".join(identifier(x) for x,_ in cols)+" FROM "+identifier(name)
-            if keys:query+=" ORDER BY "+",".join(identifier(k)+" COLLATE BINARY" for k in keys)
-            result[name]=in_order(list(c.execute(query)),keys)
+            order = ",".join(identifier(k)+" COLLATE BINARY" for k in keys) if keys else "rowid"
+            query="SELECT "+",".join(identifier(x) for x,_ in cols)+" FROM "+identifier(name)+" ORDER BY "+order
+            result[name]=list(c.execute(query))
     if checksum(root/"kurtex.sqlite3")!=core["sha256"]:raise ValueError("Source snapshot changed")
     return result
 
@@ -85,17 +127,25 @@ def copy_and_verify(pg,rows,schema):
         for name,(cols,keys) in TABLES.items():
             table=sql.Identifier(schema,name)
             declarations=[sql.SQL("{} {}").format(sql.Identifier(col),sql.SQL(kind)) for col,kind in cols]
-            if keys:declarations.append(sql.SQL("PRIMARY KEY ({})").format(sql.SQL(",").join(map(sql.Identifier,keys))))
+            if keys:
+                declarations.append(sql.SQL("PRIMARY KEY ({})").format(sql.SQL(",").join(map(sql.Identifier,keys))))
+            else:
+                declarations.append(sql.SQL("audit_order bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY"))
             c.execute(sql.SQL("CREATE TABLE {} ({})").format(table,sql.SQL(",").join(declarations)))
+            if name=="ts_audit_log":
+                c.execute(sql.SQL("ALTER TABLE {} ADD COLUMN audit_order bigint GENERATED ALWAYS AS IDENTITY").format(table))
             names=sql.SQL(",").join(sql.Identifier(x) for x,_ in cols)
             cmd=sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(table,names,sql.SQL(",").join(sql.Placeholder() for _ in cols))
             with c.cursor() as cur:
                 for offset in range(0,len(rows[name]),500):cur.executemany(cmd,rows[name][offset:offset+500])
             types=dict(cols)
             order=sql.SQL(",").join(sql.SQL('{} COLLATE "C"').format(sql.Identifier(k)) if types[k]==TEXT else sql.Identifier(k) for k in keys)
-            query=sql.SQL("SELECT {} FROM {}").format(names,table)
-            if keys:query+=sql.SQL(" ORDER BY {}").format(order)
-            actual=in_order([tuple(row[col] for col,_ in cols) for row in c.execute(query).fetchall()],keys)
-            if summarize(actual)!=expected[name]:
+            if name in ("ts_audit_log", "unit_number_history"):order=sql.Identifier("audit_order")
+            actual=c.execute(sql.SQL("SELECT {} FROM {} ORDER BY {}").format(names,table,order)).fetchall()
+            if summarize([tuple(row[col] for col,_ in cols) for row in actual])!=expected[name]:
                 raise ValueError("Core row reconciliation failed: "+name)
+        for name, columns in (("case_units", "lower(unit_number),case_id"),
+                              ("unit_number_history", "case_id,audit_order"),
+                              ("case_field_versions", "case_id,created_at")):
+            c.execute(sql.SQL("CREATE INDEX ON {} ({})").format(sql.Identifier(schema,name), sql.SQL(columns)))
     return {"tables":{name:x["count"] for name,x in expected.items()},"exact_rows_verified":True,"presence_excluded":True}
